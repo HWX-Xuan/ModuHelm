@@ -1,0 +1,92 @@
+import React from 'react'
+export {mountTool} from './tools'
+import {renderToStaticMarkup} from 'react-dom/server.browser'
+import Markdown from 'react-markdown'
+import gfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
+import remend from 'remend'
+
+const components={
+  img:({alt})=><span>{alt}</span>,
+  a:({href,children})=><span title={href}>{children}{href && href!==children?' ('+href+')':''}</span>
+}
+// Many OpenAI-compatible models emit LaTeX with \( \) and \[ \] delimiters.
+// remark-math only understands dollar delimiters, so translate outside code.
+export function normalizeTex(text){
+  let out='',fence=null,i=0
+  const norm=line=>{
+    let s='',k=0
+    while(k<line.length){
+      if(line[k]==='`'){
+        let n=0;while(line[k+n]==='`')n++
+        const run=line.slice(k,k+n),close=line.indexOf(run,k+n)
+        if(close<0){s+=line.slice(k);break}
+        s+=line.slice(k,close+n);k=close+n;continue
+      }
+      if(line[k]==='\\'&&k+1<line.length&&'[]()'.includes(line[k+1])){
+        let bs=1;while(k-bs>=0&&line[k-bs-1]==='\\')bs++
+        if(bs%2===1){s+=(line[k+1]==='['||line[k+1]===']')?'$$':'$';k+=2;continue}
+      }
+      s+=line[k++]
+    }
+    return s
+  }
+  while(i<text.length){
+    const nl=text.indexOf('\n',i),end=nl<0?text.length:nl,line=text.slice(i,end)
+    const m=line.match(/^\s*(```+|~~~+)/),raw=line+(nl<0?'':'\n')
+    if(fence){
+      out+=raw
+      if(m&&m[1][0]===fence[0]&&m[1].length>=fence.length&&/^\s*[`~]+\s*$/.test(line))fence=null
+    }else if(m){fence=m[1];out+=raw}
+    else out+=norm(line)+(nl<0?'':'\n')
+    if(nl<0)break
+    i=nl+1
+  }
+  return out
+}
+const cache=new Map()
+// While streaming, hide a trailing math expression until its closing delimiter arrives.
+// Otherwise every intermediate prefix (e.g. "$x^" or "\tex") flashes as a KaTeX error.
+export function trimIncompleteMath(text){
+  let fence=null,open=null,start=0
+  for(let i=0;i<=text.length;i++){
+    const atEnd=i===text.length
+    if(!atEnd&&text[i]!=='\n')continue
+    const line=text.slice(start,i),m=line.match(/^\s*(```+|~~~+)/)
+    if(fence){
+      if(m&&m[1][0]===fence[0]&&m[1].length>=fence.length&&/^\s*[`~]+\s*$/.test(line))fence=null
+      start=i+1;continue
+    }
+    if(m){fence=m[1];start=i+1;continue}
+    let k=0
+    while(k<line.length){
+      if(line[k]==='`'){
+        let n=0;while(line[k+n]==='`')n++
+        const close=line.indexOf(line.slice(k,k+n),k+n)
+        if(close<0)break
+        k=close+n;continue
+      }
+      if(line[k]==='\\'){k+=2;continue}
+      if(line[k]==='$'){
+        let n=0;while(line[k+n]==='$')n++
+        const delim=n>=2?'$$':'$'
+        if(!open)open={delim,at:start+k}
+        else if(open.delim===delim)open=null
+        k+=n;continue
+      }
+      k++
+    }
+    start=i+1
+  }
+  return open?text.slice(0,open.at):text
+}
+export function render(text,streaming=false){
+  const source=streaming?remend(trimIncompleteMath(normalizeTex(text))):normalizeTex(text)
+  const key=streaming?'s:'+text:'f:'+text
+  if(!cache.has(key)){
+    if(cache.size>=64)cache.delete(cache.keys().next().value)
+    cache.set(key,renderToStaticMarkup(<Markdown remarkPlugins={[gfm,remarkMath]} rehypePlugins={[[rehypeKatex,{trust:false,strict:'ignore'}]]} components={components} skipHtml>{source}</Markdown>))
+  }
+  return cache.get(key)
+}

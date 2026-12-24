@@ -1,0 +1,180 @@
+// P1-D D3 acceptance: delete plans, confirm tokens, manifests, shared refs, protected content, partial recycle.
+// Uses only self-created temp files; real weights are never touched.
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), cp = require('node:child_process')
+const assert = require('node:assert/strict')
+const { chromium } = require('playwright')
+const { start } = require('./helper.cjs')
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-files-'))
+const ART = path.resolve('artifacts/v0.2.3/ops'); fs.mkdirSync(ART, { recursive: true })
+const w = (p, data = 'x') => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, data); return p }
+const norm = (p) => path.resolve(p).replace(/^\\\\\?\\/, '').toLowerCase()
+process.on('unhandledRejection', (e) => { console.error('UNHANDLED', e); process.exitCode = 1 })
+const heartbeat = setInterval(() => {}, 1000)
+async function locked(file) {
+  const ps = `$s=[IO.File]::Open('${file.replace(/'/g, "''")}','Open','Read','None'); [Console]::Out.WriteLine('LOCKED'); [Console]::Out.Flush(); Start-Sleep -Seconds 30; $s.Dispose()`
+  const p = cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: ['ignore', 'pipe', 'inherit'] })
+  await new Promise((resolve, reject) => { let b = ''; p.stdout.on('data', (d) => { b += d; if (b.includes('LOCKED')) resolve() }); p.on('exit', (c) => reject(Error('locker exited ' + c))) })
+  return p
+}
+;(async () => {
+  let browser
+  try {
+    await start(async ({ call, base, token, pause: p }) => {
+      const state = () => call('/api/state')
+      const model = async (id) => (await state()).models.find((m) => m.id === id)
+      const rejectDelete = (body, re) => assert.rejects(() => call('/api/models/delete', body), re)
+      // ---- 1. file: plan lists canonical path/count/bytes, token required, stale token rejects, new plan deletes only target ----
+      const pA = path.join(ROOT, 'a', 'same-name.gguf'), pB = path.join(ROOT, 'b', 'same-name.gguf')
+      w(pA, Buffer.alloc(4096, 1)); w(pB, Buffer.alloc(2048, 2))
+      const mA = await call('/api/models', { name: '同名文件 A', path: pA }), mB = await call('/api/models', { name: '同名文件 B', path: pB })
+      let plan = await call('/api/models/delete-plan', { id: mA.id })
+      assert.equal(plan.deletable, true, JSON.stringify(plan.blockedReasons)); assert.equal(plan.modelId, mA.id); assert.equal(plan.source, 'file')
+      assert.equal(norm(plan.path), norm(fs.realpathSync.native(pA))); assert.equal(plan.fileCount, 1); assert.equal(plan.totalBytes, 4096)
+      assert.equal(norm(plan.files[0].path), norm(pA)); assert(plan.confirmToken && plan.confirmToken.length >= 8)
+      assert.deepEqual(plan.sharedReferences, []); assert.deepEqual(plan.skipped, [])
+      // missing / wrong token never deletes (cancel-equivalent)
+      await rejectDelete({ id: mA.id }, /确认清单|不匹配|无法删除/)
+      await rejectDelete({ id: mA.id, confirmToken: 'deadbeefdeadbeef', confirmPath: plan.path }, /确认清单|不匹配|无法删除/)
+      assert(fs.existsSync(pA), 'rejected delete must not touch file'); assert(await model(mA.id))
+      // change the file after confirmation -> old token rejected; file + registration remain
+      fs.appendFileSync(pA, 'changed')
+      await rejectDelete({ id: mA.id, confirmToken: plan.confirmToken, confirmPath: plan.path }, /确认清单|不匹配|变化|无法删除/)
+      assert(fs.existsSync(pA) && await model(mA.id), 'changed file must survive stale confirmation')
+      plan = await call('/api/models/delete-plan', { id: mA.id }); assert.equal(plan.deletable, true); assert.equal(plan.totalBytes, 4103)
+      let r = await call('/api/models/delete', { id: mA.id, confirmToken: plan.confirmToken, confirmPath: plan.path })
+      assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.modelRemoved, true); assert.equal(r.deleted.length, 1); assert.equal(r.failed.length, 0)
+      assert(!fs.existsSync(pA), 'target recycled'); assert.equal(await model(mA.id), undefined)
+      assert(fs.existsSync(pB) && await model(mB.id), 'same basename in another directory must be untouched')
+      console.log('PASS D3 file: canonical plan/count/bytes/token guard, stale plan rejection, same-name isolation')
+
+      // ---- 2. duplicate registration of the same file = shared reference; forget alias -> deletable ----
+      const pDup = path.join(ROOT, 'dup', 'shared.gguf'); w(pDup, Buffer.alloc(1024, 3))
+      const mDup1 = await call('/api/models', { name: '重复登记一', path: pDup }), mDup2 = await call('/api/models', { name: '重复登记二', path: pDup })
+      plan = await call('/api/models/delete-plan', { id: mDup1.id })
+      assert.equal(plan.deletable, false); assert(plan.blockedReasons.some((b) => b.code === 'SHARED_REFERENCE'))
+      assert(plan.sharedReferences.some((x) => x.kind === 'model' && x.id === mDup2.id), 'alias model must be listed as shared')
+      await rejectDelete({ id: mDup1.id, confirmToken: plan.confirmToken, confirmPath: plan.path }, /共享|无法删除|确认/)
+      assert(fs.existsSync(pDup) && await model(mDup1.id))
+      await call('/api/forget', { id: mDup2.id })
+      plan = await call('/api/models/delete-plan', { id: mDup1.id }); assert.equal(plan.deletable, true)
+      r = await call('/api/models/delete', { id: mDup1.id, confirmToken: plan.confirmToken }); assert.equal(r.ok, true); assert(!fs.existsSync(pDup))
+      console.log('PASS D3 shared model: duplicate registration blocks with shared reference; forgetting alias allows delete')
+
+      // ---- 3. engine path inside/equal to target = shared reference ----
+      const pEng = path.join(ROOT, 'engine-share', 'weights-as-engine.gguf'); w(pEng, Buffer.alloc(512, 4))
+      const eShare = await call('/api/engines', { name: '临时共享引擎', adapter: 'llama.cpp', exe: pEng, path: path.dirname(pEng) })
+      const mEng = await call('/api/models', { name: '引擎文件模型', path: pEng })
+      plan = await call('/api/models/delete-plan', { id: mEng.id })
+      assert.equal(plan.deletable, false); assert(plan.sharedReferences.some((x) => x.kind === 'engine' && x.id === eShare.engine.id)); assert(plan.blockedReasons.some((b) => b.code === 'SHARED_REFERENCE'))
+      await call('/api/engines/forget', { id: eShare.engine.id })
+      plan = await call('/api/models/delete-plan', { id: mEng.id }); assert.equal(plan.deletable, true)
+      r = await call('/api/models/delete', { id: mEng.id, confirmToken: plan.confirmToken }); assert.equal(r.ok, true); assert(!fs.existsSync(pEng))
+      console.log('PASS D3 shared engine: engine executable reference blocks delete; forgetting engine allows it')
+
+      // ---- 4. directory manifest: happy plan, post-plan user file blocks, remove it then delete all ----
+      const voice = path.join(ROOT, 'voice', 'demo-tts')
+      w(path.join(voice, 'weights.bin'), Buffer.alloc(300, 5)); w(path.join(voice, 'config.json'), '{}'); w(path.join(voice, 'tokens', 'tokenizer.json'), Buffer.alloc(50, 6))
+      const mDir = await call('/api/models', { name: '临时目录配音', path: voice, kind: 'tts' })
+      let st = await state(); assert(st.models.find((m) => m.id === mDir.id).manifest.files.length === 3, 'registration must capture directory manifest')
+      plan = await call('/api/models/delete-plan', { id: mDir.id })
+      assert.equal(plan.deletable, true, JSON.stringify(plan.blockedReasons)); assert.equal(plan.source, 'dir'); assert.equal(plan.fileCount, 3); assert.equal(plan.totalBytes, 352)
+      assert.deepEqual(plan.files.map((f) => f.rel).sort(), ['config.json', 'tokens/tokenizer.json', 'weights.bin'])
+      assert.equal(norm(plan.path), norm(fs.realpathSync.native(voice)))
+      w(path.join(voice, 'notes.txt'), 'user file added after confirmation')
+      await rejectDelete({ id: mDir.id, confirmToken: plan.confirmToken }, /目录清单已变化|无法删除|确认/)
+      assert(fs.existsSync(path.join(voice, 'notes.txt')) && fs.existsSync(path.join(voice, 'weights.bin')), 'mixed user file must block the entire directory delete')
+      plan = await call('/api/models/delete-plan', { id: mDir.id }); assert.equal(plan.deletable, false); assert(plan.blockedReasons.some((b) => b.code === 'MANIFEST_CHANGED')); assert.match(JSON.stringify(plan.blockedReasons), /notes\.txt/)
+      await rejectDelete({ id: mDir.id, confirmToken: 'x' }, /目录清单已变化|无法删除|确认/)
+      fs.unlinkSync(path.join(voice, 'notes.txt'))
+      plan = await call('/api/models/delete-plan', { id: mDir.id }); assert.equal(plan.deletable, true, JSON.stringify(plan.blockedReasons))
+      r = await call('/api/models/delete', { id: mDir.id, confirmToken: plan.confirmToken, confirmPath: plan.path })
+      assert.equal(r.ok, true); assert.equal(r.deleted.length, 3); assert.equal(r.modelRemoved, true)
+      assert(!fs.existsSync(voice) && !fs.existsSync(path.join(voice, 'weights.bin')), 'manifest files and their dedicated directory removed'); assert.equal(await model(mDir.id), undefined)
+      await p(400); assert(!fs.existsSync(voice), 'dedicated root directory removed after files')
+      console.log('PASS D3 directory: manifest count/bytes; extra user file changes plan => blocked; removal+replan deletes only manifest files and root')
+
+      // ---- 5. shared dependency inside directory; forgetting it allows delete ----
+      const voice2 = path.join(ROOT, 'voice', 'shared-tts'); w(path.join(voice2, 'weights.bin'), Buffer.alloc(200, 7)); w(path.join(voice2, 'config.json'), '{}')
+      const mDir2 = await call('/api/models', { name: '被依赖目录配音', path: voice2, kind: 'tts' })
+      const dep = await call('/api/models', { name: '目录内依赖文件', path: path.join(voice2, 'weights.bin'), kind: 'chat' })
+      plan = await call('/api/models/delete-plan', { id: mDir2.id }); assert.equal(plan.deletable, false); assert(plan.sharedReferences.some((x) => x.kind === 'model' && x.id === dep.id)); assert(plan.blockedReasons.some((b) => b.code === 'SHARED_REFERENCE'))
+      await rejectDelete({ id: mDir2.id, confirmToken: plan.confirmToken }, /共享|无法删除|确认/); assert(fs.existsSync(path.join(voice2, 'weights.bin')))
+      await call('/api/forget', { id: dep.id }); plan = await call('/api/models/delete-plan', { id: mDir2.id }); assert.equal(plan.deletable, true)
+      r = await call('/api/models/delete', { id: mDir2.id, confirmToken: plan.confirmToken }); assert.equal(r.ok, true); assert(!fs.existsSync(voice2))
+      console.log('PASS D3 directory shared dependency: file inside target used by another model blocks; forget allows delete')
+
+      // ---- 6. protected Python environment / engine executable are never deleted ----
+      const envDir = path.join(ROOT, 'voice', 'env-tts'); w(path.join(envDir, 'weights.bin'), Buffer.alloc(64, 8)); w(path.join(envDir, '.venv-tts', 'Scripts', 'python.exe'), 'fake python'); w(path.join(envDir, 'llama-server.exe'), 'fake exe')
+      const mEnv = await call('/api/models', { name: '含环境目录', path: envDir, kind: 'tts' })
+      plan = await call('/api/models/delete-plan', { id: mEnv.id }); assert.equal(plan.deletable, false); assert(plan.blockedReasons.some((b) => b.code === 'PROTECTED_CONTENT')); assert(plan.skipped.some((x) => /python\.exe|虚拟环境/.test(x.reason)))
+      await rejectDelete({ id: mEnv.id, confirmToken: plan.confirmToken }, /Python|引擎|无法删除|确认/); assert(fs.existsSync(path.join(envDir, '.venv-tts', 'Scripts', 'python.exe')) && fs.existsSync(path.join(envDir, 'llama-server.exe')))
+      await call('/api/forget', { id: mEnv.id }); assert(fs.existsSync(path.join(envDir, '.venv-tts', 'Scripts', 'python.exe')), 'forget keeps environment files')
+      console.log('PASS D3 protected: directory containing Python env/engine exe is blocked, never deleted, forget keeps files')
+
+      // ---- 7. junction/reparse point is not followed and blocks the plan ----
+      const outside = path.join(ROOT, 'outside', 'keep.txt'); w(outside, 'outside secret')
+      const linkDir = path.join(ROOT, 'voice', 'linked-tts'); w(path.join(linkDir, 'weights.bin'), Buffer.alloc(32, 9))
+      fs.symlinkSync(path.dirname(outside), path.join(linkDir, 'linked-out'), 'junction')
+      const mLink = await call('/api/models', { name: '含链接目录', path: linkDir, kind: 'tts' })
+      plan = await call('/api/models/delete-plan', { id: mLink.id }); assert.equal(plan.deletable, false); assert(plan.blockedReasons.some((b) => b.code === 'REPARSE_POINT')); assert(plan.skipped.length > 0)
+      await rejectDelete({ id: mLink.id, confirmToken: plan.confirmToken }, /链接|重解析|无法删除|确认/)
+      assert(fs.existsSync(path.join(linkDir, 'weights.bin')) && fs.existsSync(outside), 'junction target and its files must remain')
+      console.log('PASS D3 reparse point: junction listed under skipped, plan blocked, nothing followed/deleted')
+
+      // ---- 8. partial recycle failure: locked file -> ok:false, retry-able manifest, lock release -> finish ----
+      const part = path.join(ROOT, 'voice', 'partial-tts'); w(path.join(part, 'a.bin'), Buffer.alloc(10, 10)); const lockedFile = w(path.join(part, 'b.bin'), Buffer.alloc(20, 11))
+      const mPart = await call('/api/models', { name: '部分占用目录', path: part, kind: 'tts' })
+      plan = await call('/api/models/delete-plan', { id: mPart.id }); assert.equal(plan.deletable, true); assert.equal(plan.fileCount, 2)
+      let locker
+      try {
+        locker = await locked(lockedFile)
+        r = await call('/api/models/delete', { id: mPart.id, confirmToken: plan.confirmToken, confirmPath: plan.path })
+        assert.equal(r.ok, false); assert(r.deleted.some((x) => x.path.endsWith('a.bin'))); assert(r.failed.some((x) => x.path.endsWith('b.bin') && /占用|回收/.test(x.reason)))
+        assert(!fs.existsSync(path.join(part, 'a.bin')) && fs.existsSync(lockedFile), 'a recycled, locked b remains')
+        st = await state(); const mAfter = st.models.find((m) => m.id === mPart.id); assert(mAfter, 'registration retained after partial failure'); assert.equal(mAfter.manifest.files.length, 1); assert.equal(mAfter.manifest.files[0].rel, 'b.bin')
+        console.log('PASS D3 partial: locked file fails without permanent delete; model + updated manifest retained')
+      } finally { if (locker) { locker.kill(); await p(600) } }
+      plan = await call('/api/models/delete-plan', { id: mPart.id }); assert.equal(plan.deletable, true, JSON.stringify(plan.blockedReasons)); assert.equal(plan.fileCount, 1)
+      r = await call('/api/models/delete', { id: mPart.id, confirmToken: plan.confirmToken, confirmPath: plan.path })
+      assert.equal(r.ok, true); assert.equal(r.deleted.length, 1); assert.equal(r.modelRemoved, true); assert(!fs.existsSync(part))
+      console.log('PASS D3 partial recovery: after releasing lock, replanned token finishes remaining file and removes registration')
+
+      // ---- 9. Chromium UI: plan modal lists path/count/size/files; cancel keeps files; blocked shared UI; confirm deletes ----
+      const pUI = path.join(ROOT, 'ui-delete', 'to-delete.gguf'); w(pUI, Buffer.alloc(3000, 12))
+      const mUI = await call('/api/models', { name: 'UI 待删文件', path: pUI })
+      const pUIShared = path.join(ROOT, 'ui-delete', 'shared-ui.gguf'); w(pUIShared, Buffer.alloc(1000, 13))
+      const mUS1 = await call('/api/models', { name: 'UI 共享待删', path: pUIShared }), mUS2 = await call('/api/models', { name: 'UI 共享别名', path: pUIShared })
+      browser = await chromium.launch(); const page = await browser.newPage({ viewport: { width: 1500, height: 940 } })
+      const errs = []; page.on('pageerror', (e) => errs.push(String(e))); page.setDefaultTimeout(7000)
+      await page.goto(base + '/#' + token); await page.waitForSelector('.module.session'); await p(300)
+      const act = (a) => page.locator(`[data-a="${a}"]:visible`).first().click()
+      await act('tool:dock'); const dock = page.locator('[data-win="dock"]'); await dock.waitFor()
+      let card = dock.locator('.modelCard').filter({ hasText: 'UI 待删文件' }); await card.waitFor(); let idx = Number(await card.getAttribute('data-model'))
+      await card.locator(`[data-a="hubMenu:${idx}"]`).click()
+      const rec = page.locator(`.modelMenu [data-a="recycle:${idx}"]`); await rec.waitFor(); assert.equal(await rec.isDisabled(), false); await rec.click()
+      const win = page.locator('[data-win="recycle"]'); await win.waitFor(); let wt = await win.innerText()
+      assert.match(wt, /文件数量\s*1/); assert.match(wt, /合计容量\s*0\.00 MiB|合计容量/); assert(wt.includes(pUI), 'plan modal must show canonical path'); assert.match(wt, /待回收文件清单/); assert.match(wt, /输入上方完整规范路径确认/)
+      await page.screenshot({ path: path.join(ART, 'd3-01-delete-plan-modal.png') })
+      await win.locator('[data-a="winX"]').first().click(); await win.waitFor({ state: 'detached' }).catch(() => {}); await p(250)
+      assert(fs.existsSync(pUI) && await model(mUI.id), 'canceling plan modal must not delete anything')
+      // blocked shared-reference modal lists shared refs and offers no delete button
+      card = dock.locator('.modelCard').filter({ hasText: 'UI 共享待删' }); await card.waitFor(); idx = Number(await card.getAttribute('data-model'))
+      await card.locator(`[data-a="hubMenu:${idx}"]`).click(); await page.locator(`.modelMenu [data-a="recycle:${idx}"]`).click()
+      const win2 = page.locator('[data-win="recycle"]'); await win2.waitFor(); wt = await win2.innerText()
+      assert.match(wt, /当前不可删除/); assert.match(wt, /共享引用/); assert(wt.includes('UI 共享别名')); assert.equal(await win2.locator('[data-a^="recycleGo:"]').count(), 0)
+      await page.screenshot({ path: path.join(ART, 'd3-02-blocked-shared-modal.png') }); await win2.locator('[data-a="winX"]').first().click(); await p(250)
+      // confirm real path in UI -> backend deletes and UI state refreshes
+      card = dock.locator('.modelCard').filter({ hasText: 'UI 待删文件' }); await card.waitFor(); idx = Number(await card.getAttribute('data-model'))
+      await card.locator(`[data-a="hubMenu:${idx}"]`).click(); await page.locator(`.modelMenu [data-a="recycle:${idx}"]`).click(); await win.waitFor()
+      await win.locator('[data-confirm-path]').fill(pUI); await win.locator(`[data-a="recycleGo:${idx}"]`).click()
+      for (let n = 0; n < 50 && (await model(mUI.id)); n++) await p(150)
+      assert.equal(await model(mUI.id), undefined); assert(!fs.existsSync(pUI), 'UI confirmed delete removed file & registration')
+      assert(fs.existsSync(pUIShared) && await model(mUS1.id) && await model(mUS2.id), 'blocked shared file untouched')
+      await page.screenshot({ path: path.join(ART, 'd3-03-after-ui-delete.png') })
+      assert.equal(errs.length, 0, 'page errors: ' + errs.join(' | '))
+      console.log('PASS D3 UI: plan modal lists path/count/size/files, cancel keeps files, shared blocked modal, typed path + token deletes via real click')
+      console.log('ALL PASS model-files (D3 backend + Chromium; all temp paths only)')
+    })
+  } finally { clearInterval(heartbeat); if (browser) await browser.close().catch(() => {}) }
+})().catch((e) => { console.error('FAILED', e); process.exit(1) })

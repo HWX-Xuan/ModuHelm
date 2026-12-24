@@ -1,0 +1,197 @@
+/* v0.4.0 Harness / DSH-style process, modes and inline approvals.
+   All surfaces use semantic palette variables so every theme (including 云白) stays legible. */
+.module.session .thinking{
+  white-space:normal; max-height:none; overflow:visible; margin:7px 0; padding:0;
+  background:transparent!important; border:0!important; border-radius:0!important; box-shadow:none!important;
+}
+.thinking .thinkHead{
+  display:inline-flex; align-items:center; gap:4px; min-width:0; min-height:0; padding:0; margin:0;
+  background:transparent!important; border:0!important; border-radius:0!important; box-shadow:none!important;
+  color:var(--p4,#a2b0c6)!important; font:inherit; font-size:12px; line-height:1.7; cursor:pointer;
+}
+.thinking .thinkHead:hover{background:transparent!important; border:0!important; color:var(--p5,#e0e9f6)!important}
+.thinking .thinkLabel{font-size:12px}
+.thinking .thinkClock{font-size:11px; color:var(--p4,#a2b0c6); margin-left:2px}
+.thinking .thinkChev{width:13px; height:13px; flex:0 0 13px}
+.thinking .thinkChev svg{width:13px; height:13px}
+.thinking .thinkBody{
+  white-space:normal!important; color:var(--p4,#a2b0c6); font-size:12px; line-height:1.68; min-width:0;
+  overflow-wrap:anywhere; padding:2px 0 2px 18px;
+}
+.thinking .thinkBody :is(p,li,strong,em,span,td,th,code){font-size:inherit; line-height:inherit}
+.thinking .thinkBody :is(p,ul,ol,pre,table){margin-top:6px; margin-bottom:6px}
+.thinking .thinkBody :is(h1,h2,h3,h4){font-size:13px; margin:8px 0 4px; color:var(--p5,#e0e9f6)}
+.thinking .thinkBody pre{max-width:100%; overflow:auto; padding:8px 10px; border-radius:8px; background:var(--p2,#222936); color:var(--p5,#e0e9f6)}
+.thinking .thinkBody code{background:transparent; padding:0; border-radius:0}
+
+.harnessThread{display:flex; flex-direction:column; gap:12px; min-width:0}
+.harnessThread:empty{display:none}
+.harnessToolbar{display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin:2px 0}
+.harnessToolbar .mini{display:inline-flex; align-items:center; gap:3px; padding:2px 7px; font-size:10.5px; min-height:0}
+.harnessToolbar .mini svg{width:12px; height:12px}
+.harnessDetailPick{display:inline-flex; align-items:center; gap:5px; font-size:10.5px; color:var(--p4,#a2b0c6); margin-left:auto}
+.harnessDetailPick select{font-size:10.5px; padding:2px 6px; border-radius:6px; border:1px solid var(--p3,#323c4c); background:var(--p1,#191e27); color:var(--p5,#e0e9f6); width:auto; max-width:90px}
+.harnessUser{width:fit-content; max-width:100%}
+.harnessRun{min-width:0}
+.harnessModeTag{
+  display:inline-flex; align-items:center; margin-left:4px; padding:1px 7px; border-radius:999px;
+  border:1px solid var(--p3,#323c4c); color:var(--p4,#a2b0c6); font-size:10px; line-height:1.6; font-weight:500;
+}
+.harnessProcess{
+  margin:6px 0 8px; padding:0; border-left:2px solid var(--p3,#323c4c);
+}
+.harnessProcess>summary{
+  display:flex; align-items:center; gap:6px; list-style:none; cursor:pointer; user-select:none;
+  padding:4px 0 4px 8px; color:var(--p4,#a2b0c6); font-size:12px; line-height:1.7;
+}
+.harnessProcess>summary::-webkit-details-marker,.agentTool>summary::-webkit-details-marker{display:none}
+.harnessProcess>summary:hover{color:var(--p5,#e0e9f6)}
+.harnessProcess .chev,.agentTool .chev{display:inline-flex; flex:0 0 12px; transition:transform 150ms ease}
+.harnessProcess .chev svg,.agentTool .chev svg{width:12px; height:12px}
+.harnessProcess[open]>summary .chev,.agentTool[open]>summary .chev{transform:rotate(90deg)}
+.harnessProcessHint{font-size:10.5px; color:var(--p4,#a2b0c6); opacity:.75}
+.harnessSteps{display:flex; flex-direction:column; gap:5px; padding:4px 0 6px 8px; min-width:0}
+.harnessTurn{margin:0; padding:0; min-width:0}
+.harnessTurn>summary{display:flex; align-items:center; gap:6px; list-style:none; cursor:pointer; user-select:none; padding:3px 4px; border-radius:6px; color:var(--p4,#a2b0c6); font-size:11.5px; line-height:1.65}
+.harnessTurn>summary:hover{background:var(--p2,#222936); color:var(--p5,#e0e9f6)}
+.harnessTurn>summary .chev{flex:0 0 12px}
+.harnessTurn[open]>summary .chev{transform:rotate(90deg)}
+.harnessTurnBody{display:flex; flex-direction:column; gap:3px; padding:2px 0 3px 8px; min-width:0}
+.harnessModelStep{display:flex; flex-direction:column; gap:3px; min-width:0}
+.harnessIntermediate{padding:4px 0; color:var(--p5,#e0e9f6); min-width:0}
+.harnessFinal{padding:4px 0 2px; color:var(--p5,#e0e9f6); min-width:0}
+.harnessPartial{color:var(--p5,#e0e9f6); min-width:0}
+.harnessLiveLine{display:flex; flex-direction:column; gap:4px; color:var(--p4,#a2b0c6); font-size:12px; min-width:0}
+.harnessSpinner{display:inline-flex; width:13px; height:13px; margin-right:4px; animation:harnessSpin 1.4s linear infinite}
+.harnessSpinner svg{width:13px; height:13px}
+@keyframes harnessSpin{to{transform:rotate(360deg)}}
+.harnessLiveText{color:var(--p5,#e0e9f6); min-width:0}
+
+.agentTool{
+  margin:0; padding:0; border:1px solid transparent; border-radius:7px; background:transparent; min-width:0;
+}
+.agentTool>summary{
+  display:flex; align-items:center; gap:6px; list-style:none; cursor:pointer; user-select:none;
+  padding:4px 6px; border-radius:7px; color:var(--p4,#a2b0c6); font-size:12px; line-height:1.65;
+}
+.agentTool>summary:hover{background:var(--p2,#222936); color:var(--p5,#e0e9f6)}
+.agentToolIcon{display:inline-flex; flex:0 0 14px}
+.agentToolIcon svg{width:13px; height:13px}
+.agentToolName{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--p5,#e0e9f6)}
+.agentToolStatus{font-size:10.5px; white-space:nowrap; color:var(--p4,#a2b0c6)}
+.agentTool.done .agentToolStatus{color:var(--p8,#5b91ff)}
+.agentTool.error .agentToolStatus,.agentTool.denied .agentToolStatus,.agentTool.unknown .agentToolStatus{color:var(--p10,#fb9c96)}
+.agentTool.waiting_approval .agentToolStatus{color:var(--p9,#e8b86b)}
+.agentToolDur{font-size:10.5px; white-space:nowrap; color:var(--p4,#a2b0c6); font-variant-numeric:tabular-nums}
+.agentToolBody{display:flex; flex-direction:column; gap:5px; padding:2px 8px 8px 20px; min-width:0}
+.harnessDetailBlock{min-width:0}
+.harnessDetailBlock small{display:block; font-size:10px; color:var(--p4,#a2b0c6); margin-bottom:2px}
+.harnessDetailBlock pre{
+  margin:0; padding:7px 9px; border-radius:7px; border:1px solid var(--p3,#323c4c);
+  background:var(--p1,#191e27); color:var(--p5,#e0e9f6); font-size:11px; line-height:1.55;
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto;
+}
+.harnessDiff{white-space:pre!important; font-family:ui-monospace,Consolas,monospace}
+.harnessToolError{font-size:11px; color:var(--p10,#fb9c96); white-space:pre-wrap; overflow-wrap:anywhere}
+
+.harnessApproval{
+  margin:8px 0; padding:10px 12px; border:1px solid var(--p9,#e8b86b); border-radius:11px;
+  background:var(--p1,#191e27); color:var(--p5,#e0e9f6); display:flex; flex-direction:column; gap:7px; min-width:0;
+}
+.harnessApproval .between{gap:8px; flex-wrap:wrap}
+.harnessApproval b{display:inline-flex; align-items:center; gap:6px}
+.harnessApproval b svg{width:15px; height:15px}
+.harnessApproval small{color:var(--p4,#a2b0c6); font-size:11px}
+.harnessApproval p{margin:0; font-size:12px; color:var(--p5,#e0e9f6)}
+.harnessApproval pre{
+  margin:0; padding:7px 9px; border-radius:7px; border:1px solid var(--p3,#323c4c);
+  background:var(--p0,#12161c); color:var(--p5,#e0e9f6); font-size:11px; max-height:150px; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.harnessRunControls{margin-top:5px; gap:8px}
+.harnessRunControls small{font-size:10.5px}
+.harnessInbox{display:flex; flex-direction:column; gap:4px; margin-top:7px}
+.harnessInboxItem{
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:5px 8px; border:1px solid var(--p3,#323c4c);
+  border-radius:8px; background:var(--p1,#191e27); font-size:11.5px; color:var(--p5,#e0e9f6);
+}
+.harnessInboxItem .kind{font-size:10px; color:var(--p6,#93beff); border:1px solid var(--p3,#323c4c); border-radius:999px; padding:0 6px}
+.harnessInboxItem .grow{min-width:100px}
+.harnessInboxItem .muted{font-size:10.5px}
+.harnessInboxBar{
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 0; padding:5px 8px;
+  border:1px solid var(--p3,#323c4c); border-radius:9px; background:var(--p1,#191e27); color:var(--p4,#a2b0c6); font-size:11px;
+}
+.harnessInboxBar .grow{display:inline-flex; align-items:center; gap:4px; min-width:120px}
+.harnessInboxBar small{color:var(--p4,#a2b0c6); margin-left:4px; font-size:10.5px}
+.harnessInboxBar button{display:inline-flex; align-items:center; gap:3px; border:1px solid var(--p3,#323c4c); background:var(--p2,#222936); color:var(--p5,#e0e9f6); border-radius:7px; padding:3px 7px; font-size:10.5px; cursor:pointer}
+.harnessInboxBar button:hover{background:var(--p7,#2e3f5c)}
+.harnessInboxBar svg{width:12px; height:12px}
+.harnessView{display:flex; flex-direction:column; gap:10px; max-height:62vh; overflow:auto; padding:2px 4px 4px; font-size:12px}
+.harnessView>p{margin:0}
+.harnessViewRun{border:1px solid var(--p3,#323c4c); border-radius:9px; padding:8px 10px; background:var(--p1,#191e27); color:var(--p5,#e0e9f6); display:flex; flex-direction:column; gap:6px; min-width:0}
+.harnessViewRun .between{gap:8px; flex-wrap:wrap}
+.harnessViewRun small{color:var(--p4,#a2b0c6); font-size:10.5px}
+.harnessView pre{margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; line-height:1.55; background:var(--p0,#12161c); color:var(--p5,#e0e9f6); border:1px solid var(--p3,#323c4c); border-radius:7px; padding:8px; max-height:300px; overflow:auto}
+.harnessView textarea{width:100%; box-sizing:border-box; min-height:210px; resize:vertical; background:var(--p0,#12161c); color:var(--p5,#e0e9f6); border:1px solid var(--p3,#323c4c); border-radius:8px; padding:9px; font:inherit; font-size:12px; line-height:1.6}
+.harnessPresetEditor{display:flex; flex-direction:column; gap:7px; max-height:68vh; overflow:auto; padding:2px 4px 5px; font-size:12px}
+.harnessPresetEditor label{font-size:12px; margin:0}
+.harnessPresetEditor input[type="text"],.harnessPresetEditor select,.harnessPresetEditor textarea{width:100%; box-sizing:border-box}
+.harnessPresetEditor textarea{min-height:70px; resize:vertical}
+.harnessPresetEditor fieldset{margin:3px 0; padding:5px 9px}
+.harnessPresetTools{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1px 10px}
+.harnessPresetTools .harnessPermCb{font-size:11.5px; margin:2px 0}
+.harnessPresetEditor details{padding:5px 8px; border:1px solid var(--p3,#323c4c); border-radius:8px; background:var(--p1,#191e27)}
+.harnessPresetEditor details summary{cursor:pointer; font-size:11.5px; color:var(--p4,#a2b0c6)}
+.harnessPresetEditor details[open] summary{margin-bottom:6px}
+.harnessPresetEditor .row.wrap{gap:6px; align-items:center}
+.harnessPresetEditor small{font-size:10.5px; line-height:1.5}
+.harnessMemoryList{display:flex; flex-direction:column; gap:6px; min-width:0}
+.harnessMemoryRow{border:1px solid var(--p3,#323c4c); border-radius:8px; padding:7px 9px; background:var(--p1,#191e27); color:var(--p5,#e0e9f6); display:flex; flex-direction:column; gap:4px; min-width:0}
+.harnessMemoryRow.off{opacity:.55}
+.harnessMemoryRow .kind{font-size:10px; color:var(--p6,#93beff); border:1px solid var(--p3,#323c4c); border-radius:999px; padding:0 6px; margin-right:5px}
+.harnessMemoryRow small{color:var(--p4,#a2b0c6); font-size:10px}
+.harnessMemoryText{font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere}
+.harnessMemoryRow .row.wrap{gap:5px}
+.harnessMemoryForm{border-top:1px solid var(--p3,#323c4c); padding-top:8px; display:flex; flex-direction:column; gap:5px; font-size:12px}
+.harnessMemoryForm label{display:flex; flex-direction:column; gap:3px; font-size:11.5px}
+.harnessMemoryForm input,.harnessMemoryForm select,.harnessMemoryForm textarea{width:100%; box-sizing:border-box; background:var(--p0,#12161c); color:var(--p5,#e0e9f6); border:1px solid var(--p3,#323c4c); border-radius:7px; padding:6px 8px; font:inherit; font-size:12px}
+.harnessMemoryForm textarea{resize:vertical; min-height:65px}
+
+.module.session .compose .harnessPermBtn{
+  display:inline-flex; align-items:center; gap:4px; border:0!important; border-radius:8px!important; background:transparent!important;
+  color:var(--ch-mode-color,#c7d6e9)!important; font:inherit; font-size:11.5px; padding:0 7px; height:28px; cursor:pointer; white-space:nowrap;
+}
+.module.session .compose .harnessPermBtn:hover,.module.session .compose .harnessPermBtn[aria-expanded="true"]{background:var(--ch-mode-hover-bg,rgba(255,255,255,.065))!important; color:var(--ch-mode-hover-color,#f2f7ff)!important}
+.module.session .compose .harnessPermBtn svg{width:13px; height:13px; flex:none}
+.module.session .compose .harnessPermBtn svg:last-child{width:11px; height:11px}
+.module.session .compose .harnessPermBtn.full svg:first-child{color:var(--p10,#fb9c96)}
+.module.session .compose .harnessPermBtn.directory svg:first-child{color:var(--p9,#e8b86b)}
+
+.quickBox.agentModes{padding:8px}
+.harnessModeMenu{display:flex; flex-direction:column; gap:4px; min-width:300px; max-width:340px}
+.harnessModeMenu>b{font-size:12px}
+.harnessModeMenu>.between small{font-size:10px; color:var(--p4,#a2b0c6); font-weight:400}
+.harnessModeItem{
+  display:flex; align-items:center; gap:9px; text-align:left; width:100%; border:1px solid transparent!important;
+  background:transparent!important; color:var(--p5,#e0e9f6)!important; border-radius:9px; padding:7px 8px; cursor:pointer;
+}
+.harnessModeItem:hover{background:var(--p2,#222936)!important}
+.harnessModeItem.sel{border-color:var(--p6,#93beff)!important; background:var(--p2,#222936)!important}
+.harnessModeItem>svg{width:16px; height:16px; flex:0 0 16px; color:var(--p6,#93beff)}
+.harnessModeItem>span{display:flex; flex-direction:column; gap:1px; min-width:0}
+.harnessModeItem b{font-size:12px; font-weight:600}
+.harnessModeItem small{font-size:10.5px; color:var(--p4,#a2b0c6); line-height:1.45}
+.harnessModeMenu>p{font-size:10.5px; line-height:1.55; margin:3px 2px 0}
+
+.win7 fieldset{border:1px solid var(--p3,#323c4c); border-radius:9px; padding:7px 10px; margin:8px 0; min-width:0}
+.win7 legend{font-size:11px; color:var(--p4,#a2b0c6); padding:0 4px}
+.harnessPermCb{display:flex; align-items:center; gap:7px; font-size:12px; margin:4px 0}
+.harnessPermCb input{width:auto!important}
+.harnessThread details>summary{outline:none}
+.harnessThread details>summary:focus-visible{outline:2px solid var(--p6,#93beff); outline-offset:2px; border-radius:6px}
+@media (max-width:640px){
+  .harnessProcessHint{display:none}
+  .harnessInboxBar small{display:none}
+  .agentToolDur{display:none}
+}

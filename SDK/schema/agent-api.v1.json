@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "moduhelm:agent-api:v1",
+  "title": "ModuHelm Agent API v1",
+  "description": "Versioned request/response shapes for external Agents. Loopback HTTP + Bearer token only.",
+  "x-changelog": ["1.0.0 introduced instances, adapters and params endpoints in app v0.3.1", "app v0.4.0 adds the documented /api/harness route family; see AGENT-API.md"],
+  "type": "object",
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+        }
+      }
+    },
+    "instance": {
+      "type": "object",
+      "required": ["id", "modelId", "engineId", "hosting", "managed", "state", "ready", "actions"],
+      "properties": {
+        "id": {"type": "string"},
+        "object": {"const": "instance"},
+        "modelId": {"type": "string"},
+        "engineId": {"type": "string"},
+        "hosting": {"enum": ["hosted", "partial", "connect"]},
+        "managed": {"type": "boolean"},
+        "state": {"type": "string"},
+        "ready": {"type": "boolean"},
+        "busy": {"type": "boolean"},
+        "pid": {"type": ["integer", "null"]},
+        "options": {},
+        "fingerprint": {"type": "string"},
+        "reusable": {"type": "boolean"},
+        "actions": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "adapter_manifest": {
+      "type": "object",
+      "required": ["id", "name", "version", "kind"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9-]+$"},
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["chat", "tts", "asr", "multimodal"]},
+        "hosting": {"enum": ["hosted", "partial", "connect", "declarative", ""]},
+        "command": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Executable followed by arguments. Placeholders: {port} {model} {model_id} {ctx}. Arbitrary language executable."},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "parameters": {"type": "array", "items": {"type": "object", "required": ["key", "type", "scope"]}}
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["key", "label", "scope", "type", "requiresReload", "evidence"],
+      "properties": {
+        "key": {"type": "string"},
+        "path": {"type": "string", "description": "Request path when it differs from key, e.g. chat_template_kwargs.enable_thinking."},
+        "scope": {"enum": ["load", "generation", "context", "modality"]},
+        "type": {"enum": ["integer", "number", "boolean", "enum", "string", "string_list"]},
+        "min": {"type": "number"}, "max": {"type": "number"}, "step": {"type": "number"},
+        "options": {"type": "array"},
+        "default": {"description": "Always null unless engine declared; omitted on the wire when unset."},
+        "requiresReload": {"type": "boolean"},
+        "evidence": {"enum": ["verified", "engine-declared", "manual", "unsupported", "unknown"]},
+        "advanced": {"type": "boolean"}
+      }
+    },
+    "instance_action": {
+      "oneOf": [
+        {"type": "object", "required": ["id", "action"], "properties": {"id": {"type": "string"}, "action": {"enum": ["load", "start"]}, "options": {"type": "object"}}, "additionalProperties": true},
+        {"type": "object", "required": ["id", "action"], "properties": {"id": {"type": "string"}, "action": {"enum": ["unload", "stop", "cancel", "connect", "probe"]}}, "additionalProperties": true}
+      ]
+    }
+  },
+  "x-endpoints": {
+    "GET /api/state": "state snapshot (authoritative token from local token file)",
+    "GET /api/params/schema": "schemaVersion 1.0 + merged declared parameters; same schema drives GUI",
+    "POST /api/params/validate": "body {values:{...}} -> {valid, errors}",
+    "GET /api/adapters": "list registered declarative/external adapters",
+    "POST /api/adapters": "action validate|register|update|rollback",
+    "GET /api/instances": "derived live instances (never fabricated)",
+    "POST /api/instances": "body instance_action",
+    "GET /api/sdk": "SDK metadata and START-HERE entry",
+    "GET /api/sdk/schema.json": "this schema",
+    "POST /api/harness/runs": "start persistent Harness run (body in AGENT-API.md v0.4.0 Harness)",
+    "GET /api/harness/runs/{id}": "run state, steps, result, pendingApproval, inbox",
+    "GET /api/harness/runs/{id}/events?after={seq}": "ordered reconnect-safe events",
+    "POST /api/harness/runs/{id}/cancel": "stop run and retain partial output",
+    "POST /api/harness/runs/{id}/messages": "queue or steer user intervention",
+    "POST /api/harness/approvals/{id}": "allow_once | allow_session | deny",
+    "GET|POST /api/harness/memory": "scoped manual memory CRUD",
+    "GET|POST /api/harness/presets": "built-in and local preset ceiling management"
+  }
+}

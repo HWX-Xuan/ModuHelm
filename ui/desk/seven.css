@@ -1,0 +1,56 @@
+.win7.modal{position:fixed;display:flex;flex-direction:column;min-width:0;min-height:0;max-height:none;max-width:none;overflow:hidden;box-shadow:0 16px 64px #0005,0 2px 8px #0002;border-radius:13px;container-type:inline-size}
+.win7 .titlebar,.sheet7 .titlebar{position:relative;flex:none;cursor:move;padding:8px 12px 8px 18px;user-select:none;touch-action:none;gap:8px;min-height:45px}
+.win7 .titlebar h2,.sheet7 .titlebar h2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px;margin:0;min-width:0}
+.win7 .titlebar .row{gap:3px;flex-shrink:0}
+.win7 .inside{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.win7 .inside.stack>*{flex-shrink:0}
+.win7.prefWindow .inside{display:block;padding:0;overflow:hidden}
+.win7 .settingsBody{height:100%}
+.prefNav button{min-height:36px}.prefPane select{max-width:100%}.prefPane{min-width:0}
+.menuOpts summary{cursor:pointer;color:var(--accent)}.menuOpts label{margin:8px 0 0;padding:6px}
+.tog7{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:13px}.tog7 label{display:flex;align-items:center;gap:6px}
+.win7 .grip7{position:absolute;right:0;bottom:0;cursor:nwse-resize;width:18px;height:18px;background:repeating-linear-gradient(135deg,transparent 0 2px,var(--muted) 3px 4px);clip-path:polygon(100% 10%,10% 100%,100% 100%);opacity:.5;touch-action:none}
+.win7.dock7{border-radius:0;box-shadow:none}.dock7 .grip7{left:0;top:0;height:100%;width:6px;clip-path:none;cursor:ew-resize;background:transparent}.dock7 .titlebar{cursor:default}
+#tray7{display:flex;gap:4px;max-width:28%;overflow-x:auto;scrollbar-width:thin}
+#tray7 button{white-space:nowrap;max-width:158px;overflow:hidden;justify-content:start;display:block;text-overflow:ellipsis;flex:none}
+#tray7 svg{display:inline-block;vertical-align:middle;margin-right:4px;width:14px}
+.layer.quickLayer{z-index:13500}
+#toast,.notice7{z-index:15500}
+.notice7{position:fixed;right:16px;bottom:50px;background:#1b2028;box-shadow:0 12px 34px #0004;border-radius:12px;padding:14px 16px;border:1px solid var(--line);max-width:338px}
+.pop7,.clipMenu7{position:absolute;background:#212730;border:1px solid #414956;border-radius:10px;padding:5px;box-shadow:0 8px 25px #0006;display:grid;z-index:22;min-width:150px}
+.pop7 button,.clipMenu7 button{justify-content:start;padding:6px 12px}
+.sheet7.localMask{padding:10px;overflow:hidden;container-type:size}
+@container(max-height:355px){
+ .sheet7.localMask .modal.load4>.inside{display:block;overflow:auto}
+ .sheet7.localMask .modal.load4 .loadBody{overflow:visible;min-height:0;padding:8px 12px}
+ .sheet7.localMask .modal.load4 .loadFoot{padding:8px 12px}
+ .sheet7.localMask .modal.load4 #budget{padding:6px 10px}
+ .sheet7.localMask .modal.load4 #budget button{font-size:12px}
+ .sheet7.localMask .modal>.titlebar{min-height:28px;padding:2px 8px}
+ .sheet7.localMask .modal>.titlebar .icon{height:24px}
+}
+.sheet7.localMask .modal{padding:0;width:min(700px,100%);max-height:100%;display:flex;flex-direction:column;gap:0;overflow:hidden;min-height:0}
+.sheet7 .titlebar{cursor:default}
+.sheet7 .inside{overflow:auto;min-height:0}
+.win7.load4 .inside,.sheet7 .load4 .inside{display:flex;flex-direction:column;overflow:auto;gap:0;padding:0}
+.win7.load4 .inside .loadBody,.sheet7 .loadBody{flex:1 1 auto;min-height:95px;overflow:auto;padding:12px 16px}
+.load4 .loadFoot,.load4 #budget{flex-shrink:0}
+.load4 .loadFoot .between,.load4 #budget .between{flex-wrap:wrap;gap:8px}
+.sheet7 .loadFoot label{font-size:12px}.load4 .loadFoot .row{flex-wrap:wrap}
+@container(max-width:540px){.win7 .settingsBody{grid-template-columns:110px minmax(0,1fr)}.win7 .prefNav{padding:6px}.win7 .prefNav button{padding:7px;font-size:12px}.win7 .prefNav svg{display:none}.win7 .prefPane{padding:12px}.prefRow{flex-wrap:wrap}.sheet7 .cols,.win7 .cols{grid-template-columns:1fr}.sheet7 .inside{padding:12px}.sheet7 .loadFoot{padding:10px}.sheet7 .titlebar{padding:6px 10px}.load4 .loadBody{padding:8px}}
+#top .command6{display:flex;align-items:center;border-radius:15px;border:1px solid #333c49;background:#1d232d;height:29px;width:clamp(138px,14vw,232px);color:var(--muted);font-size:12px;gap:8px;padding:0 10px;white-space:nowrap}
+#top .command6:hover{background:#293140;border-color:#5285d8}
+.command6 kbd{margin-left:auto;font-size:10px}
+@media(max-width:1070px){#top .command6{width:auto}.command6 kbd{display:none}}
+@media(max-width:880px){#top .command6 span{display:none}.brand b{display:none}}
+.quickBox .last7{font-size:10px;color:var(--muted)}.choice.highlight .last7{color:inherit}
+.win7[data-kind=editInfo] .inside{gap:10px;padding:12px 18px}
+.win7[data-kind=editInfo] .cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.win7[data-kind=editInfo] .cols label{min-width:0}
+.win7[data-kind=editInfo] .actions{position:sticky;bottom:-12px;margin:0;background:#1b2028;padding:6px 0 12px}
+@container(max-width:390px){.win7[data-kind=editInfo] .cols{grid-template-columns:1fr}}
+.win7 .titlebar h2{flex:1}
+.win7[data-kind=saveView] .inside{gap:8px;padding:12px 18px}
+.win7[data-kind=saveView] .inside p{margin:0}
+.win7[data-kind=saveView] .inside p:empty{display:none}
+.win7 .inside>label>input:not([type=checkbox]){width:100%}

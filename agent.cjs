@@ -1,0 +1,299 @@
+#!/usr/bin/env node
+// Agent bridge. Node >= 20, no third-party runtime dependencies.
+const fs = require('node:fs')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { setTimeout: sleep } = require('node:timers/promises')
+const home =
+  process.env.MODUHELM_HOME ||
+  path.join(process.env.LOCALAPPDATA || '.', 'ModuHelm')
+const address =
+  'http://127.0.0.1:' + Number(process.env.MODUHELM_PORT || 17846)
+const token = () => fs.readFileSync(path.join(home, 'token'), 'utf8').trim()
+async function alive() {
+  try {
+    const res = await fetch(address + '/', {
+      redirect: 'error',
+      signal: AbortSignal.timeout(1200),
+    })
+    if (!res.ok || !/<title>ModuHelm 万象坞<\/title>/.test(await res.text()))
+      throw Error('服务端口被占用')
+    return true
+  } catch (e) {
+    if (e.cause?.code === 'ECONNREFUSED') return false
+    throw e
+  }
+}
+async function ensure() {
+  if (await alive()) return
+  const exe = [
+    'ModuHelm.exe',
+    'target/debug/moduhelm.exe',
+    'target/release/moduhelm.exe',
+  ]
+    .map((f) => path.resolve(__dirname, f))
+    .find((f) => fs.existsSync(f))
+  if (!exe) throw Error('请将 agent.cjs 放在 ModuHelm.exe 旁边')
+  const proc = spawn(exe, ['--background'], {
+    windowsHide: true,
+    detached: true,
+    stdio: 'ignore',
+  })
+  proc.unref()
+  for (let i = 0; i < 60; i++) {
+    await sleep(250)
+    if (await alive()) return
+  }
+  throw Error('核心启动失败，请查看 ' + home)
+}
+async function call(route, body) {
+  if (!/^\/(api|v1)\/[a-zA-Z0-9/_-]+(?:\?[^#\s]*)?$/.test(route))
+    throw Error('请输入 /api/ 或 /v1/ 路径')
+  const r = await fetch(address + route, {
+    redirect: 'error',
+    headers: {
+      Authorization: 'Bearer ' + token(),
+      'Content-Type': 'application/json',
+    },
+    ...(body === undefined
+      ? {}
+      : { method: 'POST', body: JSON.stringify(body) }),
+  })
+  const value = await r.json()
+  if (!r.ok) throw Error(JSON.stringify(value))
+  return value
+}
+const tools = [
+  [
+    'state',
+    'List local models, voices, configuration and free GPU memory.',
+    {},
+    [],
+  ],
+  [
+    'submit',
+    'Submit an asynchronous job. Supply job.kind, model ID from state and relevant fields. For chat supply messages. For synth supply voice and text. For asr supply absolute file. For design supply name, text and description.',
+    {
+      job: {
+        type: 'object',
+        properties: {
+          kind: {
+            enum: [
+              'load',
+              'chat',
+              'synth',
+              'design',
+              'asr',
+              'benchmark',
+              'reference',
+            ],
+          },
+          model: { type: 'string' },
+          policy: { enum: ['ask', 'queue', 'force'] },
+        },
+        required: ['kind'],
+        additionalProperties: true,
+      },
+    },
+    ['job'],
+  ],
+  [
+    'get',
+    'Read a job and its output files by ID.',
+    { id: { type: 'string' } },
+    ['id'],
+  ],
+  [
+    'cancel',
+    'Cancel a queued or running job.',
+    { id: { type: 'string' } },
+    ['id'],
+  ],
+  [
+    'retry',
+    'Resume an interrupted job. Keep the same model.',
+    { id: { type: 'string' }, policy: { enum: ['ask', 'queue', 'force'] } },
+    ['id'],
+  ],
+  [
+    'unload',
+    'Unload a managed model by ID.',
+    { id: { type: 'string' } },
+    ['id'],
+  ],
+  [
+    'harness_start',
+    'Start a persistent Harness run. body: {session, model, mode:ask|plan|agent|preset, prompt|messages, permission, preset, ...}. Returns run.id; poll harness_get or harness_events.',
+    { body: { type: 'object', additionalProperties: true } },
+    ['body'],
+  ],
+  [
+    'harness_get',
+    'Read a Harness run, including state, steps, pending approval and inbox.',
+    { id: { type: 'string' } },
+    ['id'],
+  ],
+  [
+    'harness_events',
+    'Read ordered Harness events after a sequence number.',
+    { id: { type: 'string' }, after: { type: 'number' } },
+    ['id'],
+  ],
+  [
+    'harness_stop',
+    'Cancel a Harness run (preserves partial output and pauses remaining inbox).',
+    { id: { type: 'string' } },
+    ['id'],
+  ],
+  [
+    'harness_resume',
+    'Resume a paused or interrupted Harness run. Set confirm_unknown:true only after verifying unknown side effects.',
+    { id: { type: 'string' }, confirm_unknown: { type: 'boolean' } },
+    ['id'],
+  ],
+  [
+    'harness_approve',
+    'Resolve a pending Harness approval: allow_once, allow_session or deny.',
+    { id: { type: 'string' }, decision: { enum: ['allow_once', 'allow_session', 'deny'] } },
+    ['id', 'decision'],
+  ],
+  [
+    'harness_inbox',
+    'Run intervention by run id: action queue|steer adds text; action edit|move|remove manages a pending inbox item.',
+    {
+      id: { type: 'string' },
+      action: { enum: ['queue', 'steer', 'edit', 'move', 'remove'] },
+      text: { type: 'string' },
+      itemId: { type: 'string' },
+      direction: { enum: ['up', 'down'] },
+    },
+    ['id', 'action'],
+  ],
+].map(([name, description, properties, required]) => ({
+  name,
+  description,
+  inputSchema: {
+    type: 'object',
+    properties,
+    required,
+    additionalProperties: false,
+  },
+}))
+async function invoke(name, args) {
+  const { id, job, policy } = args
+  if (!['state', 'submit', 'harness_start'].includes(name) && !/^[a-z0-9-]+$/i.test(id || ''))
+    throw Error('无效 ID')
+  switch (name) {
+    case 'state':
+      return call('/api/state')
+    case 'submit':
+      return call('/api/jobs', job)
+    case 'get':
+      return call('/api/jobs/' + id)
+    case 'cancel':
+    case 'retry':
+      return call('/api/jobs/' + id + '/' + name, { policy })
+    case 'unload':
+      return call('/api/unload', { id })
+    case 'harness_start':
+      return call('/api/harness/runs', args.body || {})
+    case 'harness_get':
+      return call('/api/harness/runs/' + id)
+    case 'harness_events':
+      return call('/api/harness/runs/' + id + '/events' + (args.after != null ? '?after=' + Number(args.after) : ''))
+    case 'harness_stop':
+      return call('/api/harness/runs/' + id + '/cancel', {})
+    case 'harness_resume':
+      return call('/api/harness/runs/' + id + '/resume', { confirm_unknown: !!args.confirm_unknown })
+    case 'harness_approve':
+      return call('/api/harness/approvals/' + id, { decision: args.decision })
+    case 'harness_inbox':
+      if (args.action === 'queue' || args.action === 'steer')
+        return call('/api/harness/runs/' + id + '/messages', { kind: args.action, text: args.text || '' })
+      return call('/api/harness/runs/' + id + '/inbox', { action: args.action, itemId: args.itemId, text: args.text, direction: args.direction })
+    default:
+      throw Error('未知工具')
+  }
+}
+async function serve() {
+  for await (const line of require('node:readline').createInterface({
+    input: process.stdin,
+  })) {
+    let request
+    try {
+      request = JSON.parse(line)
+      const { id, method, params } = request
+      if (id === undefined) continue
+      let result
+      if (method === 'initialize')
+        result = {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: {} },
+  serverInfo: { name: 'moduhelm', version: '0.4.2' },
+        }
+      else if (method === 'ping') result = {}
+      else if (method === 'tools/list') result = { tools }
+      else if (method === 'tools/call') {
+        try {
+          await ensure()
+          const v = await invoke(params.name, params.arguments || {})
+          result = { content: [{ type: 'text', text: JSON.stringify(v) }] }
+        } catch (e) {
+          result = {
+            content: [{ type: 'text', text: e.message }],
+            isError: true,
+          }
+        }
+      } else {
+        console.log(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: 'Method not found' },
+          }),
+        )
+        continue
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    } catch (e) {
+      console.log(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: request?.id ?? null,
+          error: { code: -32600, message: e.message },
+        }),
+      )
+    }
+  }
+}
+async function main() {
+  const [verb = 'help', arg, extra] = process.argv.slice(2)
+  if (verb === 'mcp') return serve()
+  if (verb === 'help')
+    return console.log(
+      'node agent.cjs state | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
+    )
+  const read = (f) =>
+    JSON.parse(
+      fs.readFileSync(f === '-' ? 0 : f, 'utf8').replace(/^\uFEFF/, ''),
+    )
+  await ensure()
+  if (verb === 'engines')
+    return console.log(JSON.stringify(await call('/api/engines'), null, 2))
+  if (verb === 'show')
+    return console.log(JSON.stringify(await call('/api/show', {}), null, 2))
+  if (verb === 'exit')
+    return console.log(JSON.stringify(await call('/api/exit', {}), null, 2))
+  const v =
+    verb === 'request'
+      ? await call(arg, extra ? read(extra) : undefined)
+      : await invoke(
+          verb,
+          verb === 'submit' ? { job: read(arg) } : { id: arg, policy: extra },
+        )
+  console.log(JSON.stringify(v, null, 2))
+}
+main().catch((err) => {
+  console.error(JSON.stringify({ error: err.message }))
+  process.exitCode = 1
+})
