@@ -18,7 +18,7 @@ See `SDK/examples/echo-adapter.cjs` for the generic stdin/stdout `protocol:"exec
 
 ## Harness (v0.4.0)
 
-Persistent permission-checked tool runs are available at `/api/harness/*`; see [START-HERE.md](START-HERE.md#8-harness-runs-v040) for the quick contract and [AGENT-API.md](../AGENT-API.md#v040-harness) for every route, permission/preset/memory field and the explicit limits. `agent.cjs mcp` includes Harness start/get/events/approve/inbox/stop/resume tools.
+Persistent permission-checked tool runs are available at `/api/harness/*`; see [START-HERE.md](START-HERE.md#8-harness-runs-v040) for the quick contract and [AGENT-API.md](../AGENT-API.md#v040-harness) for every route, permission/preset/memory field and the explicit v0.4.0 limits. `agent.cjs mcp` includes Harness start/get/events/approve/inbox/stop/resume tools. Evidence and unfinished P1/P2 items are in `docs/reports/v0.4.0.md`.
 
 ## v0.4.1 context additions
 

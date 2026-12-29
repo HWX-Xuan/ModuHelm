@@ -4,11 +4,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { setTimeout: sleep } = require('node:timers/promises')
+const coreDev = fs.existsSync(path.join(__dirname, 'ModuHelm-core.exe'))
 const home =
   process.env.MODUHELM_HOME ||
-  path.join(process.env.LOCALAPPDATA || '.', 'ModuHelm')
+  path.join(process.env.LOCALAPPDATA || '.', coreDev ? 'ModuHelm-CloudDev-Core' : 'ModuHelm')
 const address =
-  'http://127.0.0.1:' + Number(process.env.MODUHELM_PORT || 17846)
+  'http://127.0.0.1:' + Number(process.env.MODUHELM_PORT || (coreDev ? 19892 : 17846))
 const token = () => fs.readFileSync(path.join(home, 'token'), 'utf8').trim()
 async function alive() {
   try {
@@ -27,7 +28,7 @@ async function alive() {
 async function ensure() {
   if (await alive()) return
   const exe = [
-    'ModuHelm.exe',
+    coreDev ? 'ModuHelm-core.exe' : 'ModuHelm.exe',
     'target/debug/moduhelm.exe',
     'target/release/moduhelm.exe',
   ]
@@ -35,6 +36,7 @@ async function ensure() {
     .find((f) => fs.existsSync(f))
   if (!exe) throw Error('请将 agent.cjs 放在 ModuHelm.exe 旁边')
   const proc = spawn(exe, ['--background'], {
+    env: { ...process.env, MODUHELM_HOME: home, MODUHELM_PORT: new URL(address).port },
     windowsHide: true,
     detached: true,
     stdio: 'ignore',
@@ -46,12 +48,19 @@ async function ensure() {
   }
   throw Error('核心启动失败，请查看 ' + home)
 }
+async function management(port) {
+  const pipe = '\\\\.\\pipe\\ModuHelm-admin-' + port
+  const key = await fs.promises.readFile(pipe,'utf8')
+  if (!/^[a-f0-9]{64}$/.test(key)) throw Error('无效的本机管理授权')
+  return key
+}
 async function call(route, body) {
   if (!/^\/(api|v1)\/[a-zA-Z0-9/_-]+(?:\?[^#\s]*)?$/.test(route))
     throw Error('请输入 /api/ 或 /v1/ 路径')
   const r = await fetch(address + route, {
     redirect: 'error',
     headers: {
+      ...(body&&(route.startsWith('/api/harness/')||route==='/api/providers'||route==='/api/conversations')?{'X-ModuHelm-Management':await management(new URL(address).port)}:{}),
       Authorization: 'Bearer ' + token(),
       'Content-Type': 'application/json',
     },
@@ -66,7 +75,7 @@ async function call(route, body) {
 const tools = [
   [
     'state',
-    'List local models, voices, configuration and free GPU memory.',
+    'List registered models, voices, configuration and free GPU memory. Models with cloud=true send data to a provider and may incur charges. Choose one only with user approval.',
     {},
     [],
   ],
@@ -153,7 +162,7 @@ const tools = [
   ],
   [
     'harness_approve',
-    'Resolve a pending Harness approval: allow_once, allow_session or deny.',
+    'Resolve a pending Harness approval. Terminal escalation accepts allow_once or deny only. Other scopes also support allow_session.',
     { id: { type: 'string' }, decision: { enum: ['allow_once', 'allow_session', 'deny'] } },
     ['id', 'decision'],
   ],
@@ -204,7 +213,7 @@ async function invoke(name, args) {
     case 'harness_stop':
       return call('/api/harness/runs/' + id + '/cancel', {})
     case 'harness_resume':
-      return call('/api/harness/runs/' + id + '/resume', { confirm_unknown: !!args.confirm_unknown })
+      return call('/api/harness/runs/' + id + '/resume', { confirm_unknown: args.confirm_unknown === true })
     case 'harness_approve':
       return call('/api/harness/approvals/' + id, { decision: args.decision })
     case 'harness_inbox':
@@ -229,7 +238,7 @@ async function serve() {
         result = {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-  serverInfo: { name: 'moduhelm', version: '0.4.2' },
+  serverInfo: { name: 'moduhelm', version: '0.4.5' },
         }
       else if (method === 'ping') result = {}
       else if (method === 'tools/list') result = { tools }
@@ -271,13 +280,15 @@ async function main() {
   if (verb === 'mcp') return serve()
   if (verb === 'help')
     return console.log(
-      'node agent.cjs state | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
+      'node agent.cjs state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
     )
   const read = (f) =>
     JSON.parse(
       fs.readFileSync(f === '-' ? 0 : f, 'utf8').replace(/^\uFEFF/, ''),
     )
   await ensure()
+  if (verb === 'providers')
+    return console.log(JSON.stringify(await call('/api/providers'), null, 2))
   if (verb === 'engines')
     return console.log(JSON.stringify(await call('/api/engines'), null, 2))
   if (verb === 'show')

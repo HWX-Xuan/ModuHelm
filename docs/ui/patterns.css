@@ -1,0 +1,72 @@
+/* v0.2.2 roles from base.css and palette.cjs; supporting roles are derived. */
+.mh .btn,.mh #nav a{transition:color 140ms ease-out,background-color 140ms ease-out,border-color 140ms ease-out}
+.mh .btn{border-radius:7px}
+.mh .toggle{transition:background-color 150ms ease-out}.mh .toggle:before{transition:transform 150ms ease-out}
+.mh .bar>i{transition:width 160ms ease-out}
+.mh .field:not(textarea){background:var(--raised);border-radius:7px}
+.mh .themePicker{width:155px;cursor:pointer;font-size:14px}
+#top .themePicker{width:116px}
+.mh .prefs{display:grid;gap:14px}
+.mh .prefRow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:14px}
+.mh .prefRow input[type=checkbox]{width:18px;height:18px}
+.mh .prefs small{line-height:1.65}
+.mh #dlg,.mh #bubble{position:fixed;z-index:8;inset:auto;max-height:calc(100dvh - 24px);max-width:calc(100vw - 20px);margin:0;overscroll-behavior:contain;overflow:auto}
+.mh #dlg{top:78px;right:22px;padding:0 18px 18px;border-radius:12px;box-shadow:0 16px 64px #0005,0 2px 8px #0002;max-height:calc(100dvh - 95px)}
+.mh #dlg .header{cursor:move;touch-action:none;user-select:none;background:var(--panel);border-bottom:1px solid var(--line);min-height:45px;position:sticky;top:0;margin:0 -18px 16px;padding:6px 10px 6px 18px;z-index:1;flex-wrap:nowrap}
+.mh #dlg h2{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mh #dlg.folded{padding-bottom:0;width:min(320px,90vw)}.mh #dlg.folded .header{margin-bottom:0;border:0}.mh #dlg.folded>:not(.header){display:none}
+#bubble{width:min(340px,92vw);border-radius:12px;box-shadow:var(--shadow);z-index:10}
+#bubble .header{margin-bottom:8px}#bubble h2{font-size:15px}
+.mh .stage,.localHost{position:relative;isolation:isolate}
+.mh .stage:has(>.localMask){min-height:260px}
+.localMask{position:absolute;inset:0;z-index:2;background:#0d10176b;backdrop-filter:blur(4px);display:flex;padding:10px;overflow:auto;overscroll-behavior:contain}
+.localMask .box{margin:auto;width:min(380px,100%);padding:14px 16px;border-color:var(--edge);border-radius:13px;box-shadow:var(--shadow);gap:9px}
+.localMask .actions,#exitCheck .actions{justify-content:flex-end}
+.mh [inert]{pointer-events:none}
+#Workbench .sheet{display:block}
+#Workbench .preview{max-width:none}
+#Workbench .stage{padding:0;background:var(--panel);display:block;overflow:visible}
+#Workbench .notes{border-left:0;border-top:1px solid var(--line)}
+.levels{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;background:var(--panel);padding:14px 18px}
+.mh .levels .btn{font-size:14px;gap:8px;min-height:40px;white-space:normal;padding:5px}
+.levels span,.letter{font-family:var(--mono);font-size:13px;font-weight:500}
+.levels strong{font-weight:500}
+.mh .levels [aria-pressed=true] span{color:var(--accent)}
+.board{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:var(--bg);padding:20px;gap:14px;border-block:1px solid var(--line)}
+.board:has(#labQueue:not([hidden])){grid-template-columns:1fr 1fr minmax(190px,.65fr)}
+.labPane{min-width:0;display:flex;flex-direction:column;border:1px solid var(--edge);background:var(--panel);border-radius:8px;overflow:hidden}
+.localBody{display:flex;flex-direction:column;flex:auto}
+.labPane .paneTop{display:flex;min-height:45px;gap:9px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line)}
+.mh .letter{color:var(--accent);background:var(--active);border-radius:5px;width:23px;text-align:center;line-height:23px}
+.mh .paneInner{flex:auto;padding:16px}
+#taskA{min-height:258px}
+#taskB textarea{flex:1;resize:vertical}
+.labActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto}
+.labActions small{font-size:13px}
+#labQueue{animation:mhDock 160ms ease-out}#dlg #labQueue .paneTop{display:none}
+#dlg #labQueue{border:0}
+.labNotes{padding:19px 24px 22px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.labNotes p{font-size:13px;line-height:1.75;color:var(--muted);margin-top:5px}
+.labNotes b{font-size:14px}
+.labNotes div+div{border-left:1px solid var(--line);padding-left:22px}
+.labNotes div:first-child b{color:var(--accent)}
+.mh .levelLabel{color:var(--accent);background:var(--active);font-size:12px;padding:1px 6px;border-radius:4px;white-space:nowrap}
+.mh .demoStage{height:148px;position:relative;display:flex;align-items:stretch;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
+.demoStage>.pop{position:absolute;inset:6px 8px auto auto;width:min(212px,92%);background:var(--raised);z-index:1}
+.demoStage .demoDock{display:grid;align-content:center;justify-items:center;flex:auto;border-radius:5px;gap:6px;border:1px solid var(--line);background:var(--panel)}
+.demoStage .demoSide{color:var(--accent);animation:mhDock 160ms ease-out}
+.mh .inlineEdit{display:flex;align-items:center;gap:5px;flex:1;min-width:0}.inlineEdit input{width:0;flex:1}
+.mh .inlineEdit+.row{display:none}
+.mh.dense .composer{padding:8px}.mh.dense #Message .box{gap:6px}.mh.dense .paneInner{gap:6px;padding-block:10px}
+.mh .demoStage button{justify-content:flex-start}
+@keyframes mhQuick{from{opacity:.35;transform:translateY(-4px)}}
+@keyframes mhOpen{from{opacity:.25;transform:translateY(6px) scale(.994)}}
+@keyframes mhDock{from{opacity:.35;transform:translateX(6px)}}
+.mh #bubble[open],.mh .quickSample,.mh #toast:not([hidden]),.mh [data-peek],.mh [data-menu]{animation:mhQuick 130ms ease-out}
+.mh #dlg[open],.mh .localMask>.box,.mh #exitCheck[open]{animation:mhOpen 160ms ease-out}
+.mh #toast{pointer-events:none}
+@container(max-width:900px){.levels{grid-template-columns:repeat(3,1fr)}.board:has(#labQueue:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}#labQueue{grid-column:1/-1}}
+@container(max-width:680px){.labNotes{grid-template-columns:1fr;gap:12px;padding:16px}.labNotes div+div{border:0;padding:0}.board,.board:has(#labQueue:not([hidden])){grid-template-columns:1fr;padding:12px}.levels{padding:10px}.mh .levels .btn{font-size:13px;gap:5px}.mh .paneInner{padding:12px}}
+@container(max-width:420px){.levels{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){#top .themePicker{width:99px;padding:4px;font-size:13px}.mh #dlg{right:10px;top:68px;max-height:calc(100dvh - 80px)}}
+@media(max-width:385px){#top .crumb b{font-size:13px}#top .themePicker{width:84px}#top{padding:0 6px}}

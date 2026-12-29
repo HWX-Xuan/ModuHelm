@@ -9,7 +9,7 @@ const ART = path.resolve('artifacts/v0.2.3/rc2'); fs.mkdirSync(ART, { recursive:
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const copyFixtures = (studio) => { const app = path.join(studio, 'app'); fs.mkdirSync(app, { recursive: true }); for (const f of ['worker_tts.py', 'worker_asr.py', 'qwen_asr.py', 'torch.py']) fs.copyFileSync(path.resolve('tests/fixtures/voice', f), path.join(app, f)); for (const d of ['VoxCPM2', 'Qwen3-TTS-12Hz-1.7B-Base', 'Qwen3-TTS-12Hz-1.7B-VoiceDesign', 'Qwen3-ASR-1.7B']) fs.mkdirSync(path.join(studio, 'models', d), { recursive: true }) }
 const studioA = path.join(ROOT, 'studioA'), studioB = path.join(ROOT, 'studioB'); copyFixtures(studioA); copyFixtures(studioB)
-let py = process.env.PYEXE || 'python'
+let py = process.env.PYEXE || ''
 if (!fs.existsSync(py)) py = cp.execFileSync('python', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim()
 process.env.FAKE_VOICE_DIR = STATE
 const gpuFile = path.join(STATE, 'gpu.json')

@@ -30,7 +30,7 @@ function readDb(dir, sql, args = []) {
 function dbExec(dir, sql) { const db = new DatabaseSync(path.join(dir, 'console.sqlite')); try { db.exec(sql) } finally { db.close() } }
 
 async function startServer(dir, env = {}) {
-  const port = 19951 + Math.floor(Math.random() * 300)
+  const [port] = await require('./ports.cjs')(1)
   const base = 'http://127.0.0.1:' + port
   let err = ''
   const proc = cp.spawn(EXE, ['--serve'], { windowsHide: true, env: { ...process.env, MODUHELM_HOME: dir, MODUHELM_PORT: String(port), USERPROFILE: FAKEHOME, ...env } })
@@ -46,6 +46,7 @@ async function startServer(dir, env = {}) {
   let up = false
   for (let i = 0; i < 100; i++) {
     if (proc.exitCode !== null) break
+    token = fs.readFileSync(path.join(dir, 'token'), 'utf8').trim()
     try { const r = await raw('/api/status'); if (r.status === 200) { up = true; break } } catch {}
     await pause(100)
   }

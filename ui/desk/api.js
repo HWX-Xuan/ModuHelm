@@ -6,7 +6,8 @@ const recoveredLoad=/[?&]recover=/.test(location.search)
 history.replaceState(null,'',location.pathname)
 async function api(path,body,blob=false){
  if(path==='window'&&body&&nativeChild&&!body.label)body={...body,label:nativeChild.label}
- const res=await fetch('/api/'+path,{headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
+ const management=body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path))&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
+ const res=await fetch('/api/'+path,{headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  if(!res.ok)throw Error((await res.json()).error?.message||res.statusText)
  return blob?res.blob():res.json()
 }
@@ -44,7 +45,11 @@ function setState(data){
    catalog[i]=[m.remote||m.id,esc(m.quant),m.format||(m.port?'GGUF':m.source==='http'?'HTTP':'本地'),m.engine,(m.sizeMiB||0)/1024,'',(m.caps||[]).map(t=>t+':2').join(' ')]
   if(m.online)live[i]=m
  }
- for(const r of S.history.flat())if(!services[r.model])models[r.model]=['未登记的模型','',[],0]
+ for(const r of S.history.flat())if(!services[r.model]){
+  const index=slotOf(treeMap.get(r.id)?.model)
+  if(index>=0&&services[index])r.model=index
+  else models[r.model]=['未登记的模型','',[],0]
+ }
 }
 const engineOf=i=>(hw.engines||[]).find(e=>e.id===services[i]?.engineId)
 const localChat=i=>['llama.cpp','kintsugi'].includes(engineOf(i)?.adapter)
@@ -55,9 +60,12 @@ function checkDeferred(){
   if(live[id]?.managed)release(+id)
  }
 }
-async function refreshState(){
+async function refreshState(force=false){
  const seq=++stateSeq
- const data=await api('state')
+ // A cached negative/positive probe is fine for idle polling, but after a
+ // load/unload boundary the old probe can say "未加载" or "外部服务" for
+ // several seconds. The explicit refresh bypasses only that probe cache.
+ const data=await api('state'+(force?'?refresh':''))
  if(seq!==stateSeq)return
  const old=signature(),before=hardwareKey()
  setState(data)
@@ -69,7 +77,7 @@ async function refreshState(){
 const hardwareKey=()=>JSON.stringify([hw.system?.cpus,hw.gpu?.devices].map(rows=>rows?.map(r=>[r.name,r.usage==null,r.temp==null,r.power==null,r.mhz==null])),null,0)+(hw.system?.shared==null)
 function question(input){
  const v=input.messages?.at(-1)?.content
- if(Array.isArray(v))return v.find(c=>c.type==='text')?.text||'图片'
+ if(Array.isArray(v))return v.filter(c=>c.type==='text'&&!c.localFile).map(c=>c.text).join('').trim()||(v.some(c=>c.localFile)?v.find(c=>c.localFile)?.localFile?.name||'附件':'图片')
  return String(v||input.text||input.file||input.description||input.title||jobNames[input.kind]||'')
 }
 function isInternalAgentJob(j){
@@ -101,7 +109,7 @@ function reconcile(data){
  const finished=old.size>0&&data.some(j=>old.has(j.id)&&['queued','waiting','running'].includes(old.get(j.id))&&!isActive(j))
  jobs=data
  backupAndPurgeLegacyHarness()
- tasks=jobs.filter(isActive).map(j=>({id:j.id,row:j.input.session,m:slotOf(j.input.model),label:jobNames[j.input.kind]+' · '+(j.input.title||question(j.input).slice(0,28)),pct:j.progress?.total?Math.round(j.progress.current/j.progress.total*100):0}))
+ tasks=jobs.filter(isActive).map(j=>({id:j.id,row:j.input.session,internal:isInternalAgentJob(j),m:slotOf(j.input.model),label:jobNames[j.input.kind]+' · '+(j.input.title||question(j.input).slice(0,28)),pct:j.progress?.total?Math.round(j.progress.current/j.progress.total*100):0}))
  const prev=focusId||cur().id
  const byId=new Map(S.history.flat().map(r=>[r.id,r]))
  for(const r of byId.values())r.msg=[]
@@ -139,14 +147,18 @@ function reconcile(data){
      const b=refs[p.id].querySelector('[data-message="'+m.id+'"]')
      if(!b)continue
      const scroll=b.closest('.scroll'),end=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<60
-     morphHTML(b,responseHTML(m));updateAudioPlayers()
+     morphStream(b,responseHTML(m));updateAudioPlayers()
      if(end)scroll.scrollTop=scroll.scrollHeight;updateToLatest(p.id)
     }
    }
  }
- if(finished){lastProbe=0;refreshState().catch(()=>{})}
+ // Do not start a second refreshState() from inside reconcile: all state
+ // requests share stateSeq, and an unforced cached poll could win the race and
+ // discard the forced result. The poll loop consumes this flag and requests a
+ // probe-bypassing refresh synchronously before its normal timer path.
+ if(finished){forceStateOnce=true;lastProbe=Date.now()}
 }
-let checking=false,lastProbe=0,lastSensor=0
+let checking=false,lastProbe=0,lastSensor=0,forceStateOnce=false
 async function poll(){
  if(checking)return
  checking=true
@@ -154,11 +166,12 @@ async function poll(){
   const status=await api('status')
   if(status.revision!==revision){
    const count=tasks.length
-   reconcile(await api('jobs'))
+   const treeChanged=await refreshTrees();reconcile(await api('jobs'));if(treeChanged)render();else harnessUpdateDom()
    revision=status.revision
-   if(count!==tasks.length||!count||jobs.some(j=>isActive(j)&&j.progress?.ready&&!services[slotOf(j.input.model)]?.online))lastProbe=0
+   if(count!==tasks.length||!count||jobs.some(j=>isActive(j)&&j.progress?.ready&&!services[slotOf(j.input.model)]?.online))forceStateOnce=true
   }
-  if(Date.now()-lastProbe>6500){lastProbe=Date.now();await refreshState()}
+  if(forceStateOnce){forceStateOnce=false;lastProbe=Date.now();await refreshState(true)}
+  else if(Date.now()-lastProbe>6500){lastProbe=Date.now();await refreshState()}
   else if(Date.now()-lastSensor>1500){
    lastSensor=Date.now()
    const before=hardwareKey();Object.assign(hw,await api('hardware'))
@@ -171,7 +184,7 @@ async function boot(){
  setState(initialState)
  if(!S.defaultWorkspace)S.defaultWorkspace=initialState.workspaceDefault||''
  for(const row of S.history.flat())if(!row.workspace)row.workspace=S.defaultWorkspace
- reconcile(initialJobs)
+ await refreshTrees();reconcile(initialJobs)
  if(!S.last){
   S.history.forEach((rows,t)=>{
    const model=services.findIndex(m=>serviceModes(m).includes(t))

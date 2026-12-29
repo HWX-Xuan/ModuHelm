@@ -15,7 +15,13 @@ pub fn adapter_kind(adapter: &str) -> &'static str {
 pub fn adapter_supported(adapter: &str) -> bool {
     matches!(
         adapter,
-        "llama.cpp" | "kintsugi" | "voxcpm" | "qwen3tts" | "qwen3asr" | "openai-http" | "declarative"
+        "llama.cpp"
+            | "kintsugi"
+            | "voxcpm"
+            | "qwen3tts"
+            | "qwen3asr"
+            | "openai-http"
+            | "declarative"
     )
 }
 pub fn engine_ok(e: &Value) -> bool {
@@ -31,7 +37,9 @@ pub fn engine_ok(e: &Value) -> bool {
             }
         }
         "openai-http" => true,
-        "declarative" => e["manifest"]["command"].as_array().is_some_and(|c| !c.is_empty() && c[0].is_string()),
+        "declarative" => e["manifest"]["command"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty() && c[0].is_string()),
         _ => false,
     }
 }
@@ -105,6 +113,9 @@ pub fn discover(a: &App) -> Vec<Value> {
 // listing only proves the model is advertised; it never proves the weights are
 // resident or that inference will succeed. Keep those states separate.
 pub async fn remote_probe(a: &App, m: &Value) -> Value {
+    if m["cloud"] == true {
+        return json!({"status":"configured"});
+    }
     let base = s(m, "base");
     if base.is_empty() {
         return json!({"status":"unconfigured","reachable":false,"listed":false,"detail":"未填写本机服务地址"});
@@ -380,9 +391,14 @@ pub async fn launch(a: &App, m: &Value, cfg: &Value, mut job: Option<&mut Value>
         cmd
     } else if adapter == "declarative" {
         let mf = &eng["manifest"];
-        let cmdv = mf["command"].as_array().context("声明式适配器缺少 command")?;
+        let cmdv = mf["command"]
+            .as_array()
+            .context("声明式适配器缺少 command")?;
         let exe = cmdv[0].as_str().context("command[0] 必须是可执行程序")?;
-        let port = m["port"].as_u64().or_else(|| cfg["port"].as_u64()).unwrap_or(0);
+        let port = m["port"]
+            .as_u64()
+            .or_else(|| cfg["port"].as_u64())
+            .unwrap_or(0);
         let proto = mf["protocol"].as_str().unwrap_or("http");
         if proto != "exec" && s(&eng, "hosting") != "connect" {
             ensure!(
@@ -394,15 +410,35 @@ pub async fn launch(a: &App, m: &Value, cfg: &Value, mut job: Option<&mut Value>
         }
         if let Some(ctx) = cfg["ctx"].as_u64() {
             if let Some(meta) = basalt::apply_context(&eng, m, ctx)? {
-                if let Some(j) = job.as_deref_mut() { j["basaltConfig"] = meta; }
+                if let Some(j) = job.as_deref_mut() {
+                    j["basaltConfig"] = meta;
+                }
             }
         }
-        let sub = |x: &str| x.replace("{port}", &port.to_string()).replace("{model}", s(m, "path")).replace("{model_id}", id).replace("{ctx}", &cfg["ctx"].as_u64().unwrap_or(4096).to_string());
+        let sub = |x: &str| {
+            x.replace("{port}", &port.to_string())
+                .replace("{model}", s(m, "path"))
+                .replace("{model_id}", id)
+                .replace("{ctx}", &cfg["ctx"].as_u64().unwrap_or(4096).to_string())
+        };
         let mut cmd = command(sub(exe));
-        for arg in cmdv.iter().skip(1).filter_map(Value::as_str) { cmd.arg(sub(arg)); }
-        if let Some(dir) = mf["cwd"].as_str().filter(|x| !x.is_empty()) { cmd.current_dir(dir); }
-        if let Some(env) = mf["env"].as_object() { for (k, v) in env { if let Some(v) = v.as_str() { cmd.env(k, sub(v)); } } }
-        cmd.env("MODUHELM_MODEL_ID", id).env("MODUHELM_MODEL_PATH", s(m, "path")).env("MODUHELM_PORT", port.to_string()).env("MODUHELM_ENGINE_ID", s(&eng, "id"));
+        for arg in cmdv.iter().skip(1).filter_map(Value::as_str) {
+            cmd.arg(sub(arg));
+        }
+        if let Some(dir) = mf["cwd"].as_str().filter(|x| !x.is_empty()) {
+            cmd.current_dir(dir);
+        }
+        if let Some(env) = mf["env"].as_object() {
+            for (k, v) in env {
+                if let Some(v) = v.as_str() {
+                    cmd.env(k, sub(v));
+                }
+            }
+        }
+        cmd.env("MODUHELM_MODEL_ID", id)
+            .env("MODUHELM_MODEL_PATH", s(m, "path"))
+            .env("MODUHELM_PORT", port.to_string())
+            .env("MODUHELM_ENGINE_ID", s(&eng, "id"));
         cmd
     } else {
         bail!("引擎「{}」的适配器 {adapter} 不能用于本地加载，请为该模型选择 llama.cpp 或对应适配器引擎", s(&eng, "name"));
@@ -483,6 +519,7 @@ pub async fn launch(a: &App, m: &Value, cfg: &Value, mut job: Option<&mut Value>
     );
 }
 pub async fn upstream(a: &App, m: &Value, mut request: Value) -> Result<reqwest::Response> {
+    ensure!(m["cloud"] != true, "云端模型请通过聊天任务使用");
     request["model"] = json!(m
         .get("remote")
         .and_then(Value::as_str)
@@ -528,25 +565,22 @@ fn normalized_usage(
         .or(stats["output_tokens"].as_u64());
     let cached = cached_tokens
         .or(stats["cache_n"].as_u64())
-        .or(stats["cache_read_input_tokens"].as_u64());
-    let total = usage_raw["total_tokens"].as_u64().or_else(|| match (prompt, completion) {
-        (Some(p), Some(c)) => Some(p + c),
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        _ => None,
-    });
+        .or(stats["cache_read_input_tokens"].as_u64())
+        .filter(|&n| prompt.is_none_or(|p| n <= p));
+    let total = usage_raw["total_tokens"]
+        .as_u64()
+        .or_else(|| match (prompt, completion) {
+            (Some(p), Some(c)) => p.checked_add(c),
+            _ => None,
+        });
     let uncached = match (prompt, cached) {
         (Some(p), Some(c)) => Some(p.saturating_sub(c)),
-        (Some(p), None)
-            if usage_raw.is_object() && !usage_raw["prompt_cache_hit_tokens"].is_number() =>
-        {
-            Some(p)
-        }
         _ => None,
     };
     json!({
         "reportedBy": if usage_raw.is_object() { "engine-usage" } else if stats.is_object() { "engine-timings" } else { "unavailable" },
         "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total,
-        "cached_tokens": cached, "uncached_tokens": uncached,
+        "reasoning_tokens":usage_raw["completion_tokens_details"]["reasoning_tokens"].as_u64(), "cached_tokens": cached, "uncached_tokens": uncached,
         "cache_hit_rate": match (prompt, cached) { (Some(p), Some(c)) if p > 0 => Some(c as f64 / p as f64), _ => None },
         "completion_estimated": usage_raw["completion_tokens"].is_null() && completion.is_some()
     })
@@ -561,12 +595,16 @@ fn tool_argument_text(v: &Value) -> String {
 /// Keep every tool call in a stable slot while an OpenAI-compatible stream may send
 /// its id/name/arguments in separate chunks. Multiple calls in one assistant turn are
 /// intentionally not flattened: the Harness needs both ids and all argument slices.
-fn merge_tool_deltas(acc: &mut Vec<Value>, incoming: &Value) {
+fn merge_tool_deltas(acc: &mut Vec<Value>, incoming: &Value) -> Result<()> {
     let Some(list) = incoming.as_array() else {
-        return;
+        return Ok(());
     };
     for (pos, tc) in list.iter().enumerate() {
         let id = s(tc, "id");
+        ensure!(
+            tc["index"].is_null() || tc["index"].as_u64().is_some_and(|i| i < 128),
+            "工具调用索引越界"
+        );
         let idx = if let Some(index) = tc["index"].as_u64() {
             index as usize
         } else if !id.is_empty() {
@@ -580,6 +618,7 @@ fn merge_tool_deltas(acc: &mut Vec<Value>, incoming: &Value) {
         } else {
             acc.len() - 1
         };
+        ensure!(idx < 128, "工具调用数量过多");
         while acc.len() <= idx {
             acc.push(json!({
                 "id": "", "type": "function",
@@ -607,6 +646,7 @@ fn merge_tool_deltas(acc: &mut Vec<Value>, incoming: &Value) {
             slot["function"]["arguments"] = json!(format!("{current}{delta}"));
         }
     }
+    Ok(())
 }
 fn listing_has_multiple_tool_calls(list: &[Value]) -> bool {
     list.iter().any(|x| x["index"].is_u64())
@@ -634,17 +674,25 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
     let eng = a.engine(s(m, "engineId")).ok();
     let kint = eng.as_ref().is_some_and(|e| s(e, "adapter") == "kintsugi") || m["id"] == "kintsugi";
     let mut body = j["input"].clone();
-    if body["context"]["messages"].is_array() { body["messages"] = body["context"]["messages"].clone(); }
+    if body["context"]["messages"].is_array() {
+        body["messages"] = body["context"]["messages"].clone();
+    }
     if bench {
         body = json!({"max_tokens":128,"temperature":0.0,"messages":[{"role":"user","content":"按顺序列出从一到五十的中文数字。"}]});
         if (m["port"].is_number() || kint) && s(m, "source") != "http" {
             body["chat_template_kwargs"] = json!({"enable_thinking":false});
         }
     }
+    images::resolve(a, s(&j["input"], "session"), &mut body["messages"])?;
     ensure!(body["messages"].is_array(), "缺少 messages");
     for k in [
         "kind",
         "context",
+        "branchParent",
+        "conversation",
+        "contextPreview",
+        "internal",
+        "agentRun",
         "policy",
         "session",
         "ctx",
@@ -669,11 +717,12 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
     let declarative = eng
         .as_ref()
         .is_some_and(|e| s(e, "adapter") == "declarative");
+    if m["cloud"] != true {
+        body.as_object_mut().unwrap().remove("reasoningLevel");
+        body.as_object_mut().unwrap().remove("fast");
+    }
     if declarative {
-        if let Some(stream) = eng
-            .as_ref()
-            .and_then(|e| e["manifest"]["stream"].as_bool())
-        {
+        if let Some(stream) = eng.as_ref().and_then(|e| e["manifest"]["stream"].as_bool()) {
             body["stream"] = json!(stream);
         }
         if body["stream"].as_bool() == Some(true) && body.get("stream_options").is_none() {
@@ -684,7 +733,12 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
         body["cache_prompt"] = json!(false);
     }
     let start = Instant::now();
-    let response = upstream(a, m, body).await?;
+    let response = if m["cloud"] == true {
+        cloud::send(a, m, &body, j).await?
+    } else {
+        j["modelRequested"] = json!(true);
+        upstream(a, m, body).await?
+    };
     if !response.status().is_success() {
         bail!(
             "模型返回 {} {}",
@@ -701,6 +755,9 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
         // Some small / non-LLM adapters answer with one ordinary chat.completion JSON object
         // (ignoring stream=true). Parse its message and usage instead of treating it as empty SSE.
         let v: Value = response.json().await?;
+        if m["cloud"] == true && !v["error"].is_null() {
+            bail!("云端返回错误，请核对模型与请求参数")
+        }
         if v["error"].is_object() {
             bail!("{}", v["error"])
         }
@@ -721,7 +778,10 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
             format!("{}{}", reasoning_raw, tag_reason)
         };
         ensure!(
-            !text.trim().is_empty() || !reasoning.is_empty() || !tool_calls.is_empty(),
+            v["choices"][0]["finish_reason"] == "length"
+                || !text.trim().is_empty()
+                || !reasoning.is_empty()
+                || !tool_calls.is_empty(),
             "模型未返回可显示的内容，请检查聊天模板和输出上限"
         );
         let wall = start.elapsed().as_secs_f64();
@@ -769,17 +829,41 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
     let mut prompt_tokens: Option<u64> = None;
     let mut cached_tokens: Option<u64> = None;
     let mut tool_calls_acc: Vec<Value> = Vec::new();
-    'outer: while let Some(chunk) = stream.next().await {
-        pending.extend(chunk?);
+    let mut done = false;
+    let mut started = None::<u64>;
+    let mut ended = None::<u64>;
+    let mut final_reason = String::new();
+    let mut closed = false;
+    let mut eof = false;
+    'outer: while !eof {
+        match stream.next().await {
+            Some(Ok(bytes)) => pending.extend(bytes),
+            Some(Err(_)) => bail!("STREAM_INCOMPLETE"),
+            None if pending.is_empty() => break,
+            None => {
+                eof = true;
+                pending.push(b'\n')
+            }
+        }
         while let Some(pos) = pending.iter().position(|x| *x == b'\n') {
-            let line = String::from_utf8(pending.drain(..=pos).collect())?;
+            let line =
+                String::from_utf8(pending.drain(..=pos).collect()).context("STREAM_INCOMPLETE")?;
             let Some(line) = line.strip_prefix("data:") else {
                 continue;
             };
             if line.trim() == "[DONE]" {
+                done = true;
                 break 'outer;
             }
-            let v: Value = serde_json::from_str(line.trim())?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                bail!("STREAM_INCOMPLETE")
+            };
+            if m["cloud"] == true && !v["error"].is_null() {
+                bail!("云端返回错误，请核对模型与请求参数")
+            }
             if v["error"].is_object() {
                 bail!("{}", v["error"])
             }
@@ -793,7 +877,7 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
             }
             content_raw.push_str(s(d, "content"));
             if d["tool_calls"].is_array() {
-                merge_tool_deltas(&mut tool_calls_acc, &d["tool_calls"]);
+                merge_tool_deltas(&mut tool_calls_acc, &d["tool_calls"])?;
             }
             if let Some(fr) = v["choices"][0]["finish_reason"].as_str() {
                 if !fr.is_empty() {
@@ -808,6 +892,20 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
             } else {
                 format!("{}{}", reasoning, tag_reason)
             };
+            let at = now();
+            if !closed && !combined_reason.is_empty() && started.is_none() {
+                started = Some(at);
+            }
+            let freeze = !closed
+                && (!text.trim().is_empty()
+                    || !tool_calls_acc.is_empty()
+                    || !finish_reason.is_empty()
+                    || content_raw.trim_start().starts_with("<think>")
+                        && content_raw.contains("</think>"));
+            if freeze {
+                closed = true;
+                ended = started.map(|t| at.max(t));
+            }
             if first.is_none() && (!text.is_empty() || !combined_reason.is_empty()) {
                 first = Some(start.elapsed().as_millis() as u64)
             }
@@ -817,38 +915,52 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
             if v["usage"].is_object() {
                 usage_raw = v["usage"].clone();
                 prompt_tokens = usage_raw["prompt_tokens"].as_u64().or(prompt_tokens);
-                cached_tokens = usage_raw["prompt_tokens_details"]["cached_tokens"].as_u64().or(usage_raw["prompt_cache_hit_tokens"].as_u64()).or(cached_tokens);
+                cached_tokens = usage_raw["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or(usage_raw["prompt_cache_hit_tokens"].as_u64())
+                    .or(cached_tokens);
             }
-            count = usage_raw["completion_tokens"].as_u64().or(v["usage"]["completion_tokens"].as_u64()).or(count);
-            if last.elapsed().as_millis() > 90 {
-                j["partial"] = json!({"text":text,"reasoning":combined_reason});
+            count = usage_raw["completion_tokens"]
+                .as_u64()
+                .or(v["usage"]["completion_tokens"].as_u64())
+                .or(count);
+            final_reason = combined_reason;
+            let initial = !j["partial"].is_object();
+            j["partial"] = json!({"text":text,"reasoning":final_reason,"reasoningStarted":started,"reasoningEnded":ended,"reasoningMs":started.zip(ended).map(|(a,b)|b-a)});
+            if initial || freeze || last.elapsed().as_millis() >= 45 {
                 a.save("jobs", j)?;
                 last = Instant::now()
             }
         }
+    }
+    if (!done && finish_reason.is_empty())
+        || (!tool_calls_acc.is_empty()
+            && !matches!(finish_reason.as_str(), "tool_calls" | "stop" | "length"))
+    {
+        bail!("STREAM_INCOMPLETE")
     }
     let tool_calls: Vec<Value> = tool_calls_acc
         .into_iter()
         .filter(|x| !s(&x["function"], "name").is_empty() || !s(x, "id").is_empty())
         .collect();
     ensure!(
-        !text.trim().is_empty() || !reasoning.is_empty() || !tool_calls.is_empty(),
+        finish_reason == "length"
+            || !text.trim().is_empty()
+            || !final_reason.is_empty()
+            || !tool_calls.is_empty(),
         "模型未返回可显示的内容，请检查聊天模板和输出上限"
     );
     let wall = start.elapsed().as_secs_f64();
     let rate = stats["predicted_per_second"]
         .as_f64()
         .or_else(|| count.map(|n| n as f64 / wall));
-    let (tag_reason_final, _) = split_think(&content_raw);
-    let final_reason = if tag_reason_final.is_empty() {
-        reasoning
-    } else {
-        format!("{}{}", reasoning, tag_reason_final)
-    };
+    if ended.is_none() {
+        ended = started.map(|t| now().max(t));
+    }
     let usage = normalized_usage(prompt_tokens, cached_tokens, count, &usage_raw, &stats);
     let completion = usage["completion_tokens"].as_u64();
     Ok(
-        json!({"text":text,"reasoning":final_reason,"wall_s":wall,"first_ms":first,"tokens":completion,"tokens_s":rate,"chars_s":text.chars().count() as f64/wall,"timings":stats,"finish_reason":finish_reason,"truncated":finish_reason=="length","usage":usage,"tool_calls":tool_calls})
+        json!({"text":text,"reasoning":final_reason,"reasoningStarted":started,"reasoningEnded":ended,"reasoningMs":started.zip(ended).map(|(a,b)|b-a),"wall_s":wall,"first_ms":first,"tokens":completion,"tokens_s":rate,"chars_s":text.chars().count() as f64/wall,"timings":stats,"finish_reason":finish_reason,"truncated":finish_reason=="length","usage":usage,"tool_calls":tool_calls}),
     )
 }
 
@@ -859,6 +971,13 @@ fn split_think(raw: &str) -> (&str, &str) {
     if let Some(rest) = trimmed.strip_prefix("<think>") {
         if let Some(pos) = rest.find("</think>") {
             return (&rest[..pos], rest[pos + "</think>".len()..].trim_start());
+        }
+        // Hold a split closing tag until it can be classified. Published
+        // reasoning remains append-only for the incremental stream.
+        for n in (1.."</think>".len()).rev() {
+            if let Some(prefix) = rest.strip_suffix(&"</think>"[..n]) {
+                return (prefix, "");
+            }
         }
         return (rest, "");
     }
@@ -1551,30 +1670,98 @@ async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<
     }
     let mf = &eng["manifest"];
     let cmdv = mf["command"].as_array().context("外部适配器缺少 command")?;
-    let exe = cmdv.first().and_then(Value::as_str).context("command[0] 必须是可执行程序")?;
+    let exe = cmdv
+        .first()
+        .and_then(Value::as_str)
+        .context("command[0] 必须是可执行程序")?;
     let id = s(m, "id");
-    let sub = |x: &str| x.replace("{model}", s(m, "path")).replace("{model_id}", id).replace("{ctx}", &req["ctx"].as_u64().unwrap_or(4096).to_string()).replace("{port}", "0");
+    let sub = |x: &str| {
+        x.replace("{model}", s(m, "path"))
+            .replace("{model_id}", id)
+            .replace("{ctx}", &req["ctx"].as_u64().unwrap_or(4096).to_string())
+            .replace("{port}", "0")
+    };
     let mut cmd = command(&sub(exe));
-    for arg in cmdv.iter().skip(1).filter_map(Value::as_str) { cmd.arg(sub(arg)); }
-    if let Some(dir) = mf["cwd"].as_str().filter(|x| !x.is_empty()) { cmd.current_dir(dir); }
-    if let Some(env) = mf["env"].as_object() { for (k, v) in env { if let Some(v) = v.as_str() { cmd.env(k, sub(v)); } } }
-    cmd.env("MODUHELM_MODEL_ID", id).env("MODUHELM_MODEL_PATH", s(m, "path")).env("MODUHELM_ENGINE_ID", s(eng, "id")).env("MODUHELM_PROTOCOL", "exec");
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for arg in cmdv.iter().skip(1).filter_map(Value::as_str) {
+        cmd.arg(sub(arg));
+    }
+    if let Some(dir) = mf["cwd"].as_str().filter(|x| !x.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    if let Some(env) = mf["env"].as_object() {
+        for (k, v) in env {
+            if let Some(v) = v.as_str() {
+                cmd.env(k, sub(v));
+            }
+        }
+    }
+    cmd.env("MODUHELM_MODEL_ID", id)
+        .env("MODUHELM_MODEL_PATH", s(m, "path"))
+        .env("MODUHELM_ENGINE_ID", s(eng, "id"))
+        .env("MODUHELM_PROTOCOL", "exec");
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let payload = json!({"request":req,"kind":kind,"model":m,"engine":{"id":s(eng,"id"),"name":s(eng,"name")},"modelId":id,"engineId":s(eng,"id")});
-    let mut child = cmd.spawn().with_context(|| format!("无法启动外部适配器：{}", sub(exe)))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("无法启动外部适配器：{}", sub(exe)))?;
     use tokio::io::AsyncWriteExt;
-    if let Some(mut input) = child.stdin.take() { input.write_all(payload.to_string().as_bytes()).await?; input.shutdown().await.ok(); }
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(payload.to_string().as_bytes()).await?;
+        input.shutdown().await.ok();
+    }
     let secs = mf["timeout_s"].as_u64().unwrap_or(600);
-    let out = timeout(Duration::from_secs(secs), child.wait_with_output()).await.map_err(|_| anyhow::anyhow!("外部适配器超过 {secs} 秒未返回"))??;
+    let out = timeout(Duration::from_secs(secs), child.wait_with_output())
+        .await
+        .map_err(|_| anyhow::anyhow!("外部适配器超过 {secs} 秒未返回"))??;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
-        bail!("外部适配器失败（{}）：{} {}", out.status, stdout.chars().rev().take(500).collect::<String>().chars().rev().collect::<String>(), stderr.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())
+        bail!(
+            "外部适配器失败（{}）：{} {}",
+            out.status,
+            stdout
+                .chars()
+                .rev()
+                .take(500)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>(),
+            stderr
+                .chars()
+                .rev()
+                .take(800)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+        )
     }
-    let v: Value = serde_json::from_str(stdout.trim()).with_context(|| format!("外部适配器 stdout 不是有效 JSON：{}", stdout.chars().take(300).collect::<String>()))?;
-    if v["ok"].as_bool() == Some(false) { bail!("外部适配器报告失败：{}", v["error"].as_str().or_else(|| v["message"].as_str()).unwrap_or("未知错误")) }
-    let mut result = if v["result"].is_object() { v["result"].clone() } else { v.clone() };
-    if kind == "chat" && s(&result, "text").is_empty() && s(&result, "reasoning").is_empty() { bail!("外部适配器 chat 结果需要非空 text 或 reasoning") }
+    let v: Value = serde_json::from_str(stdout.trim()).with_context(|| {
+        format!(
+            "外部适配器 stdout 不是有效 JSON：{}",
+            stdout.chars().take(300).collect::<String>()
+        )
+    })?;
+    if v["ok"].as_bool() == Some(false) {
+        bail!(
+            "外部适配器报告失败：{}",
+            v["error"]
+                .as_str()
+                .or_else(|| v["message"].as_str())
+                .unwrap_or("未知错误")
+        )
+    }
+    let mut result = if v["result"].is_object() {
+        v["result"].clone()
+    } else {
+        v.clone()
+    };
+    if kind == "chat" && s(&result, "text").is_empty() && s(&result, "reasoning").is_empty() {
+        bail!("外部适配器 chat 结果需要非空 text 或 reasoning")
+    }
     result["adapter"] = json!({"id":s(eng,"id"),"protocol":"exec","stateless":true});
     Ok(result)
 }
@@ -1623,12 +1810,16 @@ async fn run(a: &App, j: &mut Value) -> Result<Value> {
     }
     if !audio && (s(&m, "source") == "http" || m.get("remote").is_some()) {
         // External services are never launched or reserved by ModuHelm.
-        let probe = remote_probe(a, &m).await;
-        ensure!(
-            probe["status"] == "match",
-            "{} 请在模型坞点击“重新连接”或“编辑连接”。",
-            s(&probe, "detail")
-        );
+        if m["cloud"] == true {
+            ensure!(kind == "chat", "云端模型仅支持聊天任务")
+        } else {
+            let probe = remote_probe(a, &m).await;
+            ensure!(
+                probe["status"] == "match",
+                "{} 请在模型坞点击“重新连接”或“编辑连接”。",
+                s(&probe, "detail")
+            );
+        }
         j["state"] = json!("running");
         j["started"] = json!(now());
         j["progress"] = json!({"stage":"外部服务 · 等待首字"});
@@ -1668,10 +1859,13 @@ async fn run(a: &App, j: &mut Value) -> Result<Value> {
     // that omits a key cannot silently reuse an instance configured differently.
     if !audio && m["source"] != "http" && m["port"].is_number() {
         if options["ctx"].is_null() {
-            let basalt_ctx = m["engineId"].as_str().filter(|x| !x.is_empty())
+            let basalt_ctx = m["engineId"]
+                .as_str()
+                .filter(|x| !x.is_empty())
                 .and_then(|eid| a.engine(eid).ok())
                 .and_then(|eng| basalt::context_for(&eng, &m));
-            options["ctx"] = json!(basalt_ctx.unwrap_or_else(|| m["suggested"]["ctx"].as_u64().unwrap_or(4096)));
+            options["ctx"] =
+                json!(basalt_ctx.unwrap_or_else(|| m["suggested"]["ctx"].as_u64().unwrap_or(4096)));
         }
         if options["layers"].is_null() {
             options["layers"] = m["suggested"]["layers"].clone();
@@ -1839,10 +2033,63 @@ fn context_overflow_error(raw: &str) -> Option<Value> {
     }))
 }
 
-pub fn submit(a: App, mut req: Value, retry: Option<String>) -> Result<Value> {
+fn diagnose_length(job: &Value, out: &mut Value) {
+    let usage = &out["usage"];
+    let input = usage["prompt_tokens"].as_u64();
+    let output = usage["completion_tokens"].as_u64();
+    let capacity = job["context"]["declaredCapacity"].as_u64();
+    let limit = job["context"]["outputLimit"].as_u64();
+    let near_window =
+        matches!((input,output,capacity),(Some(i),Some(o),Some(c)) if i.saturating_add(o)>=c);
+    let capped = matches!((output,limit),(Some(o),Some(l)) if o>=l);
+    let reason = match (near_window, capped) {
+        (true, true) => "输入和输出已占满窗口，输出也达到请求上限",
+        (true, false) => "输入和输出已占满模型窗口，请压缩历史或减少附件",
+        (false, true) => "达到请求的最大输出长度，可调高最大输出",
+        _ => "服务以 length 停止，无法确定是输出限制还是上下文不足",
+    };
+    let mut facts = Vec::new();
+    for (key, v) in [
+        ("输入", input),
+        ("输出", output),
+        ("其中推理", usage["reasoning_tokens"].as_u64()),
+        ("请求上限", limit),
+        ("窗口", capacity),
+    ] {
+        if let Some(n) = v {
+            facts.push(format!("{key} {n}"));
+        }
+    }
+    let blocked = out["tool_calls"].as_array().map_or(0, Vec::len);
+    if blocked > 0 {
+        facts.push(format!("{blocked} 个工具调用未执行"));
+        out["tool_calls"] = json!([]);
+    }
+    out["blockedToolCalls"] = json!(blocked);
+    out["diagnosis"] = json!(format!("回复已截断 · {reason} {}", facts.join(" · ")));
+}
+
+pub fn submit(a: App, req: Value, retry: Option<String>) -> Result<Value> {
+    submit_for(a, req, retry, context::Purpose::Normal)
+}
+pub(crate) fn submit_summary(a: App, req: Value, retry: Option<String>) -> Result<Value> {
+    submit_for(a, req, retry, context::Purpose::Summary)
+}
+fn submit_for(
+    a: App,
+    mut req: Value,
+    retry: Option<String>,
+    purpose: context::Purpose,
+) -> Result<Value> {
     ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
     let id = retry.unwrap_or_else(uid);
-    let plan = if !req.get("contextPreview").is_some_and(|v|v.as_bool()==Some(true)) { context::prepare(&a, &mut req) } else { Value::Null };
+    if let Some(obj) = req.as_object_mut() {
+        obj.remove("contextPreview");
+    }
+    if req["kind"] == "chat" && req["internal"] != true {
+        conversations::rebuild(&a, &mut req, "chat")?;
+    }
+    let plan = context::prepare_for(&a, &mut req, purpose);
     let mut j = json!({"id":id,"input":req,"state":"queued","created":now()});
     if plan.is_object() {
         j["context"] = plan.clone();
@@ -1864,14 +2111,32 @@ pub fn submit(a: App, mut req: Value, retry: Option<String>) -> Result<Value> {
         _=async{loop{sleep(Duration::from_millis(150)).await;if a.get("cancel",&id).is_ok_and(|v|v.is_object()){break}}}=>Err(anyhow::anyhow!("CANCELLED"))
         };
         match result {
-            Ok(out) => {
+            Ok(mut out) => {
+                if out["truncated"] == true {
+                    diagnose_length(&copy, &mut out);
+                }
                 copy["result"] = out;
                 copy["partial"] = Value::Null;
                 copy["state"] = json!("done");
             }
             Err(e) => {
-                let msg = format!("{e:#}");
+                if let Some(t) = copy["partial"]["reasoningStarted"].as_u64() {
+                    if copy["partial"]["reasoningEnded"].is_null() {
+                        let end = now().max(t);
+                        copy["partial"]["reasoningEnded"] = json!(end);
+                        copy["partial"]["reasoningMs"] = json!(end - t);
+                    }
+                }
+                let msg = if e.to_string() == "STREAM_INCOMPLETE" {
+                    "STREAM_INCOMPLETE".to_string()
+                } else {
+                    format!("{e:#}")
+                };
                 let (code, hint) = match msg.as_str() {
+                    "STREAM_INCOMPLETE" => (
+                        "STREAM_INCOMPLETE",
+                        "响应流意外中断，未收到结束标记。已保留收到的文字，未执行本步工具。",
+                    ),
                     "CANCELLED" => ("CANCELLED", "任务已取消，已生成的分段仍保留"),
                     "VRAM_LOW" => (
                         "VRAM_LOW",
@@ -1913,7 +2178,16 @@ pub fn submit(a: App, mut req: Value, retry: Option<String>) -> Result<Value> {
                 copy["error"] = err;
             }
         }
+        if copy["progress"].is_object() {
+            copy["progress"]["stage"] = json!(match s(&copy, "state") {
+                "done" => "已完成",
+                "cancelled" => "已取消",
+                _ => "失败",
+            });
+            copy["progress"]["terminal"] = json!(true);
+        }
         copy["ended"] = json!(now());
+        context::record_anchor(&a, &mut copy);
         let _ = a.save("jobs", &copy);
     });
     Ok(j)

@@ -19,6 +19,13 @@ start(async ({ call, wait, dir, pause }) => {
   let st = await call('/api/state'); let mm = st.models.find(x => x.id === model.id);
   assert.equal(mm.basaltContext, 8192, 'reads the real Basalt config, not a shadow default');
   assert.equal(mm.source, 'file');
+  assert.equal(mm.contextWindowSource,'configured')
+  assert.equal(mm.configuredContextWindow,8192)
+  assert.equal(mm.activeContextWindow,null)
+  const gguf = path.join(weights,'plain.gguf'); fs.writeFileSync(gguf,'test');
+  const registered=await call('/api/models',{name:'GGUF fixture',path:gguf,kind:'chat'})
+  const estimate=await call('/api/context/plan',{request:{kind:'chat',model:registered.id,ctx:32768,messages:[{role:'user',content:'test'}]}})
+  assert.equal(estimate.capacity,32768);assert.equal(estimate.capacitySource,'load')
   // The UI load dialog's default must come from basaltContext; load goes through the real API with 256K.
   const lr = await call('/api/instances', { id: model.id, action: 'load', options: { ctx: 262144, timeout_s: 30, reserve: 0, policy: 'force' } });
   const lj = await wait(lr.job.id); assert.equal(lj.state, 'done', JSON.stringify(lj.error || {}));
@@ -31,6 +38,8 @@ start(async ({ call, wait, dir, pause }) => {
   assert.equal(mm.basaltContext, 262144); assert.equal(mm.online, true);
   assert.equal(mm.contextWindow, 262144, 'actual running window propagated');
   assert.equal(mm.activeOptions.ctx, 262144);
+  assert.equal(mm.activeContextWindow,262144);assert.equal(mm.contextWindowSource,'active')
+  assert.equal(lj.progress.stage,'已完成')
   const jr = await call('/api/jobs', { kind: 'chat', model: model.id, session: 'basalt-ctx-session', messages: [{ role: 'user', content: '你好' }], max_tokens: 32, policy: 'force' });
   const j = await wait(jr.id); assert.equal(j.state, 'done', JSON.stringify(j.error || {}));
   assert.equal(j.context.capacity, 262144, 'context budget consumes the actual 256K window');

@@ -25,12 +25,16 @@ The script reads the token from `MODUHELM_HOME`, calls the real `/api/state`, `/
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/state` | models, engines, adapters, voices, hardware, config |
+| GET | `/api/providers` | list redacted cloud connections and environment availability |
+| POST | `/api/providers` | discover, save or delete with `$defs.provider_request` |
 | GET | `/api/instances` | derived live instances: hosting mode `hosted`/`partial`/`connect`, managed, ready, pid, options, fingerprint, actions |
 | POST | `/api/instances` | `{id, action}` where action is `load`, `start`, `unload`, `stop`, `cancel`, `connect`, `probe` |
 | GET | `/api/params/schema` | common parameter schema merged with registered adapter parameters |
 | POST | `/api/params/validate` | `{values:{...}}` → `{valid, errors}` |
 | GET | `/api/adapters` | registered declarative/external adapter manifests |
 | POST | `/api/adapters` | `{action: validate|register|update|rollback, adapter:{...}}` or `{action:"rollback", id:"..."}` |
+
+Use `node agent.cjs providers` to inspect configured connections. Models marked `cloud: true` are billed by an external service. Obtain user consent before sending any conversation, attachments or tool results. Select the local model ID explicitly for a chat job or Harness run. See [cloud configuration and token counts](../AGENT-API.md#cloud-providers).
 
 Also available: `/api/models`, `/api/engines`, `/api/jobs`, `/api/jobs/{id}/cancel`, `/api/jobs/{id}/retry`, `/api/unload`, `/v1/models`, `/v1/chat/completions` (see [AGENT-API.md](../AGENT-API.md)).
 
@@ -93,7 +97,7 @@ Set `"protocol":"exec"` in a manifest whose `command` runs a plain script per jo
 
 ## 8. Harness runs (v0.4.0)
 
-Harness is controlled through the same loopback Bearer API. Start a persistent run with `POST /api/harness/runs` (`session`, chat `model`, `mode:"ask"|"plan"|"agent"|"preset"`, `prompt`/`messages`, `permission`, optional `preset`), then poll `GET /api/harness/runs/{id}` or `GET /api/harness/runs/{id}/events?after=<seq>`. A run can pause for `waiting_approval`; inspect `pendingApproval`, then `POST /api/harness/approvals/{id}` with `allow_once`, `allow_session` or `deny`. Add `queue`/`steer` via `/messages`, manage pending items via `/inbox`, stop via `/cancel`, and resume with explicit `confirm_unknown:true` after an interrupted run only when the user has verified unknown side effects.
+Harness uses the loopback Bearer API. Privileged Harness POSTs also require the in-memory X-ModuHelm-Management header described in AGENT-API.md. Use the bundled agent.cjs for trusted Windows clients. Terminal escalation accepts only allow_once or deny. Start a persistent run with `POST /api/harness/runs` (`session`, chat `model`, `mode:"ask"|"plan"|"agent"|"preset"`, `prompt`/`messages`, `permission`, optional `preset`), then poll `GET /api/harness/runs/{id}` or `GET /api/harness/runs/{id}/events?after=<seq>`. A run can pause for `waiting_approval`; inspect `pendingApproval`, then `POST /api/harness/approvals/{id}` with `allow_once`, `allow_session` or `deny`. Add `queue`/`steer` via `/messages`, manage pending items via `/inbox`, stop via `/cancel`, and resume with explicit `confirm_unknown:true` after an interrupted run only when the user has verified unknown side effects.
 
 `agent.cjs mcp` now exposes Harness tools (`harness_start`, `harness_get`, `harness_events`, `harness_stop`, `harness_resume`, `harness_approve`, `harness_inbox`) in addition to the existing model/job tools; direct CLI callers can use `node agent.cjs request /api/harness/runs body.json`. The full endpoint, permission, preset and memory contract is in [AGENT-API.md](../AGENT-API.md#v040-harness). Safety defaults: read-only permission, a preset is only a ceiling (never a grant), directory writes are confined to canonical roots, terminal commands require approval under directory/custom permission, and imported presets are saved with a read-only cap in the desktop UI.
 

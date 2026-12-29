@@ -33,12 +33,16 @@ function locateQuick(){
  const z=w===window?S.scale/100:1,rect=quickAnchor.getBoundingClientRect()
  const vw=w.innerWidth/z,vh=w.innerHeight/z
  const br=rect
- const above=br.top/z-14,below=vh-br.bottom/z-14,up=below<340&&above>below
+ const above=br.top/z-14,below=vh-br.bottom/z-14,up=above>below&&(below<340||!!quickAnchor.closest('.composer'))
  const available=up?above:below,free=available<150
  box.style.maxHeight=Math.max(50,free?vh-16:available)+'px'
  box.style.maxWidth=(vw-16)+'px'
  const target=(rect.left+rect.width/2)/z
- box.style.left=Math.max(8,Math.min(vw-box.offsetWidth-8,target-box.offsetWidth/2))+'px'
+ const compact=['agentModes','harnessPerm','sessionMore','tools','tabList'].includes(popup)
+ const panel=quickAnchor.closest('.module')?.getBoundingClientRect()
+ let x=compact?rect.left/z:target-box.offsetWidth/2
+ if(panel&&panel.width/z>=box.offsetWidth+12)x=Math.max(panel.left/z+6,Math.min(x,panel.right/z-box.offsetWidth-6))
+ box.style.left=Math.max(8,Math.min(vw-box.offsetWidth-8,x))+'px'
  box.style.top=free?'8px':up?'auto':(br.bottom/z+6)+'px'
  box.style.bottom=!free&&up?(vh-br.top/z+6)+'px':'auto'
 }
@@ -57,12 +61,21 @@ function bindQuick(doc){
   close()
  },true)
  doc.defaultView.addEventListener('resize',()=>{if(quickAnchor?.ownerDocument===doc)locateQuick()})
- doc.addEventListener('focusin',e=>{if(quickAnchor&&!layer.contains(e.target)&&!quickAnchor.contains(e.target)&&!e.target.closest('.modelMenu'))close()},true)
+ doc.addEventListener('focusin',e=>{
+  // Re-mounting the rich editor can move focus synchronously before the
+  // telemetry button is rebound. A pointer or keyboard action still closes it.
+  if(popup?.startsWith('insight-')&&quickAnchor&&!quickAnchor.isConnected&&e.target.closest('#draft'))return
+  if(quickAnchor&&!layer.contains(e.target)&&!quickAnchor.contains(e.target)&&!e.target.closest('.modelMenu'))close()},true)
  doc.addEventListener('contextmenu',()=>{clearTimeout(pickTimer);pendingChoice=null},true)
  doc.addEventListener('keydown',e=>{
    if(e.ctrlKey&&['l','p'].includes(e.key.toLowerCase()))returnFocus7=doc.activeElement
    if(e.key==='Escape')cancelLoadClick()
    if(!quickAnchor)return
+   if(!e.isComposing&&['agentModes','harnessPerm','sessionMore','tools','tabList'].includes(popup)&&['ArrowUp','ArrowDown'].includes(e.key)){
+    const rows=[...layer.querySelectorAll('button:not(:disabled)')],i=rows.indexOf(doc.activeElement)
+    rows[(i<0?(e.key==='ArrowDown'?0:rows.length-1):(i+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length)]?.focus()
+    e.preventDefault();e.stopImmediatePropagation();return
+   }
    if(e.key==='Escape'&&!doc.querySelector('.modelMenu')){
     const a=['models','commands'].includes(popup)&&returnFocus7?.isConnected&&returnFocus7.matches('textarea,input')?returnFocus7:quickAnchor;close();a.focus({preventScroll:true});returnFocus7=null;e.preventDefault();e.stopImmediatePropagation()
    }

@@ -1,6 +1,6 @@
 const hoverFrames=new Map()
 let zen=null,settingsTab=0,launch=null
-const uiDefaults={shortcuts:true,command:'完整',theme:'深灰',language:'简体中文',logs:true,recognize:true,detectFormat:true,allowTools:true,toolDefs:'',showThinking:true,fold:true,retention:'30',updates:false}
+const uiDefaults={shortcuts:true,command:'完整',theme:'深灰',language:'简体中文',logs:true,recognize:true,detectFormat:true,allowTools:true,toolDefs:'',showThinking:true,fold:true,retention:'30',updates:false,notifyDone:true,notifyApproval:true}
 S.ui={...uiDefaults,...S.ui}
 const topAction=a=>node('top').querySelector('[data-a="'+a+'"]')
 function cleanupTransient(){
@@ -123,7 +123,7 @@ function sixAct(a,raw,i,x,e){
   return true
  }
  if(a==='cmdPref'){S.ui.command=raw;save();close();chrome();return true}
- if(a==='settingTab'){if(settingsTab===i)return true;settingsTab=i;settings(true);return true}
+ if(a==='settingTab'){if(settingsTab===i&&winMap.has("settings")){front7(winMap.get("settings"));return true;}settingsTab=i;settings(true);return true}
  if(a==='clearLogs'){S.memo=[];save();settings(true);return true}
  if(a==='checkVersion'){x.textContent='尚未配置更新服务';return true}
  if(a==='settings'&&!winMap.has('settings')){settingsTab=x.closest('.perfSettings')?3:0}

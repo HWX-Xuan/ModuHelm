@@ -8,7 +8,8 @@ function draftPlaceholder(t) {
 function draftFieldHTML(r, t) {
   const ph = esc(draftPlaceholder(t))
   if (t === 0) {
-    return `<div class="draftWrap" data-empty="${r.draft ? 'false' : 'true'}"><div id="draft" class="draftEditor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${ph}" spellcheck="false"></div><div class="draftPlaceholder" aria-hidden="true">${ph}</div></div>`
+    const hasAtts = (uploads.get(r.id)?.length || 0) > 0
+    return `<div class="draftWrap" data-empty="${(r.draft || hasAtts) ? 'false' : 'true'}"><div id="draft" class="draftEditor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${ph}" spellcheck="false"></div><div class="draftPlaceholder" aria-hidden="true">${ph}</div></div>`
   }
   return `<textarea id="draft" placeholder="${ph}">${esc(r.draft)}</textarea>`
 }
@@ -35,7 +36,30 @@ function mountDraftField(r, t) {
         if (r.draft === md) return
         r.draft = md
         save()
+      }, (presentAttIds) => {
+        const list = uploads.get(r.id)
+        if (!list?.length) return
+        const keep = new Set(presentAttIds)
+        let changed = false
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i]._inComposer && !keep.has(list[i].attId)) {
+            list.splice(i, 1)
+            changed = true
+          }
+        }
+        if (changed) {
+          hidePillPreview()
+          r.file = list[0]?.name || ''
+          if (!list.length) uploads.delete(r.id)
+          save()
+        }
       })
+      const list = uploads.get(r.id)
+      if (list?.length) {
+        const metas = list.map(v => attachmentNodeMeta(r.id, v))
+        composerKit.syncAttachments(r.id, metas)
+        list.forEach(v => { v._inComposer = true })
+      }
     } catch (e) {
       console.error('rich composer mount failed', e)
       say('富文本输入启动失败：' + (e.message || e))

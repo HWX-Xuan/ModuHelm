@@ -32,7 +32,7 @@ const mock = http.createServer((req, res) => {
   try {
     await new Promise(r => mock.listen(0, '127.0.0.1', r));
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-recover-'));
-    const PORT = 21000 + Math.floor(Math.random() * 600), DBG = 22000 + Math.floor(Math.random() * 600); base = 'http://127.0.0.1:' + PORT;
+    const [PORT, DBG] = await require('./ports.cjs')(2); base = 'http://127.0.0.1:' + PORT;
     const exe = path.resolve(process.env.BIN || 'target/debug/moduhelm.exe');
     core = cp.spawn(exe, ['--serve'], { env: { ...process.env, MODUHELM_HOME: root, MODUHELM_PORT: String(PORT) }, windowsHide: true, stdio: 'ignore' });
     for (let i = 0; i < 150 && !(token = fs.existsSync(path.join(root, 'token')) && fs.readFileSync(path.join(root, 'token'), 'utf8').trim()); i++) await pause(100); assert(token, 'headless core token created');
@@ -50,6 +50,15 @@ const mock = http.createServer((req, res) => {
     let page = await findPage('恢复测试模型'); assert(page, 'attached GUI shows main page and model'); await page.waitForSelector('.module.session');
     await page.evaluate(async tk => { const r = await fetch('/api/window', { method: 'POST', headers: { authorization: 'Bearer ' + tk, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'openChild', panel: 'library' }) }); return r.status; }, token);
     let child = await findChild(); assert(child, 'native child window open before crash');
+    const verifyManagement = async p => {
+      const status = await p.evaluate(async () => {
+        const key = await Promise.race([window.__mhAdmin, new Promise(resolve=>setTimeout(()=>resolve(''),3000))])
+        if(!key || JSON.stringify(localStorage).includes(key) || JSON.stringify(sessionStorage).includes(key)) return -1
+        return (await fetch('/api/harness/config', {method:'POST',headers:{authorization:'Bearer '+sessionStorage.getItem('token'),'X-ModuHelm-Management':key},body:JSON.stringify({session:'recovery-proof',permission:{mode:'read'}})})).status
+      })
+      assert.equal(status,200,'memory-only authorization available after page load')
+    }
+    await verifyManagement(page);await verifyManagement(child)
     const oldCorePid = core.pid;
     // Unexpected disappearance of the background core (Agent killed/crashed).
     core.kill(); await new Promise(r => core.once('exit', r));
@@ -62,11 +71,12 @@ const mock = http.createServer((req, res) => {
     // Wait for that fresh boot signal before reading the DOM (the old DOM exists until navigation starts).
     let uiReady = false; for (let i = 0; i < 80 && !uiReady; i++) { status = await call('GET', '/api/status'); uiReady = status.ui === true; if (!uiReady) await pause(250); }
     assert.equal(uiReady, true, 'frontend rebooted against recovered core');
-    let mainReloaded = false; for (let i = 0; i < 40 && !mainReloaded; i++) { try { mainReloaded = await page.evaluate(() => !!document.querySelector('.module.session') && !!document.querySelector('.module.session textarea')); } catch {} if (!mainReloaded) await pause(200); }
+    let mainReloaded = false; for (let i = 0; i < 40 && !mainReloaded; i++) { try { mainReloaded = await page.evaluate(() => !!document.querySelector('.module.session') && !!document.querySelector('.module.session #draft[contenteditable=true]')); } catch {} if (!mainReloaded) await pause(200); }
     assert(mainReloaded, 'main WebView reloaded after recovery');
     // Child WebView is navigated with its child/label query and restored too.
     let childReloaded = false; for (let i = 0; i < 80 && !childReloaded; i++) { try { childReloaded = await child.evaluate(() => !!document.querySelector('#childpanel') && document.body.innerText.includes('会话记录')); } catch {} if (!childReloaded) { const again = await findChild(1000); if (again) child = again; } if (!childReloaded) await pause(250); }
     assert(childReloaded, 'native child window reloaded and restored its panel');
+    await verifyManagement(page);await verifyManagement(child)
     // Window controls still proxy correctly through the new core to the same viewer.
     const win = await page.evaluate(async tk => { const c = async b => { const r = await fetch('/api/window', { method: 'POST', headers: { authorization: 'Bearer ' + tk, 'content-type': 'application/json' }, body: JSON.stringify(b) }); return { s: r.status, b: await r.json().catch(() => ({})) }; }; return { max: await c({ action: 'max' }), children: await c({ action: 'children' }) }; }, token);
     assert.equal(win.max.s, 200); assert.equal(win.max.b.ok, true); assert.equal(win.children.s, 200);
@@ -75,7 +85,7 @@ const mock = http.createServer((req, res) => {
     // The human can actually operate the recovered GUI: send a chat and receive a reply.
     const sess = page.locator('.module.session').first();
     if (!(await sess.locator('.modelbtn').innerText()).includes('恢复测试模型')) { await sess.locator('.modelbtn').click(); await page.locator('.choice').filter({ hasText: '恢复测试模型' }).click(); await sess.locator('.modelbtn:has-text("恢复测试模型")').waitFor(); }
-    const draft = sess.locator('textarea'); await draft.fill('恢复后的用户消息'); await draft.press('Enter');
+    const draft = sess.locator('#draft[contenteditable=true]'); await draft.fill('恢复后的用户消息'); await draft.press('Enter');
     await page.waitForFunction(() => /恢复后回复成功/.test(document.body.innerText), null, { timeout: 15000 });
     assert(requests >= 1, 'recovered frontend sent a real chat request'); assert.equal(requests, 1, 'no duplicate requests during recovery chat');
     await page.screenshot({ path: path.join(ART, 'background-recovery.png') });
@@ -87,7 +97,7 @@ const mock = http.createServer((req, res) => {
     assert(secondUp, 'viewer restarts a second lost core');
     let ui2 = false; for (let i = 0; i < 80 && !ui2; i++) { try { ui2 = (await call('GET', '/api/status')).ui === true; } catch {} if (!ui2) await pause(250); }
     assert.equal(ui2, true, 'viewer rebooted again after the second recovery');
-    let main2 = false; for (let i = 0; i < 40 && !main2; i++) { try { main2 = await page.evaluate(() => !!document.querySelector('.module.session textarea')); } catch {} if (!main2) await pause(200); }
+    let main2 = false; for (let i = 0; i < 40 && !main2; i++) { try { main2 = await page.evaluate(() => !!document.querySelector('.module.session #draft[contenteditable=true]')); } catch {} if (!main2) await pause(200); }
     assert(main2, 'main WebView usable after second recovery');
     // Graceful core exit: the viewer closes instead of treating it as a crash and respawning.
     exitPromise = new Promise(resolve => gui.once('exit', () => resolve(true)));

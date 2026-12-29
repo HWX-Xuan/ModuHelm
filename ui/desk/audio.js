@@ -70,10 +70,74 @@ window.addEventListener('pagehide',stopPreview)
 // outside the message DOM, so polling / re-rendering never reloads or resets playback.
 const audioPlayers=new Map()
 const apFmt=s=>{s=Math.max(0,Number(s)||0);if(s>0&&s<1)return s.toFixed(2)+'s';return Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')}
+// Decode only visible clips, one at a time. Playback and preview share the fetch.
+const waveQueue=new Set(),waveBlobs=new Map(),waveTargets=new Set()
+let waveBusy=false
+async function playerBlob(p,file){
+ if(waveBlobs.has(p))return waveBlobs.get(p)
+ if(!p.fetching)p.fetching=api('files/'+p.jobId+'/'+file,null,true).then(blob=>{
+  if(blob.size<=8*1024*1024){
+   waveBlobs.set(p,blob)
+   if(waveBlobs.size>4)waveBlobs.delete(waveBlobs.keys().next().value)
+  }
+  return blob
+ }).finally(()=>{p.fetching=null})
+ return p.fetching
+}
+function audioPeaks(decoded){
+ const bins=240,peaks=new Float32Array(bins)
+ for(let channel=0;channel<decoded.numberOfChannels;channel++){
+  const data=decoded.getChannelData(channel)
+  for(let bin=0;bin<bins;bin++){
+   const end=Math.floor((bin+1)*data.length/bins)
+   let peak=peaks[bin]
+   for(let i=Math.floor(bin*data.length/bins);i<end;i++)peak=Math.max(peak,Math.abs(data[i]))
+   peaks[bin]=peak
+  }
+ }
+ const scale=14/Math.max(.03,...peaks)
+ return Array.from(peaks,(value,i)=>{
+  const h=Math.max(.55,Math.round(value*scale*2)/2)
+  return 'M'+(i*4+2)+' '+(15-h)+'v'+(2*h)
+ }).join('')
+}
+async function drawNextWave(){
+ if(waveBusy)return
+ waveBusy=true
+ try{
+  for(const el of waveQueue){
+   waveQueue.delete(el)
+   if(!el.isConnected||!el.offsetWidth)continue
+   const p=audioPlayers.get(el.dataset.player)
+   if(!p||p.wave!==undefined)continue
+   const j=jobs.find(x=>x.id===p.jobId)
+   const file=j?.result?.files?.find(f=>/\.(wav|mp3|flac)$/.test(f))
+   if(!file)continue
+   p.wave=null
+   try{
+    if(j.result.duration_s>600)continue
+    const blob=await playerBlob(p,file)
+    if(blob.size>32*1024*1024)continue
+    const ctx=new OfflineAudioContext(1,1,24000)
+    const data=await ctx.decodeAudioData(await blob.arrayBuffer())
+    p.wave=audioPeaks(data)
+    if(!p.duration)p.duration=data.duration
+    updateAudioPlayers()
+   }catch{ /* The native range remains usable when waveform decoding fails. */ }
+  }
+ }finally{waveBusy=false}
+}
+const waveObserver=new IntersectionObserver(entries=>{
+ for(const e of entries){
+  if(e.isIntersecting&&e.target.isConnected){waveQueue.add(e.target);waveObserver.unobserve(e.target);waveTargets.delete(e.target)}
+  else waveQueue.delete(e.target)
+ }
+ drawNextWave()
+})
 function audioPlayerHTML(j){
  const file=j.result?.files?.find(f=>/\.(wav|mp3|flac)$/.test(f));if(!file)return ''
  const p=audioPlayers.get(j.id),dur=p?.duration||j.result?.duration_s||0
- return `<div class="audioOut outputs" data-player="${j.id}">${btn('apPlay:'+j.id,'','Play','icon apPlay','播放或暂停')}<div class="apMain"><input type="range" class="apSeek" min="0" max="${Math.max(0.05,dur)}" step="0.05" value="0" aria-label="播放进度" title="拖动定位" disabled><div class="apMeta"><span class="apTime">0:00 / ${dur?apFmt(dur):'--:--'}</span><span class="apHint"></span></div></div>${btn('insert:'+j.id,'','ListVideo','icon apIcon','送到时间线')}${btn('folder:'+j.id,'','FolderOpen','icon apIcon','打开文件夹')}</div>`
+ return `<div class="audioOut outputs" data-player="${j.id}">${btn('apPlay:'+j.id,'','Play','icon apPlay','播放或暂停')}<div class="apMain"><div class="apTrack"><div class="apWave" aria-hidden="true"></div><input type="range" class="apSeek" min="0" max="${Math.max(0.05,dur)}" step="0.05" value="0" aria-label="播放进度" title="拖动定位" disabled></div><div class="apMeta"><span class="apTime">0:00 / ${dur?apFmt(dur):'--:--'}</span><span class="apHint"></span></div></div>${btn('insert:'+j.id,'','ListVideo','icon apIcon','送到时间线')}${btn('folder:'+j.id,'','FolderOpen','icon apIcon','打开文件夹')}</div>`
 }
 function getAudioPlayer(jobId){
  let p=audioPlayers.get(jobId);if(p)return p
@@ -95,10 +159,13 @@ async function loadAudioPlayer(p){
  if(!file){p.state='error';p.error='音频文件不存在';updateAudioPlayers();return}
  p.loading=true;p.state='loading';p.error=null;updateAudioPlayers()
  try{
-  const b=await api('files/'+p.jobId+'/'+file,null,true)
+  const b=await playerBlob(p,file)
   if(p.state!=='loading')return
   if(p.url)URL.revokeObjectURL(p.url)
-  p.url=URL.createObjectURL(b);p.audio.src=p.url;p.state='metadata';p.loading=false;p.audio.load();updateAudioPlayers()
+  p.url=URL.createObjectURL(b);const resumeAt=p.current
+  p.audio.src=p.url;p.state='metadata';p.loading=false;p.audio.load()
+  if(resumeAt>0)p.audio.currentTime=resumeAt
+  updateAudioPlayers()
  }catch(e){p.loading=false;p.state='error';p.error=e.message||String(e);updateAudioPlayers()}
 }
 async function toggleAudioPlayer(id){
@@ -117,13 +184,25 @@ function seekAudioPlayer(id,v){
  p.current=t;updateAudioPlayers()
 }
 function updateAudioPlayers(){
+ for(const el of waveTargets)if(!el.isConnected){
+  waveObserver.unobserve(el)
+  waveTargets.delete(el)
+ }
  for(const el of document.querySelectorAll('.audioOut[data-player]')){
   const id=el.dataset.player,p=getAudioPlayer(id),j=jobs.find(x=>x.id===id)
   const dur=p.duration||j?.result?.duration_s||0,cur=Math.min(p.playing||p.state==='ready'?p.current:(p.current||0),dur||Number.MAX_SAFE_INTEGER)
   const b=el.querySelector('.apPlay');if(b){b.innerHTML=I(p.playing?'Pause':p.state==='loading'?'Loader':'Play');const lab=p.playing?'暂停':p.state==='loading'?'解码中':'播放';b.title=lab;b.setAttribute('aria-label',lab);b.classList.toggle('apBusy',p.state==='loading')}
   const tm=el.querySelector('.apTime');if(tm)tm.textContent=apFmt(cur)+' / '+(dur?apFmt(dur):'--:--')
+  const wave=el.querySelector('.apWave')
+  if(p.wave===undefined&&!waveTargets.has(el)&&!waveQueue.has(el)){waveTargets.add(el);waveObserver.observe(el)}
+  if(p.wave&&wave&&!wave.firstChild){
+   const svg='<svg viewBox="0 0 960 30" preserveAspectRatio="none"><path d="'+p.wave+'"/></svg>'
+   wave.innerHTML=svg+svg
+   el.classList.add('hasWave')
+  }
+  el.style.setProperty('--played',dur?Math.min(100,cur/dur*100)+'%':'0%')
   const r=el.querySelector('.apSeek')
-  if(r){const ready=p.state==='ready'||p.state==='playing'||p.state==='metadata';r.disabled=!ready;r.max=Math.max(0.05,dur||0.05);if(document.activeElement!==r&&!r.matches(':active'))r.value=String(cur);r.style.setProperty('--ap',dur?Math.min(100,cur/dur*100)+'%':'0%');r.setAttribute('aria-valuetext',apFmt(cur)+' / '+apFmt(dur))}
+  if(r){const ready=!!p.wave||p.state==='ready'||p.state==='playing'||p.state==='metadata';r.disabled=!ready;r.max=Math.max(0.05,dur||0.05);if(!r.matches(':active'))r.value=String(cur);r.style.setProperty('--ap',dur?Math.min(100,cur/dur*100)+'%':'0%');r.setAttribute('aria-valuetext',apFmt(cur)+' / '+apFmt(dur))}
   const hint=el.querySelector('.apHint');if(hint)hint.textContent=p.state==='loading'?'解码中…':p.state==='error'?(p.error||'无法播放'):p.playing?'播放中':''
   el.classList.toggle('apPlaying',p.playing);el.classList.toggle('apError',p.state==='error')
  }

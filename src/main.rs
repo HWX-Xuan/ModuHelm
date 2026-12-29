@@ -1,14 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod basalt;
+mod catalog;
+mod cloud;
 mod context;
+mod conversations;
 mod desktop;
 mod engines;
 mod harness;
+mod images;
+mod local;
 mod managed;
 mod models;
+mod native;
 mod params;
+mod pixels;
 mod runtime;
 mod scheduler;
+mod security;
 mod store;
 mod voice;
 #[cfg(windows)]
@@ -47,7 +55,7 @@ async fn index(uri: Uri) -> impl IntoResponse {
     } else {
         include_str!("../dist/desk.html")
     };
-    ([("Content-Security-Policy","default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"),("Referrer-Policy","no-referrer"),("Cache-Control","no-store")],Html(page))
+    ([("Content-Security-Policy","default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src blob: 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"),("Referrer-Policy","no-referrer"),("Cache-Control","no-store")],Html(page))
 }
 fn js(v: Value) -> Response {
     Json(v).into_response()
@@ -55,6 +63,18 @@ fn js(v: Value) -> Response {
 fn error(status: StatusCode, code: &str, msg: String) -> Response {
     (status, Json(json!({"error":{"code":code,"message":msg}}))).into_response()
 }
+// The lengths of both generated secrets are public. Compare every byte.
+fn secret_matches(expected: &str, supplied: &str) -> bool {
+    if expected.len() != supplied.len() {
+        return false;
+    }
+    expected
+        .bytes()
+        .zip(supplied.bytes())
+        .fold(0u8, |diff, (a, b)| diff | std::hint::black_box(a ^ b))
+        == 0
+}
+
 async fn api(
     State(a): State<App>,
     headers: HeaderMap,
@@ -62,9 +82,13 @@ async fn api(
     uri: Uri,
     data: Bytes,
 ) -> Response {
-    if headers.get("authorization").and_then(|v| v.to_str().ok())
-        != Some(&format!("Bearer {}", a.token))
-        || headers.get("origin").is_some_and(|v| v != a.base.as_str())
+    if !secret_matches(
+        &format!("Bearer {}", a.token),
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+    ) || headers.get("origin").is_some_and(|v| v != a.base.as_str())
     {
         return error(
             StatusCode::UNAUTHORIZED,
@@ -72,7 +96,11 @@ async fn api(
             "需要本机令牌".into(),
         );
     }
-    match handle(a, method, uri, data).await {
+    let manager = headers
+        .get("x-moduhelm-management")
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|v| secret_matches(&a.management, v));
+    match handle(a, method, uri, data, manager).await {
         Ok(v) => v,
         Err(e) => error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", format!("{e:#}")),
     }
@@ -92,7 +120,10 @@ fn route_methods(path: &[&str]) -> Option<(bool, bool)> {
             | ["api", "params", "schema"]
             | ["api", "adapters"]
             | ["api", "sdk"]
+            | ["api", "conversations"]
+            | ["api", "providers"]
             | ["api", "context", "versions"]
+            | ["api", "context", "policy"]
             | ["api", "sdk", "schema.json"]
             | ["api", "timeline"]
             | ["api", "jobs"]
@@ -129,7 +160,13 @@ fn route_methods(path: &[&str]) -> Option<(bool, bool)> {
             | ["api", "instances"]
             | ["api", "params", "validate"]
             | ["api", "adapters"]
+            | ["api", "conversations"]
+            | ["api", "providers"]
             | ["api", "context", "versions"]
+            | ["api", "images"]
+            | ["api", "attachments"]
+            | ["api", "local-file"]
+            | ["api", "notify"]
             | ["api", "context", "summarize"]
             | ["api", "context", "policy"]
             | ["api", "context", "plan"]
@@ -188,7 +225,12 @@ fn model_engine(a: &App, m: &Value) -> Option<Value> {
             return Some(e);
         }
     }
-    for eid in m["engineIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+    for eid in m["engineIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         if let Ok(e) = a.engine(eid) {
             return Some(e);
         }
@@ -233,7 +275,7 @@ fn ensure_model_port(a: &App, m: &mut Value) -> Result<()> {
     m["base"] = json!(format!("http://127.0.0.1:{port}/v1"));
     Ok(())
 }
-async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Response> {
+async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) -> Result<Response> {
     let path = uri.path().trim_matches('/').split('/').collect::<Vec<_>>();
     let req: Value = if data.is_empty() {
         json!({})
@@ -253,6 +295,44 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
             StatusCode::METHOD_NOT_ALLOWED,
             "METHOD_NOT_ALLOWED",
             "该接口不支持此请求方法".into(),
+        ));
+    }
+    if post
+        && !manager
+        && matches!(
+            path.as_slice(),
+            ["api", "conversations"]
+                | ["api", "attachments"]
+                | ["api", "local-file"]
+                | ["api", "notify"]
+                | ["api", "harness", "approvals", _]
+                | ["api", "harness", "config"]
+                | ["api", "harness", "runs"]
+                | [
+                    "api",
+                    "harness",
+                    "runs",
+                    _,
+                    "resume" | "messages" | "inbox" | "toolsets"
+                ]
+                | ["api", "harness", "presets", ..]
+        )
+    {
+        return Ok(error(
+            StatusCode::FORBIDDEN,
+            "MANAGEMENT_REQUIRED",
+            "此操作需要桌面端或本机管理客户端授权".into(),
+        ));
+    }
+    if !manager
+        && post
+        && path == ["api", "providers"]
+        && matches!(s(&req, "action"), "open" | "reload")
+    {
+        return Ok(error(
+            StatusCode::FORBIDDEN,
+            "MANAGEMENT_REQUIRED",
+            "请从桌面设置中操作".into(),
         ));
     }
     let out = match (path.as_slice(), post) {
@@ -284,6 +364,9 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
             let mut probes: Vec<Value> = vec![Value::Null; models.len()];
             let mut fresh_indices = vec![];
             for (i, m) in models.iter().enumerate() {
+                if m["cloud"] == true {
+                    continue;
+                }
                 let is_http_probe = s(m, "source") == "http" || m.get("remote").is_some();
                 // External services can change state independently at any moment; always probe
                 // them synchronously. Local unreachable ports are the common slow case, so their
@@ -367,9 +450,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                     None if src == "dir" => "未选择语音引擎".into(),
                     None => "未配置引擎".into(),
                 });
-                m["stateless"] = json!(eng
-                    .as_ref()
-                    .is_some_and(runtime::is_stateless_engine));
+                m["stateless"] = json!(eng.as_ref().is_some_and(runtime::is_stateless_engine));
                 m["engineAvailable"] = json!(avail);
                 m["engineNote"] = json!(if is_http {
                     "由外部程序启动和管理，ModuHelm 只连接，不加载或卸载权重。".to_string()
@@ -406,7 +487,14 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                 m["lastUsed"] = a.get("recent", s(m, "id"))?["at"].clone();
                 let up;
                 let probe = &probes[mi];
-                if is_http {
+                if m["cloud"] == true {
+                    m["engine"] = json!(format!("云端 · {}", s(m, "provider")));
+                    m["statusLabel"] = json!("云端 · 已配置");
+                    m["serviceStatus"] = json!("configured");
+                    m["serviceDetail"] = json!("发送时连接云端 API");
+                    m["external"] = json!(true);
+                    up = false;
+                } else if is_http {
                     m["serviceStatus"] = probe["status"].clone();
                     m["serviceDetail"] = probe["detail"].clone();
                     m["remoteListed"] = json!(probe["status"] == "match");
@@ -439,15 +527,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                     });
                     m["apiBusy"] = json!(a.scheduler.in_use(&id));
                     if let Some(configured) = basalt_ctx {
-                        let actual = m["activeOptions"]["ctx"].as_u64().unwrap_or(configured);
                         m["basaltContext"] = json!(configured);
                         m["basaltContextSource"] = json!("basalt_config.json max-context");
-                        if up {
-                            // The running instance's load options are the actual
-                            // window; after a reload they equal the new config.
-                            m["contextWindow"] = json!(actual);
-                        }
                     }
+                    drop(children);
+                    context::window(&a, m, None);
                 } else if matches!(s(m, "kind"), "tts" | "asr") {
                     let vs = voice::model_state(&a, m);
                     m["online"] = vs["online"].clone();
@@ -490,23 +574,80 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                 .any(|e| s(e, "adapter") == "llama.cpp" && e["available"] == true);
             let workspace_default = a.root.join("workspace");
             let _ = std::fs::create_dir_all(&workspace_default);
-            json!({"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
+            json!({"elevationGuard":wsandbox::elevation_guard(),"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
         }
-        (["api", "context", "versions"], false) => { let session = uri.query().and_then(|q| q.strip_prefix("session=")).unwrap_or(""); json!({"versions":context::versions(&a, session, false)?,"policy":a.get("settings","context").unwrap_or(Value::Null)}) },
+        (["api", "conversations"], _) => conversations::api(&a, &req, post)?,
+        (["api", "local-file"], true) => {
+            let app = a.clone();
+            tokio::task::spawn_blocking(move || local::action(&app, &req)).await??
+        }
+        (["api", "attachments"], true) => {
+            let app = a.clone();
+            tokio::task::spawn_blocking(move || local::attachments(&app, &req)).await??
+        }
+        (["api", "images"], true) => {
+            let app = a.clone();
+            let input = req.clone();
+            tokio::task::spawn_blocking(move || images::api(&app, &input)).await??
+        }
+        (["api", "providers"], _) => cloud::handle(&a, post, &req).await?,
+        (["api", "context", "versions"], false) => {
+            let session = uri
+                .query()
+                .and_then(|q| q.strip_prefix("session="))
+                .unwrap_or("");
+            json!({"versions":context::versions(&a, session, false)?,"policy":a.get("settings","context").unwrap_or(Value::Null)})
+        }
+        (["api", "context", "policy"], false) => {
+            let q = uri.query().unwrap_or("");
+            let session = q
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("session="))
+                .unwrap_or("");
+            let model_id = q
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("model="))
+                .unwrap_or("");
+            let model = if model_id.is_empty() {
+                Value::Null
+            } else {
+                a.model(model_id).unwrap_or(Value::Null)
+            };
+            json!({"policy": context::resolve_policy(&a, session, &model)})
+        }
         (["api", "context", "versions"], true) => context::version_action(&a, &req)?,
         (["api", "context", "summarize"], true) => context::summarize(&a, &req).await?,
         (["api", "context", "policy"], true) => context::set_policy(&a, &req)?,
-        (["api", "context", "plan"], true) => { let mut r = if req["request"].is_object() { req["request"].clone() } else { req.clone() }; r["contextPreview"]=json!(true); context::prepare(&a, &mut r) },
-        (["api", "sdk"], false) => json!({"schemaVersion":"1.0","appVersion":env!("CARGO_PKG_VERSION"),"start":"SDK/START-HERE.md","schema":"/api/sdk/schema.json","examples":["SDK/examples/inspect.cjs"]}),
-        (["api", "sdk", "schema.json"], false) => serde_json::from_str::<Value>(include_str!("../SDK/schema/agent-api.v1.json"))?,
+        (["api", "context", "plan"], true) => {
+            let mut r = if req["request"].is_object() {
+                req["request"].clone()
+            } else {
+                req.clone()
+            };
+            r["contextPreview"] = json!(true);
+            context::prepare(&a, &mut r)
+        }
+        (["api", "sdk"], false) => {
+            json!({"schemaVersion":"1.0","appVersion":env!("CARGO_PKG_VERSION"),"start":"SDK/START-HERE.md","schema":"/api/sdk/schema.json","examples":["SDK/examples/inspect.cjs"]})
+        }
+        (["api", "sdk", "schema.json"], false) => {
+            serde_json::from_str::<Value>(include_str!("../SDK/schema/agent-api.v1.json"))?
+        }
         (["api", "instances"], false) => json!({"instances":runtime::list(&a).await?}),
         (["api", "instances"], true) => runtime::action(&a, &req).await?,
         (["api", "params", "schema"], false) => params::with_declared(&a, params::schema()),
-        (["api", "params", "validate"], true) => params::validate(&params::with_declared(&a, params::schema()), if req.get("values").is_some() { &req["values"] } else { &req }),
+        (["api", "params", "validate"], true) => params::validate(
+            &params::with_declared(&a, params::schema()),
+            if req.get("values").is_some() {
+                &req["values"]
+            } else {
+                &req
+            },
+        ),
         (["api", "adapters"], false) => json!({"adapters":runtime::adapters(&a)?}),
         (["api", "adapters"], true) => runtime::adapter_action(&a, &req)?,
         (["api", "capabilities"], false) => {
-            json!({"version":3,"jobs":["chat","benchmark","load","synth","asr","design","reference","audio","timeline"],"policies":["queue","force","ask"],"api":["GET /api/state","GET /api/capabilities","GET /api/hardware","GET /api/engines","POST /api/engines","POST /api/engines/forget","POST /api/engines/discover","GET /api/sdk","GET /api/sdk/schema.json","GET/POST /api/context/versions","POST /api/context/policy","POST /api/context/plan","POST /api/context/summarize","GET /api/instances","POST /api/instances","GET /api/params/schema","POST /api/params/validate","GET /api/adapters","POST /api/adapters","GET /api/status","GET /api/timeline","POST /api/timeline","POST /api/metadata","POST /api/window","POST /api/settings","POST /api/models","POST /api/models/order","POST /api/models/recycle","POST /api/models/delete-plan","POST /api/models/delete","POST /api/forget","POST /api/reveal","POST /api/unload","GET /api/jobs","POST /api/jobs","GET /api/jobs/{id}","GET /api/jobs/{id}/log","POST /api/jobs/{id}/cancel","POST /api/jobs/{id}/retry","GET /api/voices/{id}","GET /api/files/{id}/{name}","POST /api/folder/{id}","POST /api/picker","POST /api/ready","POST /api/show","POST /api/exit","GET /v1/models","POST /v1/chat/completions"]})
+            json!({"version":3,"jobs":["chat","benchmark","load","synth","asr","design","reference","audio","timeline"],"policies":["queue","force","ask"],"api":["GET /api/state","GET/POST /api/providers","GET /api/capabilities","GET /api/hardware","GET /api/engines","POST /api/engines","POST /api/engines/forget","POST /api/engines/discover","GET /api/sdk","GET /api/sdk/schema.json","GET/POST /api/context/versions","POST /api/context/policy","POST /api/context/plan","POST /api/context/summarize","GET /api/instances","POST /api/instances","GET /api/params/schema","POST /api/params/validate","GET /api/adapters","POST /api/adapters","GET /api/status","GET /api/timeline","POST /api/timeline","POST /api/metadata","POST /api/window","POST /api/attachments","POST /api/local-file","POST /api/notify","POST /api/settings","POST /api/models","POST /api/models/order","POST /api/models/recycle","POST /api/models/delete-plan","POST /api/models/delete","POST /api/forget","POST /api/reveal","POST /api/unload","GET /api/jobs","POST /api/jobs","GET /api/jobs/{id}","GET /api/jobs/{id}/log","POST /api/jobs/{id}/cancel","POST /api/jobs/{id}/retry","GET /api/voices/{id}","GET /api/files/{id}/{name}","POST /api/folder/{id}","POST /api/picker","POST /api/ready","POST /api/show","POST /api/exit","GET /v1/models","POST /v1/chat/completions"]})
         }
         (["api", "hardware"], false) => {
             json!({"gpu":a.gpu.lock().unwrap().clone(),"system":a.system.lock().unwrap().clone()})
@@ -514,7 +655,16 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
         (["api", "timeline"], false) => a.get("desktop", "timeline")?,
         (["api", "timeline"], true) => desktop::timeline(&a, &req)?,
         (["api", "metadata"], true) => desktop::metadata(&a, &req)?,
+        (["api", "notify"], true) => {
+            native::validate_notification(&req)?;
+            if a.window.lock().unwrap().is_none() {
+                return proxy_window(&a, &json!({"action":"nativeNotification","payload":req}))
+                    .await;
+            }
+            native::notify(&a, &req).await?
+        }
         (["api", "window"], true) => {
+            ensure!(s(&req, "action") != "nativeNotification", "请使用通知接口");
             if a.window.lock().unwrap().is_some() {
                 window_action(&a, &req)?
             } else {
@@ -579,7 +729,9 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                     })
                 });
             let mut model = if let Some(id) = updating.clone() {
-                a.model(&id)?
+                let m = a.model(&id)?;
+                ensure!(m["cloud"] != true, "请在设置中管理云端模型");
+                m
             } else {
                 let name = s(&req, "name").trim().to_string();
                 ensure!(!name.is_empty(), "请填写模型名称");
@@ -640,13 +792,16 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                     if ext == "gguf" && !is_dir {
                         let list = a.models()?;
                         let port = (18101u16..19000)
-                            .find(|p| !list.iter().any(|m| m["port"] == *p) && loopback_port_free(*p as u64))
+                            .find(|p| {
+                                !list.iter().any(|m| m["port"] == *p)
+                                    && loopback_port_free(*p as u64)
+                            })
                             .context("模型端口已满")?;
                         m["port"] = json!(port);
                         m["base"] = json!(format!("http://127.0.0.1:{port}/v1"));
                         let size = p.metadata().map(|x| x.len() / 1048576).unwrap_or(0);
                         m["need"] = json!(size + 1024);
-                        m["ctx"] = json!(4096);
+                        // GGUF registration alone does not establish a running window.
                     }
                     m["caps"] = json!(match kind.as_str() {
                         "chat" => vec!["对话"],
@@ -777,8 +932,10 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
             }
             if let Some(key) = &ext_key {
                 ensure!(
-                    a.models()?.iter().all(|x| s(x, "id") == s(&model, "id")
-                        || s(x, "externalKey") != key.as_str()),
+                    a.models()?
+                        .iter()
+                        .all(|x| s(x, "id") == s(&model, "id")
+                            || s(x, "externalKey") != key.as_str()),
                     "externalKey「{key}」已被其他模型使用"
                 );
                 model["externalKey"] = json!(key);
@@ -802,7 +959,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                         "引擎「{}」的适配器尚未支持",
                         s(&e, "name")
                     );
-                    let engine_kind = if s(&e, "adapter") == "declarative" { s(&e, "kind") } else { engines::adapter_kind(s(&e, "adapter")) };
+                    let engine_kind = if s(&e, "adapter") == "declarative" {
+                        s(&e, "kind")
+                    } else {
+                        engines::adapter_kind(s(&e, "adapter"))
+                    };
                     ensure!(
                         engine_kind == kind,
                         "引擎「{}」适用于 {}，与模型用途 {} 不匹配",
@@ -831,7 +992,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                         "引擎「{}」的适配器尚未支持",
                         s(&e, "name")
                     );
-                    let ek = if s(&e, "adapter") == "declarative" { s(&e, "kind") } else { engines::adapter_kind(s(&e, "adapter")) };
+                    let ek = if s(&e, "adapter") == "declarative" {
+                        s(&e, "kind")
+                    } else {
+                        engines::adapter_kind(s(&e, "adapter"))
+                    };
                     ensure!(
                         ek == kind,
                         "引擎「{}」适用于 {}，与模型用途 {} 不匹配",
@@ -949,14 +1114,26 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                 }
             }
             if adapter == "declarative" {
-                let mf = req["manifest"].as_object().context("声明式引擎需要 manifest")?;
+                let mf = req["manifest"]
+                    .as_object()
+                    .context("声明式引擎需要 manifest")?;
                 let mv = Value::Object(mf.clone());
                 runtime::validate_manifest(&mv)?;
                 e["manifest"] = mv.clone();
-                e["kind"] = json!(if s(&mv, "kind") == "multimodal" { "chat" } else { s(&mv, "kind") });
-                e["hosting"] = json!(if s(&mv, "hosting").is_empty() { "partial" } else { s(&mv, "hosting") });
+                e["kind"] = json!(if s(&mv, "kind") == "multimodal" {
+                    "chat"
+                } else {
+                    s(&mv, "kind")
+                });
+                e["hosting"] = json!(if s(&mv, "hosting").is_empty() {
+                    "partial"
+                } else {
+                    s(&mv, "hosting")
+                });
                 let sig = runtime::probe_signature(&e);
-                let mut p = runtime::light_probe(&e); p["signature"] = json!(sig); p["stale"] = json!(false);
+                let mut p = runtime::light_probe(&e);
+                p["signature"] = json!(sig);
+                p["stale"] = json!(false);
                 e["probe"] = p;
             } else if req.get("hosting").is_some() {
                 e["hosting"] = req["hosting"].clone();
@@ -1078,6 +1255,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                 "请先卸载或等待任务结束"
             );
             let old = a.model(id)?;
+            ensure!(old["cloud"] != true, "请在设置中管理云端模型");
             a.remove("models", id)?;
             if let Ok(cp) = Path::new(s(&old, "path")).canonicalize() {
                 let _ = a.save("ignored", &json!({"id":format!("model:{}", models::clean_path(&cp)),"kind":"model","path":models::clean_path(&cp),"at":now()}));
@@ -1197,7 +1375,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
             json!({"ok":true})
         }
         (["v1", "models"], false) => {
-            json!({"object":"list","data":a.models()?.iter().filter(|m|m["kind"]=="chat").map(|m|json!({"id":m["id"],"object":"model","owned_by":"moduhelm"})).collect::<Vec<_>>()})
+            json!({"object":"list","data":a.models()?.iter().filter(|m|m["kind"]=="chat"&&m["cloud"]!=true).map(|m|json!({"id":m["id"],"object":"model","owned_by":"moduhelm"})).collect::<Vec<_>>()})
         }
         (["v1", "chat", "completions"], true) => {
             let lease = {
@@ -1225,6 +1403,8 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
         (["api", "picker"], true) => {
             let script = if req["folder"] == true {
                 "$d=New-Object System.Windows.Forms.FolderBrowserDialog; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write($d.SelectedPath)}"
+            } else if req["multiple"] == true {
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write(($d.FileNames -join [char]10))}"
             } else {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write($d.FileName)}"
             };
@@ -1234,14 +1414,24 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes) -> Result<Respons
                 .output()
                 .await?;
             ensure!(out.status.success(), "无法打开选择器，请粘贴路径");
-            json!({"path":String::from_utf8_lossy(&out.stdout).trim()})
+            if req["multiple"] == true {
+                let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                json!({"paths":paths,"path":paths.first().cloned().unwrap_or_default()})
+            } else {
+                json!({"path":String::from_utf8_lossy(&out.stdout).trim()})
+            }
         }
         (["api", "ready"], true) => {
             a.ui_ready.store(true, Ordering::Relaxed);
             json!({"ok":true})
         }
         (["api", "status"], false) => {
-            json!({"ui":a.ui_ready.load(Ordering::Relaxed),"revision":a.revision()})
+            json!({"elevationGuard":wsandbox::elevation_guard(),"ui":a.ui_ready.load(Ordering::Relaxed),"revision":a.revision()})
         }
         (["api", "show"], true) => {
             a.show.store(true, Ordering::Relaxed);
@@ -1291,6 +1481,7 @@ async fn cleanup(a: &App) {
         let _ = unload(a, &id).await;
     }
     voice::shutdown_all(a).await;
+    let _ = images::clear(a, None);
 }
 async fn file(p: PathBuf) -> Result<Response> {
     let mime = match p.extension().and_then(|x| x.to_str()).unwrap_or("") {
@@ -1350,124 +1541,168 @@ fn show(app: &tauri::AppHandle) {
 /// Window chrome operations. Runs in the process that owns the Tauri window; when the
 /// GUI is attached to a headless core, the core forwards /api/window to this local endpoint.
 fn window_action(a: &App, req: &Value) -> Result<Value> {
-
-        let main = a.window.lock().unwrap().clone().context("不在桌面应用中")?;
-        let handle = main.app_handle().clone();
-        let label = s(&req, "label");
-        if s(&req, "action") == "activate" {
-            reveal_window(&main);
-            return Ok(json!({"ok":true,"pid":std::process::id()}));
-        }
-        if s(&req, "action") == "state" {
-            #[cfg(windows)]
-            let foreground = {
-                use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-                main.hwnd()
-                    .map(|h| {
-                        let raw = h.0 as windows_sys::Win32::Foundation::HWND;
-                        unsafe { GetForegroundWindow() == raw }
-                    })
-                    .unwrap_or(false)
-            };
-            #[cfg(not(windows))]
-            let foreground = main.is_focused().unwrap_or(false);
-            return Ok(json!({
-                "pid":std::process::id(),
-                "visible":main.is_visible().unwrap_or(false),
-                "focused":main.is_focused().unwrap_or(false),
-                "minimized":main.is_minimized().unwrap_or(false),
-                "foreground":foreground
-            }));
-        }
-        if s(&req, "action") == "children" {
-            let panels = handle.webview_windows().into_keys().filter_map(|k| k.strip_prefix("child_").map(|x| x.to_string())).collect::<Vec<_>>();
-            return Ok(json!({"panels":panels}));
-        }
-        if s(&req, "action") == "closeOrphans" {
-            for (k, win) in handle.webview_windows() {
-                if k.starts_with("child_") {
-                    let _ = win.close();
-                }
-            }
-            return Ok(json!({"ok":true}));
-        }
-        if s(&req, "action") == "openChild" {
-            let panel = s(&req, "panel");
-            ensure!(!panel.is_empty() && panel.len() < 96 && panel.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "面板 ID 无效");
-            let label = format!("child_{panel}");
-            if let Some(existing) = handle.get_webview_window(&label) {
-                let _ = existing.show();
-                let _ = existing.unminimize();
-                let _ = existing.set_focus();
-                return Ok(json!({"label":label}));
-            }
-            let url = format!("{}/#{}?child={}&label={}", a.base, a.token, panel, label);
-            let origin = a.base.clone();
-            let bwin = tauri::WebviewWindowBuilder::new(&handle, &label, tauri::WebviewUrl::External(url.parse()?))
-                .on_navigation(move |u| u.origin().ascii_serialization() == origin)
-                .data_directory(a.root.join("webview"))
-                .title("ModuHelm 独立面板")
-                .decorations(false)
-                .disable_drag_drop_handler()
-                .initialization_script("window.moduHelmNative=true")
-                .inner_size(820., 630.)
-                .min_inner_size(360., 260.)
-                .build()?;
-            let _ = bwin.show();
-            let _ = bwin.set_focus();
-            return Ok(json!({"label":label}));
-        }
-        if s(&req, "action") == "closeChild" {
-            ensure!(label.starts_with("child_") && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "子窗口 ID 无效");
-            if let Some(win) = handle.get_webview_window(&label) {
+    let main = a.window.lock().unwrap().clone().context("不在桌面应用中")?;
+    let handle = main.app_handle().clone();
+    let label = s(&req, "label");
+    if s(&req, "action") == "activate" {
+        reveal_window(&main);
+        return Ok(json!({"ok":true,"pid":std::process::id()}));
+    }
+    if s(&req, "action") == "state" {
+        #[cfg(windows)]
+        let foreground = {
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            main.hwnd()
+                .map(|h| {
+                    let raw = h.0 as windows_sys::Win32::Foundation::HWND;
+                    unsafe { GetForegroundWindow() == raw }
+                })
+                .unwrap_or(false)
+        };
+        #[cfg(not(windows))]
+        let foreground = main.is_focused().unwrap_or(false);
+        return Ok(json!({
+            "pid":std::process::id(),
+            "visible":main.is_visible().unwrap_or(false),
+            "focused":main.is_focused().unwrap_or(false),
+            "minimized":main.is_minimized().unwrap_or(false),
+            "foreground":foreground
+        }));
+    }
+    if s(&req, "action") == "children" {
+        let panels = handle
+            .webview_windows()
+            .into_keys()
+            .filter_map(|k| k.strip_prefix("child_").map(|x| x.to_string()))
+            .collect::<Vec<_>>();
+        return Ok(json!({"panels":panels}));
+    }
+    if s(&req, "action") == "closeOrphans" {
+        for (k, win) in handle.webview_windows() {
+            if k.starts_with("child_") {
                 let _ = win.close();
             }
-            let _ = main.show();
-            let _ = main.set_focus();
-            return Ok(json!({"ok":true}));
         }
-        if s(&req, "action") == "focusChild" {
-            ensure!(label.starts_with("child_") && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "子窗口 ID 无效");
-            if let Some(win) = handle.get_webview_window(&label) {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-            }
-            return Ok(json!({"ok":true}));
-        }
-        let w = if label.is_empty() || label == "main" {
-            main.clone()
-        } else {
-            ensure!(label.starts_with("child_") && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "子窗口 ID 无效");
-            handle.get_webview_window(&label).context("子窗口不存在")?
-        };
-        match s(&req, "action") {
-            "min" => w.minimize()?,
-            "max" => {
-                if w.is_maximized()? {
-                    w.unmaximize()?
-                } else {
-                    w.maximize()?
-                }
-            }
-            "hide" => w.hide()?,
-            "drag" => w.start_dragging()?,
-            "top" => w.set_always_on_top(req.get("on").and_then(|v| v.as_bool()).unwrap_or(false))?,
-            _ => bail!("未知窗口操作"),
-        }
-        Ok(json!({"ok":true}))
+        return Ok(json!({"ok":true}));
     }
+    if s(&req, "action") == "openChild" {
+        let panel = s(&req, "panel");
+        ensure!(
+            !panel.is_empty()
+                && panel.len() < 96
+                && panel
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "面板 ID 无效"
+        );
+        let label = format!("child_{panel}");
+        if let Some(existing) = handle.get_webview_window(&label) {
+            let _ = existing.show();
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            return Ok(json!({"label":label}));
+        }
+        let url = format!("{}/#{}?child={}&label={}", a.base, a.token, panel, label);
+        let origin = a.base.clone();
+        let management_origin = origin.clone();
+        let bwin = tauri::WebviewWindowBuilder::new(
+            &handle,
+            &label,
+            tauri::WebviewUrl::External(url.parse()?),
+        )
+        .on_navigation(move |u| u.origin().ascii_serialization() == origin)
+        .data_directory(a.root.join("webview"))
+        .title("ModuHelm 独立面板")
+        .decorations(false)
+
+        .initialization_script("if(window.top===window){window.moduHelmNative=true;window.__mhAdmin=new Promise(resolve=>{window.__mhAuthorize=k=>{delete window.__mhAuthorize;resolve(k)}})}")
+        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{security::inject(&w,&management_origin)}})
+        .inner_size(820., 630.)
+        .min_inner_size(360., 260.)
+        .build()?;
+        native::bridge(&bwin, a.base.clone());
+        let _ = bwin.show();
+        let _ = bwin.set_focus();
+        return Ok(json!({"label":label}));
+    }
+    if s(&req, "action") == "closeChild" {
+        ensure!(
+            label.starts_with("child_")
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "子窗口 ID 无效"
+        );
+        if let Some(win) = handle.get_webview_window(&label) {
+            let _ = win.close();
+        }
+        let _ = main.show();
+        let _ = main.set_focus();
+        return Ok(json!({"ok":true}));
+    }
+    if s(&req, "action") == "focusChild" {
+        ensure!(
+            label.starts_with("child_")
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "子窗口 ID 无效"
+        );
+        if let Some(win) = handle.get_webview_window(&label) {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+        return Ok(json!({"ok":true}));
+    }
+    let w = if label.is_empty() || label == "main" {
+        main.clone()
+    } else {
+        ensure!(
+            label.starts_with("child_")
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "子窗口 ID 无效"
+        );
+        handle.get_webview_window(&label).context("子窗口不存在")?
+    };
+    match s(&req, "action") {
+        "min" => w.minimize()?,
+        "max" => {
+            if w.is_maximized()? {
+                w.unmaximize()?
+            } else {
+                w.maximize()?
+            }
+        }
+        "hide" => w.hide()?,
+        "drag" => w.start_dragging()?,
+        "top" => w.set_always_on_top(req.get("on").and_then(|v| v.as_bool()).unwrap_or(false))?,
+        _ => bail!("未知窗口操作"),
+    }
+    Ok(json!({"ok":true}))
+}
 
 async fn local_window(
     State(st): State<(App, String)>,
     axum::extract::Path(given): axum::extract::Path<String>,
     body: String,
 ) -> Response {
-    if given != st.1 {
-        return error(StatusCode::FORBIDDEN, "FORBIDDEN", "无效的窗口控制令牌".into());
+    if !secret_matches(&st.1, &given) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "无效的窗口控制令牌".into(),
+        );
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(json!({}));
-    match window_action(&st.0, &req) {
+    let result = if s(&req, "action") == "nativeNotification" {
+        native::notify(&st.0, &req["payload"]).await
+    } else {
+        window_action(&st.0, &req)
+    };
+    match result {
         Ok(v) => js(v),
         Err(e) => error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", format!("{e:#}")),
     }
@@ -1482,9 +1717,16 @@ fn start_window_server(a: &App) -> Option<String> {
     let secret = uid() + &uid();
     let state = (a.clone(), secret.clone());
     std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
         rt.block_on(async move {
-            let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else { return };
+            let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
+                return;
+            };
             let router = Router::new()
                 .route("/w/{secret}", axum::routing::post(local_window))
                 .with_state(state);
@@ -1498,11 +1740,23 @@ fn start_window_server(a: &App) -> Option<String> {
 /// operation to the attached GUI process registered in viewer-window.json.
 async fn proxy_window(a: &App, req: &Value) -> Result<Response> {
     let file = a.root.join("viewer-window.json");
-    let v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
-    let ep = v["endpoint"].as_str().filter(|x| x.starts_with("http://127.0.0.1:")).context("窗口控制尚未就绪，请重新启动应用")?;
-    let r = a.http.post(ep).json(req).send().await.context("桌面窗口已关闭或无法连接，请重新打开 ModuHelm")?;
+    let v: Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
+    let ep = v["endpoint"]
+        .as_str()
+        .filter(|x| x.starts_with("http://127.0.0.1:"))
+        .context("窗口控制尚未就绪，请重新启动应用")?;
+    let r = a
+        .http
+        .post(ep)
+        .json(req)
+        .send()
+        .await
+        .context("桌面窗口已关闭或无法连接，请重新打开 ModuHelm")?;
     let status = r.status();
-    let body: Value = r.json().await.unwrap_or_else(|_| json!({"error":{"code":"WINDOW_CONTROL","message":"窗口控制回复无效"}}));
+    let body: Value = r.json().await.unwrap_or_else(
+        |_| json!({"error":{"code":"WINDOW_CONTROL","message":"窗口控制回复无效"}}),
+    );
     let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     Ok((code, Json(body)).into_response())
 }
@@ -1513,7 +1767,7 @@ fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
     let window_endpoint = start_window_server(&a);
     tauri::Builder::default()
         .setup(move |app| {
-            let origin = a.base.clone();
+            let origin = a.base.clone();let management_origin=origin.clone();
             let w = WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -1523,15 +1777,20 @@ fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
             .data_directory(a.root.join("webview"))
             .title("ModuHelm 万象坞")
             .decorations(false)
-            .disable_drag_drop_handler()
-            .initialization_script("window.moduHelmNative=true")
+
+            .initialization_script("if(window.top===window){window.moduHelmNative=true;window.__mhAdmin=new Promise(resolve=>{window.__mhAuthorize=k=>{delete window.__mhAuthorize;resolve(k)}})}")
+        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{security::inject(&w,&management_origin)}})
             .inner_size(1320., 840.)
             .min_inner_size(900., 600.)
             .visible(!hidden)
             .build()?;
+            native::bridge(&w,a.base.clone());
             *a.window.lock().unwrap() = Some(w.clone());
             if let Some(ep) = window_endpoint.as_ref() {
-                let _ = fs::write(a.root.join("viewer-window.json"), json!({"endpoint": ep, "pid": std::process::id(), "at": now()}).to_string());
+                let _ = fs::write(
+                    a.root.join("viewer-window.json"),
+                    json!({"endpoint": ep, "pid": std::process::id(), "at": now()}).to_string(),
+                );
             }
             let win = w.clone();
             w.on_window_event(move |e| {
@@ -1598,14 +1857,23 @@ fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
 }
 fn core_alive(addr: &str, root: &Path) -> bool {
     use std::io::{Read, Write};
-    let Ok(token) = fs::read_to_string(root.join("token")) else { return false };
+    let Ok(token) = fs::read_to_string(root.join("token")) else {
+        return false;
+    };
     let Ok(mut stream) = std::net::TcpStream::connect_timeout(
-        &match addr.parse() { Ok(a) => a, Err(_) => return false },
+        &match addr.parse() {
+            Ok(a) => a,
+            Err(_) => return false,
+        },
         Duration::from_millis(400),
-    ) else { return false };
+    ) else {
+        return false;
+    };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
     let req = format!("GET /api/status HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() { return false }
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
     let mut buf = [0u8; 256];
     match stream.read(&mut buf) {
         Ok(n) => String::from_utf8_lossy(&buf[..n]).contains(" 200 "),
@@ -1668,11 +1936,7 @@ fn supervise_backend(a: App) {
         .unwrap_or(&a.base)
         .trim_end_matches('/')
         .to_string();
-    let Some(port) = addr
-        .rsplit(':')
-        .next()
-        .and_then(|x| x.parse::<u16>().ok())
-    else {
+    let Some(port) = addr.rsplit(':').next().and_then(|x| x.parse::<u16>().ok()) else {
         recovery_log(&a.root, &format!("cannot parse core address {}", a.base));
         return;
     };
@@ -1687,7 +1951,10 @@ fn supervise_backend(a: App) {
         if core_alive(&addr, &a.root) {
             if recovering {
                 // New core is serving the same persistent home/token. Re-open all windows.
-                recovery_log(&a.root, "background core recovered; reloading viewer windows");
+                recovery_log(
+                    &a.root,
+                    "background core recovered; reloading viewer windows",
+                );
                 reload_viewer_windows(&a);
                 recovering = false;
             }
@@ -1696,7 +1963,10 @@ fn supervise_backend(a: App) {
             continue;
         }
         if a.root.join("core.exiting").exists() {
-            recovery_log(&a.root, "background core requested graceful exit; closing viewer");
+            recovery_log(
+                &a.root,
+                "background core requested graceful exit; closing viewer",
+            );
             if let Some(w) = a.window.lock().unwrap().clone() {
                 let _ = w.app_handle().exit(0);
             }
@@ -1707,7 +1977,10 @@ fn supervise_backend(a: App) {
             std::thread::sleep(Duration::from_millis(350));
             continue;
         }
-        if last_spawn.map(|t| t.elapsed() >= Duration::from_secs(3)).unwrap_or(true) {
+        if last_spawn
+            .map(|t| t.elapsed() >= Duration::from_secs(3))
+            .unwrap_or(true)
+        {
             last_spawn = Some(Instant::now());
             let mut cmd = std::process::Command::new(&exe);
             cmd.arg("--serve")
@@ -1742,7 +2015,10 @@ fn supervise_backend(a: App) {
                 Ok(child) => {
                     recovery_log(
                         &a.root,
-                        &format!("background core lost; started replacement pid {}", child.id()),
+                        &format!(
+                            "background core lost; started replacement pid {}",
+                            child.id()
+                        ),
                     );
                     recovering = true;
                     drop(child);
@@ -1885,6 +2161,7 @@ fn start(root: PathBuf) -> Result<()> {
     // clears any graceful-exit marker before it starts serving again.
     let _ = fs::remove_file(root.join("core.exiting"));
     let a = Core::open(root, base)?;
+    rt.block_on(security::listen(port, a.management.clone()))?;
     rt.spawn(monitor(a.clone()));
     rt.spawn(desktop::monitor_system(a.clone()));
     let routes = Router::new()

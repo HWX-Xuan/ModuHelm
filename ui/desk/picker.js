@@ -2,7 +2,7 @@ let pickFilter='all',sortBy='recent',selected=0,selection=[],pickTimer,carry='',
 const menuItems=[['star','固定到顶部','Pin'],['editInfo','编辑模型信息','PenLine'],['explore','在文件资源管理器中打开','FolderOpen'],['hf','在 Hugging Face 上打开','SquareArrowOutUpRight'],['removeModel','移除登记','Trash2'],['load','加载配置','Settings2'],['off','卸载模型','Unplug'],['voiceLock','锁定语音常驻','Pin'],['voicePolicy','切换语音驻留策略','Settings2'],['recycle','删除本地文件','Trash2']]
 const alive=i=>ids().filter(n=>root(n)===root(i))
 const defaultAction=a=>a!=='load'
-const modelMenu=i=>menuItems.filter(([a])=>(S.custom[a]??defaultAction(a))&&(a!=='removeModel'||services[i])&&(!['voiceLock','voicePolicy'].includes(a)||(['tts','asr'].includes(services[i]?.kind)&&services[i]?.voice?.supported))).map(([a,t,icon])=>{
+const modelMenu=i=>menuItems.filter(([a])=>(!services[i]?.cloud||a==="star")&&(S.custom[a]??defaultAction(a))&&(a!=='removeModel'||services[i])&&(!['voiceLock','voicePolicy'].includes(a)||(['tts','asr'].includes(services[i]?.kind)&&services[i]?.voice?.supported))).map(([a,t,icon])=>{
  const m=services[i]
  if(a==='voiceLock')t=m.voice?.locked?'取消锁定常驻':'锁定语音常驻'
  if(a==='voicePolicy')t='逐模型语音驻留：'+({always:'始终驻留',idle:'空闲后卸载',task:'任务结束后卸载',auto:'自动'}[m.voice?.policy]||'自动')
@@ -35,12 +35,13 @@ clearTimeout(pickTimer);pendingChoice=null
 layer.querySelectorAll('[data-a^="pickFilter:"]').forEach(x=>x.classList.toggle('sel',x.dataset.a.endsWith(':'+pickFilter)))
 $('choices').innerHTML=selection.map((i,n)=>{
 const [repo,size,type,engine,disk,hf,caps]=catalog[i],run=alive(i)
-return `<button class="choice ${n===selected?'highlight':''}" data-model="${i}" data-a="pick:${i}"><span>${S.stars[i]?I('Pin'):dot(run.length)}<b>${name(i)}</b>${run.length?chip(modelStatus(i),'ok'):''}<small>${esc(repo)} · ${size}</small><small class="last7">最近使用　${recent7(i)}</small></span><span>${caps.split(' ').map(c=>{let [label,level]=c.split(':');return `<em class="cap lv${level}" title="${['未知','已验证示例','引擎声明，未验证','支持但未开启','不支持'][level]}">${esc(label)}</em>`}).join('')}</span><span>${esc(type)}<small>${esc(engine)}</small></span><span>${disk?disk.toFixed(2)+' GiB':'—'}<small>${models[i][2].map(t=>types[t]).join(' / ')}</small></span></button>`
+return `<button class="choice ${n===selected?'highlight':''}" data-model="${i}" data-a="pick:${i}"><span>${S.stars[i]?I('Pin'):dot(run.length)}<b>${name(i)}</b>${chip(esc(modelStatus(i))+(run.length>1?' × '+run.length:''),run.length?'ok':'')}<small>${esc(repo)}${size?' · '+size:''}</small><small class="last7">最近使用　${recent7(i)}</small></span><span>${caps.split(' ').filter(Boolean).map(c=>{let [label,level]=c.split(':');return `<em class="cap lv${level}" title="${['未知','已验证示例','引擎声明，未验证','支持但未开启','不支持'][level]}">${esc(label)}</em>`}).join('')}</span><span>${esc(type)}<small>${esc(engine)}</small></span><span>${disk?disk.toFixed(2)+' GiB':'—'}<small>${models[i][2].map(t=>types[t]).join(' / ')}</small></span></button>`
 }).join('')||'<p class="pad muted">没有符合条件的模型。可登记本地 GGUF 或本机服务。</p>'
 }
 function pick(i,fast=false){
  let id=alive(i).includes(mid())?mid():alive(i)[0]??i
  if(!models[i][2].includes(S.mode)&&sessions().length)return cross(id,fast)
+ if(services[i]?.cloud)return choose(i)
  if(live[id]){if(alive(i).length>1)return list(true);S.data[i]=Date.now();return choose(id)}
  if(services[i]?.source==='http'){return say(services[i].serviceDetail||'外部服务不可达，请在模型坞点击重新连接或编辑连接')}
  initLoad(id,false,fast)

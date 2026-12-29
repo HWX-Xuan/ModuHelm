@@ -23,12 +23,13 @@ const server = http.createServer((req, res) => {
 const pause = ms => new Promise(r => setTimeout(r, ms));
 server.listen(0, '127.0.0.1', async () => {
   try {
-    await start(async ({ base, call, token, dir }) => {
+    await start(async ({ base, call, token, management, dir }) => {
       const model = await call('/api/models', { name: 'Queue UI Model', base: 'http://127.0.0.1:' + server.address().port + '/v1', remote: 'v042-queue' });
-      const attach = path.resolve('artifacts/v0.4.2/queue-attach.txt'); fs.writeFileSync(attach, 'ATTACHMENT_QUEUE_V042');
+      const attach = path.resolve('artifacts/reliability/queue-attach.txt'); fs.writeFileSync(attach, 'ATTACHMENT_QUEUE_V042');
       const browser = await chromium.launch(); const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 } });
       const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(String(e))); p.setDefaultTimeout(20000);
       try {
+        await p.addInitScript(k=>{window.__mhAdmin=Promise.resolve(k)},await management())
         await p.goto(base + '/#' + token); await p.waitForSelector('.module.session');
         const sess = p.locator('.module.session').first();
         await sess.locator('.paneltools .modelbtn').click(); await p.locator('.choice').filter({ hasText: 'Queue UI Model' }).click();
@@ -58,14 +59,32 @@ server.listen(0, '127.0.0.1', async () => {
         // Steer the edited item, release first response; harness must deliver it in a real follow-up model request.
         await sess.locator('[title^="把这条排队消息作为插话"]').click();
         await p.waitForFunction(() => [...document.querySelectorAll('.harnessInboxItem')].some(e => e.textContent.includes('插话') && e.textContent.includes('排队消息已编辑')));
+        // Hold the general revision poll. The faster run stream must be sufficient
+        // to make a subsequent send target the completed inbox turn.
+        let releaseStatus
+        const gate = new Promise(resolve=>{releaseStatus=resolve})
+        await p.route('**/api/status', async route => { await gate; await route.continue() })
         releaseFirst();
         await p.waitForFunction(() => document.body.innerText.includes('已收到插话'), null, { timeout: 25000 });
         assert.ok(requestBodies.length >= 2, 'steer caused a real follow-up model request');
         const follow = requestBodies.slice(1).map(b => JSON.stringify(b)).join('\n');
         assert.match(follow, /排队消息已编辑/); assert.match(follow, /ATTACHMENT_QUEUE_V042/);
-        await p.screenshot({ path: path.resolve('artifacts/v0.4.2/queue-ui.png') });
+        await sess.locator('.composeEnd [data-a="send"]').waitFor()
+        const responses = []
+        p.on('response', async res => {if (res.status()>=400 && res.url().includes('/api/')) responses.push([new URL(res.url()).pathname,res.status(),(await res.text()).slice(0,200)])})
+        await sess.locator('#draft').fill('第三问')
+        await sess.locator('#draft').press('Enter')
+        releaseStatus()
+        for(let i=0;i<150&&!responses.length&&requestBodies.length<3;i++)await pause(100)
+        const third=requestBodies[2]?.messages
+        if(!third) console.error('Missing third request', responses, errs, (await p.locator('body').innerText()).slice(-700), (await call('/api/conversations')).sessions.map(t=>[t.tip,t.path.map(n=>n.state)]))
+        assert(third)
+        for(const q of ['启动长任务','第一答','排队消息已编辑','ATTACHMENT_QUEUE_V042','已收到插话','第三问']){
+          assert.equal(third.filter(m=>JSON.stringify(m.content).includes(q)).length,1,q)
+        }
+        await p.screenshot({ path: path.resolve('artifacts/reliability/queue-ui.png') });
         assert.deepEqual(errs, []);
-        fs.writeFileSync(path.resolve('artifacts/v0.4.2/probe-queue-ui.json'), JSON.stringify({ requests: requestBodies.length, queuedItemEditedAndAttached: true, steerDeliveredToModelRequest: true }, null, 2));
+        fs.writeFileSync(path.resolve('artifacts/reliability/probe-queue-ui.json'), JSON.stringify({ requests: requestBodies.length, queuedItemEditedAndAttached: true, steerDeliveredToModelRequest: true }, null, 2));
         console.log('PASS probe-queue-ui requests=' + requestBodies.length);
       } finally { releaseFirst(); await ctx.close(); await browser.close(); }
     });

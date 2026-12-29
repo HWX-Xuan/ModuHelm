@@ -112,8 +112,7 @@ pub async fn list(a: &App) -> Result<Vec<Value>> {
                 state = "stopped".into();
             }
         }
-        let busy = a.scheduler.in_use(&id)
-            || active.iter().any(|j| s(&j["input"], "model") == id);
+        let busy = a.scheduler.in_use(&id) || active.iter().any(|j| s(&j["input"], "model") == id);
         let actions: Vec<&str> = if stateless {
             vec![]
         } else {
@@ -154,7 +153,9 @@ pub async fn action(a: &App, req: &Value) -> Result<Value> {
         }
         "unload" | "stop" => {
             ensure!(
-                !a.active_jobs()?.iter().any(|j| s(&j["input"], "model") == id),
+                !a.active_jobs()?
+                    .iter()
+                    .any(|j| s(&j["input"], "model") == id),
                 "仍有任务使用此模型，请先取消或等候完成"
             );
             ensure!(!a.scheduler.in_use(id), "仍有 API 请求正在使用此模型");
@@ -175,7 +176,9 @@ pub async fn action(a: &App, req: &Value) -> Result<Value> {
                 "外部服务仅连接，ModuHelm 不会加载或停止它；请使用 connect"
             );
             ensure!(
-                !a.active_jobs()?.iter().any(|j| s(&j["input"], "model") == id),
+                !a.active_jobs()?
+                    .iter()
+                    .any(|j| s(&j["input"], "model") == id),
                 "已有任务正在使用此模型"
             );
             if let Ok(e) = a.engine(s(&m, "engineId")) {
@@ -188,10 +191,27 @@ pub async fn action(a: &App, req: &Value) -> Result<Value> {
                 }
             }
             let mut r = json!({"kind":"load","model":id,"session":s(req,"session"),"title":format!("加载 {}", s(&m,"name"))});
-            let opts = if req["options"].is_object() { &req["options"] } else { req };
+            let opts = if req["options"].is_object() {
+                &req["options"]
+            } else {
+                req
+            };
             for k in [
-                "ctx", "layers", "gpu", "threads", "batch", "kv", "mmap", "ubatch", "parallel",
-                "flash", "cacheK", "cacheV", "reserve", "timeout_s", "policy",
+                "ctx",
+                "layers",
+                "gpu",
+                "threads",
+                "batch",
+                "kv",
+                "mmap",
+                "ubatch",
+                "parallel",
+                "flash",
+                "cacheK",
+                "cacheV",
+                "reserve",
+                "timeout_s",
+                "policy",
             ] {
                 if !opts[k].is_null() {
                     r[k] = opts[k].clone();
@@ -214,7 +234,10 @@ pub fn validate_manifest(v: &Value) -> Result<()> {
         "kind 必须是 chat / tts / asr / multimodal"
     );
     ensure!(
-        matches!(s(v, "hosting"), "hosted" | "partial" | "connect" | "declarative" | ""),
+        matches!(
+            s(v, "hosting"),
+            "hosted" | "partial" | "connect" | "declarative" | ""
+        ),
         "hosting 必须是 hosted / partial / connect / declarative"
     );
     if let Some(list) = v["parameters"].as_array() {
@@ -228,15 +251,21 @@ pub fn validate_manifest(v: &Value) -> Result<()> {
         ensure!(v.get("parameters").is_none(), "parameters 必须是数组");
     }
     if let Some(proto) = v["protocol"].as_str() {
-        ensure!(matches!(proto, "http" | "exec"), "protocol 必须是 http（默认，OpenAI 兼容端点）或 exec（stdin/stdout JSON 脚本）");
+        ensure!(
+            matches!(proto, "http" | "exec"),
+            "protocol 必须是 http（默认，OpenAI 兼容端点）或 exec（stdin/stdout JSON 脚本）"
+        );
     }
     if let Some(cmd) = v.get("command") {
         ensure!(
-            cmd.as_array().is_some_and(|c| !c.is_empty() && c[0].is_string()),
+            cmd.as_array()
+                .is_some_and(|c| !c.is_empty() && c[0].is_string()),
             "command 必须是非空字符串数组"
         );
     }
-    if s(v, "protocol") == "exec" { ensure!(v.get("command").is_some(), "exec 协议需要 command"); }
+    if s(v, "protocol") == "exec" {
+        ensure!(v.get("command").is_some(), "exec 协议需要 command");
+    }
     Ok(())
 }
 
@@ -288,13 +317,27 @@ pub fn adapter_action(a: &App, req: &Value) -> Result<Value> {
 }
 
 pub fn probe_signature(e: &Value) -> String {
-    json!([s(e,"adapter"),s(e,"path"),s(e,"exe"),s(e,"python"),e["manifest"]["version"],e["manifest"]["protocol"],e["manifest"]["command"],e["updatedAt"]]).to_string()
+    json!([
+        s(e, "adapter"),
+        s(e, "path"),
+        s(e, "exe"),
+        s(e, "python"),
+        e["manifest"]["version"],
+        e["manifest"]["protocol"],
+        e["manifest"]["command"],
+        e["updatedAt"]
+    ])
+    .to_string()
 }
 /// Lightweight, free probe: availability of the configured runtime command/path only.
 /// Heavy capability or paid tests stay explicitly user-triggered.
 pub fn light_probe(e: &Value) -> Value {
     let ok = engines::engine_ok(e);
-    let detail = if ok { "运行时路径可用（轻量检查）" } else { "运行时路径不可用或缺少可执行文件" };
+    let detail = if ok {
+        "运行时路径可用（轻量检查）"
+    } else {
+        "运行时路径不可用或缺少可执行文件"
+    };
     json!({"ok":ok,"at":now(),"detail":detail,"cost":"free"})
 }
 pub fn probe_engine(a: &App, id: &str) -> Result<Value> {
@@ -313,7 +356,10 @@ pub fn mark_probe_stale(engines: &mut [Value]) {
         let stale = e["probe"]["signature"].as_str() != Some(sig.as_str());
         e["probeStale"] = json!(stale);
         if e.get("probe").is_none() {
-            let mut p = light_probe(e); p["signature"] = json!(sig); p["stale"] = json!(false); e["probe"] = p;
+            let mut p = light_probe(e);
+            p["signature"] = json!(sig);
+            p["stale"] = json!(false);
+            e["probe"] = p;
         }
     }
 }

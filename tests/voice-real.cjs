@@ -1,12 +1,12 @@
-// Optional real-adapter verification using VOICE_STUDIO (or VOICE_STUDIO env) weights.
 // No download, no user daily data: temp MODUHELM_HOME and read-only real weights.
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), assert = require('node:assert/strict')
 const { start } = require('./helper.cjs')
 const STUDIO = process.env.VOICE_STUDIO || ''
+if (!STUDIO) throw Error('Set VOICE_STUDIO to the local engine root first')
 const ONLY = (process.env.ONLY || 'qwen3tts,voxcpm,qwen3asr').split(',')
 const ART = path.resolve('artifacts/v0.2.3/voice'); fs.mkdirSync(ART, { recursive: true })
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
-if (!STUDIO || !fs.existsSync(path.join(STUDIO, 'app', 'worker_tts.py'))) { console.log('SKIP real voice: VOICE_STUDIO is not configured'); process.exit(0) }
+if (!fs.existsSync(path.join(STUDIO, 'app', 'worker_tts.py'))) { console.log('SKIP real voice: no studio at ' + STUDIO); process.exit(0) }
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-realvoice-'))
 const wavFile = (p, seconds = 1.2) => { const sr = 16000, n = Math.round(sr * seconds), b = Buffer.alloc(44 + n * 2); b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(sr, 24); b.writeUInt32LE(sr * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(i * 2 * Math.PI * 220 / sr) * 4000), 44 + i * 2); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, b); return p }
 ;(async () => {

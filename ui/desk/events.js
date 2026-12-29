@@ -22,8 +22,13 @@ case 'news':dialog('news','通知与事件',S.memo.slice().reverse().map(t=>'<p 
 case 'duplicate':duplicate(raw);break
 case 'out':pop(raw);break
 case 'record':go(raw,k,e.shiftKey?'right':e.ctrlKey?'within':'auto');break
-case 'rowmenu':rowmenu(raw,k);break
-case 'go':{const [id,p,h]=raw.split('|');if(h==='out'&&dock.getPanel(id)){close();pop(id)}else go(id,p,h);break}
+case 'rowmenu':rowmenu(raw,k,x);break
+case 'filterRows':rowFilters(k,x);break
+case 'meta':{const [op,id]=raw.split('|');close();setRowMeta(id,op).catch(reportError);break}
+case 'removeConversation':deleteRowConfirm(raw,x).catch(reportError);break
+case 'openWorkspace':openWorkspace(raw).catch(reportError);break
+case 'sortRows':{const [field,v,key]=raw.split('|');S.rowFilters??={};(S.rowFilters[key]??={})[field]=v;close();sidebar();save();break}
+case 'go':{const [id,p,h]=raw.split('|');if(h==='right'&&dock.getPanel(id)&&!S.lock){close();dock.getPanel(id).api.moveTo({group:dock.getPanel(focusId)?.group,position:'right'})}else if(h==='out'&&dock.getPanel(id)){close();pop(id)}else go(id,p,h);break}
 case 'historyType':S.filters[k]=i;save();sidebar();break
 case 'ptab':S.tabKind[k]=i;save();params();break
 case 'configure':initLoad(entry(raw).model,false,false,entry(raw),true);break
@@ -61,18 +66,13 @@ d?.querySelectorAll('.dropHere').forEach(x=>x.classList.remove('dropHere'))
 }
 }
 function bindV4(doc){
-for(const event of ['dragover','drop'])doc.addEventListener(event,e=>{
- if(!e.dataTransfer?.types.includes('Files'))return
- e.preventDefault();e.stopPropagation()
- const target=e.target.closest('.session')
- if(!target)return
- target.classList.toggle('dropHere',event==='dragover')
- if(event==='drop'){
-  if(e.dataTransfer.files.length!==1)return say('请每次拖入一个文件')
-  receiveAttachment(entry(target.dataset.panel),e.dataTransfer.files[0]).catch(reportError)
- }
-},true)
-doc.addEventListener('contextmenu',e=>{let row=e.target.closest('[data-model]'),r=e.target.closest('.record');if(row)contextMenu(+row.dataset.model,e);if(r){e.preventDefault();rowmenu(r.dataset.id,r.closest('[data-panel]').dataset.panel)}})
+doc.addEventListener('contextmenu',e=>{
+ const lf=e.target.closest('[data-local-file]')
+ if(lf&&typeof openLocalFileMenu==='function'){e.preventDefault();e.stopPropagation();openLocalFileMenu(lf.dataset.localFile,e);return}
+ let row=e.target.closest('[data-model]'),r=e.target.closest('.record')
+ if(row)contextMenu(+row.dataset.model,e)
+ if(r){e.preventDefault();rowmenu(r.dataset.id,r.closest('[data-panel]').dataset.panel)}
+})
 doc.addEventListener('pointerdown',e=>{if(!e.target.closest('.modelMenu'))doc.querySelector('.modelMenu')?.remove()},true)
 doc.addEventListener('dragstart',e=>{
 let row=e.target.closest('.record'),bar=e.target.closest('.strip')
@@ -103,6 +103,7 @@ if(dragged==='monitor'){if(refs.monitor)duplicate('monitor',dir==='within'?'belo
 endDrag()
 },true)
 doc.addEventListener('input',e=>{
+ if(e.target.matches('.traceFind input')){filterTrace(e.target);return}
 const x=e.target,z=x.dataset,d=draftLoad
 if(z.query){queries[z.query]=x.value;records(z.query)}
 if(x.id==='find'){selected=0;paintChoices()}
@@ -124,12 +125,14 @@ function syncProfile(){if('layers' in d.opts){d.profile=d.opts.layers===0?2:d.op
 })
 doc.addEventListener('change',e=>{
 let x=e.target,z=x.dataset,d=draftLoad
- if(z.binding){S.bindings[z.binding]=x.value;if(S.owners[z.binding]&&S.owners[z.binding]!==x.value)delete S.owners[z.binding];params();if(kind(z.binding)==='library')sidebar();refreshTitles()}
+ if(z.binding){
+ S.bindings[z.binding]=x.value;if(S.owners[z.binding]&&S.owners[z.binding]!==x.value)delete S.owners[z.binding];params();if(kind(z.binding)==='library')sidebar();renderInsights();refreshTitles()}
 
 if(z.option){S[z.option]=x.checked;setScale()}
 if(z.custom)S.custom[z.custom]=x.checked
-if(z.tool){S.opts[z.tool]=x.checked;params()}
-if(z.preset&&x.value!==''){let p=S.profiles[+x.value];for(let [a,v] of p.opts)S.opts[z.preset+a]=v;params()}
+ if(z.tool){S.opts[z.tool]=x.checked;params()}
+ if(z.preset&&x.value!==''){let p=S.profiles[+x.value];for(let [a,v] of p.opts)S.opts[z.preset+a]=v;params()}
+ if(z.ctxCustomKey){const box=x.closest('[data-ctx-custom]');if(box)ctxCustomToggle(z.ctxCustomKey,x.checked,box)}
 if(z.device){d[z.device]=x.value;refreshBudget()}
 if(x.id==='sort'){sortBy=x.value;paintChoices()}
 if(x.id==='advanced'){advanced=x.checked;codeMode=false;rawError='';config()}

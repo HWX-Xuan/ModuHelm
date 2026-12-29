@@ -7,9 +7,11 @@ pub type App = Arc<Core>;
 pub struct Core {
     pub root: PathBuf,
     pub token: String,
+    pub management: String,
+    pub catalog: Mutex<catalog::Snapshot>,
     pub base: String,
     pub http: reqwest::Client,
-    db: Mutex<Connection>,
+    pub(crate) db: Mutex<Connection>,
     pub children: tokio::sync::Mutex<HashMap<String, Managed>>,
     pub audio: tokio::sync::Mutex<()>,
     pub voice: Mutex<HashMap<String, Arc<voice::VoiceSlot>>>,
@@ -74,6 +76,37 @@ pub fn command(exe: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     c
 }
 impl Core {
+    pub fn replace_catalog(
+        &self,
+        old: &[Value],
+        providers: &[Value],
+        models: &[Value],
+    ) -> Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM records WHERE bucket='cloud_providers'", [])?;
+        for m in old {
+            tx.execute(
+                "DELETE FROM records WHERE bucket='models' AND id=?",
+                [s(m, "id")],
+            )?;
+        }
+        for provider in providers {
+            tx.execute(
+                "INSERT INTO records VALUES('cloud_providers',?,?)",
+                params![s(provider, "id"), provider.to_string()],
+            )?;
+        }
+        for m in models {
+            tx.execute(
+                "INSERT INTO records VALUES('models',?,?)",
+                params![s(m, "id"), m.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Attach a GUI process to an already-running core without touching jobs or migrations.
     /// The core keeps its children, scheduler and HTTP listener; this handle only serves
     /// window/tray lifecycle for the attaching frontend.
@@ -84,6 +117,8 @@ impl Core {
             db: Mutex::new(db),
             root,
             token,
+            management: uid() + &uid(),
+            catalog: Default::default(),
             base,
             http: reqwest::Client::builder()
                 .no_proxy()
@@ -103,23 +138,27 @@ impl Core {
         }))
     }
     pub fn open(root: PathBuf, base: String) -> Result<App> {
-        std::fs::create_dir_all(root.join("jobs"))?;
+        security::setup(&root)?;
+        wsandbox::prepare(&root)?;
         let existed = root.join("console.sqlite").exists();
         let db = Connection::open(root.join("console.sqlite"))?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(bucket TEXT,id TEXT,value TEXT,PRIMARY KEY(bucket,id));")?;
-        let token_path = root.join("token");
-        let token = if token_path.exists() {
-            std::fs::read_to_string(token_path)?
-        } else {
-            let t = uid() + &uid();
-            std::fs::write(token_path, &t)?;
-            t
-        };
+        crate::images::init(&db)?;
+        crate::conversations::init(&db)?;
+        for file in ["console.sqlite", "console.sqlite-wal", "console.sqlite-shm"] {
+            let path = root.join(file);
+            if path.try_exists()? {
+                security::secure_file(&path)?;
+            }
+        }
+        let token = security::token(&root)?;
         ensure!(token.len() >= 32, "token 文件无效");
         let app = Arc::new(Core {
             db: Mutex::new(db),
             root,
             token,
+            management: uid() + &uid(),
+            catalog: Default::default(),
             base,
             http: reqwest::Client::builder()
                 .no_proxy()
@@ -143,9 +182,58 @@ impl Core {
                 app.save("jobs", &j)?;
             }
         }
+        crate::images::expire(&app)?;
         app.migrate_legacy(existed)?;
+        catalog::initialize(&app)?;
         crate::harness::recover(&app)?;
         Ok(app)
+    }
+    pub fn create_run(&self, run: &Value) -> Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let session = s(run, "session");
+        let row: Option<String> = tx
+            .query_row(
+                "SELECT value FROM records WHERE bucket='harness_sessions' AND id=?",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut cfg: Value = match row {
+            Some(v) => serde_json::from_str(&v)?,
+            None => json!({"id":session,"grants":[]}),
+        };
+        let fixed = s(&cfg, "fixedMode");
+        ensure!(
+            fixed.is_empty() || fixed == s(run, "mode"),
+            "会话模式已固定为 {fixed}，请新建会话或分支"
+        );
+        for k in ["permission", "mode", "model"] {
+            cfg[k] = run[k].clone()
+        }
+        cfg["fixedMode"] = run["mode"].clone();
+        cfg["updated"] = run["updated"].clone();
+        let inserted = tx.execute(
+            "INSERT INTO records VALUES('harness_runs',?,?) ON CONFLICT(bucket,id) DO NOTHING",
+            params![s(run, "id"), run.to_string()],
+        )?;
+        crate::conversations::project(&tx, "harness_runs", run, false)?;
+        ensure!(inserted == 1, "运行 ID 已存在，请使用新的 ID");
+        tx.execute("INSERT INTO records VALUES('harness_sessions',?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![session,cfg.to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_records(&self, records: &[(&str, &Value)]) -> Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        for (bucket, v) in records {
+            crate::conversations::project(&tx, bucket, v, false)?;
+            ensure!(!s(v, "id").is_empty(), "缺少 id");
+            tx.execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value", params![bucket,s(v,"id"),v.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn revision(&self) -> u64 {
         self.db.lock().unwrap().total_changes()
@@ -164,6 +252,16 @@ impl Core {
         Ok(serde_json::from_str(row.as_deref().unwrap_or("null"))?)
     }
     pub fn save(&self, b: &str, v: &Value) -> Result<()> {
+        if matches!(b, "harness_runs" | "jobs") {
+            return self.save_records(&[(b, v)]);
+        }
+        let reduced;
+        let v = if b == "models" && v["cloud"] == true {
+            reduced = catalog::index(v);
+            &reduced
+        } else {
+            v
+        };
         ensure!(!s(v, "id").is_empty(), "缺少 id");
         self.db.lock().unwrap().execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![b,s(v,"id"),v.to_string()])?;
         Ok(())
@@ -211,7 +309,9 @@ impl Core {
         Ok(list)
     }
     pub fn models(&self) -> Result<Vec<Value>> {
+        let state = self.catalog.lock().unwrap();
         let mut list = self.list("models")?;
+        catalog::expand(&mut list, &state.providers);
         list.sort_by_key(|m| m["order"].as_u64().unwrap_or(u64::MAX));
         Ok(list)
     }
@@ -273,15 +373,8 @@ impl Core {
             )?;
             return Ok(());
         }
-        // Legacy paths are intentionally empty in the public build: recover
-        // only paths that were stored in the user's own old database.
-        let defaults = json!({
-            "studio": "",
-            "kintsugi": "",
-            "gguf": "",
-            "server": ""
-        });
-        let mut old = defaults.clone();
+        // Recover only registered paths from the user’s own database.
+        let mut old = json!({"studio":"","kintsugi":"","gguf":"","server":""});
         if let Value::Object(custom) = &stored {
             for (k, v) in custom {
                 if k != "id" {
@@ -307,19 +400,18 @@ impl Core {
             engines_out.push(json!({"id":"legacy-llama","name":"llama.cpp · 本机引擎","adapter":"llama.cpp","kind":"chat","exe":server,"path":Path::new(&server).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),"origin":"legacy","order":0,"at":now()}));
         }
         let k = PathBuf::from(s(&old, "kintsugi"));
-        let kintsugi = k.join("start-server.ps1").is_file();
+        let kintsugi = !k.as_os_str().is_empty() && k.join("start-server.ps1").is_file();
         if kintsugi {
             engines_out.push(json!({"id":"legacy-kintsugi","name":"Kintsugi · EXL3 启动脚本","adapter":"kintsugi","kind":"chat","path":k,"exe":k.join("start-server.ps1"),"origin":"legacy","order":engines_out.len() as u64,"at":now()}));
         }
         let studio = PathBuf::from(s(&old, "studio"));
         let mut order = 0u64;
         if kintsugi {
-            let name = alias("kintsugi")
-                .unwrap_or_else(|| {
-                    k.file_name()
-                        .map(|x| x.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "未命名exl3模型".into())
-                });
+            let name = alias("kintsugi").unwrap_or_else(|| {
+                k.file_name()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "未命名exl3模型".into())
+            });
             models_out.push(json!({"id":"kintsugi","name":name,"kind":"chat","source":"dir","engineId":"legacy-kintsugi","caps":["对话"],"base":"http://127.0.0.1:8080/v1","need":11162,"ctx":262144,"origin":"legacy","custom":true,"order":order}));
             order += 1;
         }
@@ -328,13 +420,12 @@ impl Core {
                 .map(|x| x.len() / 1048576)
                 .unwrap_or(0)
                 + 1024;
-            let name = alias("qwen9")
-                .unwrap_or_else(|| {
-                    Path::new(&gguf_path)
-                        .file_stem()
-                        .map(|x| x.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "未命名GGUF模型".into())
-                });
+            let name = alias("qwen9").unwrap_or_else(|| {
+                Path::new(&gguf_path)
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "未命名GGUF模型".into())
+            });
             models_out.push(json!({"id":"qwen9","name":name,"kind":"chat","source":"file","path":gguf_path,"engineId":if has_llama {"legacy-llama"} else {""},"caps":["对话"],"base":"http://127.0.0.1:18091/v1","port":18091,"need":need,"ctx":4096,"origin":"legacy","custom":true,"order":order}));
             order += 1;
         }
@@ -362,7 +453,7 @@ impl Core {
             ),
         ] {
             let dir_path = studio.join("models").join(dir);
-            if dir_path.is_dir() {
+            if !studio.as_os_str().is_empty() && dir_path.is_dir() {
                 let eid = format!("legacy-{adapter}");
                 let venv = if kind == "asr" {
                     ".venv-asr"

@@ -24,8 +24,8 @@ let harnessMemories = [];
 const harnessManual = new Map();
 const harnessToolNames = {
   list_dir: '查看目录', search_files: '搜索文件', read_file: '读取文件', preview_write: '预览差异',
-  write_file: '写入文件', run_terminal: '运行终端', list_models: '查询模型', list_tasks: '查询任务',
-  list_instances: '查询实例', transcribe_file: '调用转写'
+  write_file: '写入文件', edit_file:'局部替换', read_image:'查看图片', run_terminal: '运行终端', list_models: '查询模型', list_tasks: '查询任务',
+  list_instances: '查询实例', transcribe_file: '调用转写', load_toolset: '加载工具包'
 };
 const harnessStatusLabel = { validating: '校验中', waiting_approval: '等待授权', running: '执行中', done: '完成', error: '失败', denied: '已拒绝', cancelled: '已停止', unknown: '需核实' };
 
@@ -56,11 +56,11 @@ async function pickDefaultWorkspace() {
 }
 function harnessDefaultPermission(r) {
   const custom = { read: true, write: false, terminal: false, models: false, external: false };
+  const ws = sessionWorkspace(r);
   if (harnessMode(r) === 'preset') {
     const preset = harnessPresets.find(x => x.id === (S.agentPreset?.[r.id] || 'builtin-general'));
-    if (preset?.permission?.mode === 'read') return { mode: 'read', directories: [], custom };
+    if (preset?.permission?.mode === 'read') return { mode: 'read', directories: ws ? [ws] : [], custom };
   }
-  const ws = sessionWorkspace(r);
   return { mode: 'directory', directories: ws ? [ws] : [], custom };
 }
 function harnessPermission(r) {
@@ -80,7 +80,7 @@ function harnessPermLabel(r) {
   const p = harnessPermission(r);
   return ({ read: '仅可查看', directory: '工作区内修改', full: '完全权限', custom: '自定义' })[p.mode] || '仅可查看';
 }
-function harnessHasRuns(r) { return !!(S.harnessRuns?.[r.id] || []).length; }
+function harnessHasRuns(r) { return !!treeMap.get(r.id)?.path.some(n=>n.mode!=="chat")||!!(S.harnessRuns?.[r.id] || []).length; }
 function harnessStarted(r) { return !!(r && (r.sending || (r.msg || []).length || harnessHasRuns(r))); }
 function harnessRun(entry) { return harnessRuns[entry] || null; }
 function harnessRunList(r) { return (S.harnessRuns?.[r.id] || []).map(id => harnessRuns[id]).filter(Boolean); }
@@ -101,7 +101,7 @@ function harnessActiveBar(r) {
 function harnessPermissionButton(r) {
   const m = harnessMode(r);
   if (m === 'chat') return '';
-  return `<button class="harnessPermBtn ${harnessPermission(r).mode}" data-a="harnessPerm" title="当前会话权限" aria-haspopup="menu">${I('ShieldCheck')}<span>${esc(harnessPermLabel(r))}</span>${I('ChevronDown')}</button>`;
+  return `<button class="harnessPermBtn ${harnessPermission(r).mode}" data-a="harnessPerm" title="当前会话权限" aria-haspopup="menu">${I(harnessPermission(r).mode==='full'?'ShieldAlert':'ShieldCheck')}<span>${esc(harnessPermLabel(r))}</span>${I('ChevronDown')}</button>`;
 }
 function harnessModeButton(r) {
   const m = harnessMode(r);
@@ -115,26 +115,23 @@ function harnessModeButton(r) {
 }
 function harnessModeMenu(r, anchor) {
   const cur = harnessMode(r);
-  const body = `<div class="harnessModeMenu"><div class="between"><b>新会话模式</b><small>首条消息后固定 · 换模式需新建会话</small></div>${HARNESS_MODES.map(([id, label, icon, hint]) => `<button class="harnessModeItem ${id === cur ? 'sel' : ''}" data-a="agentMode:${id}">${I(icon)}<span><b>${label}</b><small>${hint}</small></span></button>`).join('')}<p class="muted">新 Agent 会话默认工作区内修改；可切换为仅可查看或完全权限。工具动作由核心检查，权限范围外先停下请求审批。</p></div>`;
+  const body = `<div class="harnessModeMenu harnessMenuCompact"><div class="harnessMenuHead"><b>新会话模式</b><small>发送首条消息后固定</small></div>${HARNESS_MODES.map(([id, label, icon, hint]) => `<button class="harnessModeItem harnessMenuItem ${id === cur ? 'sel' : ''}" data-a="agentMode:${id}" title="${esc(hint)}">${I(icon)}<span>${label}</span>${id === cur ? I('Check') : ''}</button>`).join('')}</div>`;
   dropdown('agentModes', anchor, body, '会话模式');
 }
 function harnessPermissionMenu(r, anchor) {
-  const p = harnessPermission(r), ws = sessionWorkspace(r);
-  const opt = (id, label, hint) => `<button class="harnessModeItem ${p.mode === id ? 'sel' : ''}" data-a="harnessPermMode:${id}">${I(id === 'read' ? 'Eye' : id === 'directory' ? 'FolderLock' : id === 'full' ? 'ShieldOpen' : 'SlidersHorizontal')}<span><b>${label}</b><small>${hint}</small></span></button>`;
-  const body = `<div class="harnessModeMenu harnessPermMenu"><div class="between"><b>当前会话权限</b><small>${esc(harnessModeLabel(harnessMode(r)))}</small></div>${opt('read', '仅可查看', '只读调查，不写文件、不运行终端')}${opt('directory', '工作区内修改', '工作区沙盒内可读写；越界命令停下请求审批')}${opt('full', '完全权限', '不加目录限制；高风险命令仍会请确认')}${opt('custom', '自定义选项…', '单独选择读写、终端、模型调用与目录')}<p class="muted">工作区：${esc(ws || '未设置')}${p.mode === 'directory' ? ` <button class="mini box" data-a="harnessWorkspacePick">更换工作区</button>` : ''}</p><p class="muted">当前只契约式限制文件工具；终端受限令牌沙盒的实现状态以设置/报告为准。</p></div>`;
+  const p = harnessPermission(r);
+  const opt = (id, label, hint) => `<button class="harnessModeItem harnessMenuItem ${p.mode === id ? 'sel' : ''}" data-a="harnessPermMode:${id}" title="${esc(hint)}">${I(id === 'read' ? 'Eye' : id === 'directory' ? 'FolderLock' : id === 'full' ? 'ShieldAlert' : 'SlidersHorizontal')}<span class="permOptText"><b>${label}</b><small>${esc(hint)}</small></span>${p.mode === id ? I('Check') : ''}</button>`;
+  const body = `<div class="harnessModeMenu harnessMenuCompact harnessPermMenu"><div class="harnessMenuHead"><b>会话权限</b><small>本会话</small></div>${opt('read', '仅可查看', '只读调查，不写文件、不运行终端')}${opt('directory', '工作区内修改', '仅限写入，读取与网络未隔离')}${opt('full', '完全权限', '不加目录与沙箱限制，直接执行')}<div class="harnessMenuSep"></div>${opt('custom', '自定义选项…', '单独选择读写、终端、模型调用与授权目录')}</div>`;
   dropdown('harnessPerm', anchor, body, '权限');
 }
 async function harnessSetPermissionMode(r, mode) {
   close();
   if (mode === 'custom') { harnessOpenCustomPermissions(r); return; }
   const ws = sessionWorkspace(r);
-  if (mode === 'directory') {
-    if (!ws) return say('请先在设置中选择 ModuHelm 默认工作区');
-    const dirs = Array.isArray(S.agentPerm?.[r.id]?.directories) && S.agentPerm[r.id].directories.length ? S.agentPerm[r.id].directories : [ws];
-    S.agentPerm[r.id] = { mode, directories: dirs, custom: harnessPermission(r).custom };
-  } else {
-    S.agentPerm[r.id] = { mode, directories: Array.isArray(S.agentPerm?.[r.id]?.directories) ? S.agentPerm[r.id].directories : [], custom: harnessPermission(r).custom };
-  }
+  const prev = harnessPermission(r);
+  const dirs = prev.directories.length ? prev.directories : (ws ? [ws] : []);
+  if (mode === 'directory' && !dirs.length) return say('请先在设置中选择 ModuHelm 默认工作区');
+  S.agentPerm[r.id] = { mode, directories: dirs, custom: prev.custom };
   save(); render();
   api('harness/config', { session: r.id, mode: harnessMode(r), permission: harnessPermission(r), model: services[r.model]?.id }).catch(() => {});
   say('已切换当前会话权限：' + harnessPermLabel(r));
@@ -144,7 +141,7 @@ async function harnessPickWorkspace(r) {
     const picked = await api('picker', { folder: true });
     if (!picked.path) return;
     close();
-    r.workspace = picked.path;
+    r.workspace = picked.path;setRowMeta(r.id,'workspace').catch(reportError);
     const p = harnessPermission(r);
     if (p.mode === 'directory') S.agentPerm[r.id] = { ...p, mode: 'directory', directories: [picked.path] };
     save(); render(); params();
@@ -156,7 +153,7 @@ function harnessOpenCustomPermissions(r) {
   const p = harnessPermission(r);
   const dirs = p.directories.length ? p.directories : (sessionWorkspace(r) ? [sessionWorkspace(r)] : []);
   const cb = (id, label, on) => `<label class="row harnessPermCb"><input id="${id}" type="checkbox" ${on ? 'checked' : ''}> ${label}</label>`;
-  const html = `<p class="muted">自定义权限只属于当前会话。文件工具按下面勾选与授权目录检查；越界审批仍需由核心在真实拒绝后发出。</p>
+  const html = `<p class="muted">自定义权限只属于当前会话。文件工具按下面勾选与授权目录检查；越界审批仍需由核心在受限命令报告权限异常后发出。</p>
   <input id="harnessPermMode" type="hidden" value="custom">
   <label>工作区 / 授权目录<textarea id="harnessPermDirs" rows="3" placeholder="每行一个目录">${esc(dirs.join('\n'))}</textarea></label>
   <div class="pad"><button class="mini box" data-a="harnessPickDir">${I('FolderOpen')}选择目录</button><small class="muted">也可直接粘贴完整路径；支持多行。</small></div>
@@ -306,29 +303,13 @@ async function harnessImportPreset(r) {
   };
   try { const out = await api('harness/presets', body); await harnessLoadPresets(); say('已导入为本地只读预设'); harnessOpenPresetEditor(r, out.preset?.id || ''); } catch (e) { say(e.message || String(e)); }
 }
-function harnessMessages(r, q) {
- const val = (k, d) => S.opts[r.id + '_' + k] ?? d;
- // The raw GPT-2 family is a base completion model, not an instruction model.
- // An empty system prompt is its default; the user can still opt in to a prompt.
- const legacy = /gpt[.-]?2/i.test(String(r.model || ''));
- const sys = val('系统提示词', legacy ? '' : '用自然的中文回答。尽量简练，保留细节。');
-  const messages = sys ? [{ role: 'system', content: sys }] : [];
-  // Agent/询问/计划/预设会话不继承普通聊天的模型上下文。每种会话模式从
-  // 自己的运行记录构建历史；旧版混用会话的普通消息只是可见历史，不再发送。
-  for (const run of harnessRunList(r)) {
-    if (run.state === 'done' && run.result?.text) messages.push({ role: 'user', content: run.prompt }, { role: 'assistant', content: run.result.text });
-  }
-  const img = r.file && uploads.get(r.id);
-  if (r.file && !img) throw Error('请重新选择图片');
-  messages.push({ role: 'user', content: img ? [{ type: 'text', text: q }, { type: 'image_url', image_url: { url: img } }] : q });
-  return messages;
-}
+function harnessMessages(r,q){return [{role:'user',content:currentContent(r,q)}]}
 async function harnessSend(r, q) {
   const mode = harnessMode(r);
   let model = services[r.model];
   if (mode === 'preset') {
     const pref = harnessPresets.find(x => x.id === (S.agentPreset?.[r.id] || 'builtin-general'))?.model;
-    if (pref && services[pref]) model = services[pref];
+    if(pref)model=services[slotOf(pref)]||services[pref];
   }
   if (!model) return say('请先选择模型');
   if (!q && !r.file) return say('请先输入内容');
@@ -336,7 +317,8 @@ async function harnessSend(r, q) {
  session: r.id, model: model.id, mode: mode === 'chat' ? 'agent' : mode,
  preset: mode === 'preset' ? (S.agentPreset?.[r.id] || 'builtin-general') : null,
  permission: harnessPermission(r), title: r.msg.length || harnessHasRuns(r) ? r.title : (q || r.file || r.title).slice(0, 48),
- prompt: q, messages: harnessMessages(r, q)
+ prompt: q, conversation:conversationOptions(r),messages: harnessMessages(r, q),reasoningLevel:model.reasoningProfile?effortFor(r,model):undefined,
+ ...(fastFor(r,model)?{fast:true}:{})
  };
  const maxOut = Number(S.opts[r.id + '_最大输出']);
  if (Number.isFinite(maxOut) && maxOut > 0) body.max_tokens = Math.min(262144, Math.max(1, Math.floor(maxOut)));
@@ -348,11 +330,13 @@ async function harnessSend(r, q) {
     S.agentMode[r.id] = mode;
     (S.harnessRuns[r.id] ??= []).push(run.id);
     harnessRuns[run.id] = run;
+    awaitingProjection.set(run.id,r.id);
+    await refreshTrees();
     // Remember that this render already shows the active stop/inbox bar. A
     // very fast run may finish before the first harness poll; without this
     // seed, wasActive===false would skip the render that removes that bar.
     if (harnessActive(r)) harnessLastActive[r.id] = true;
-    if (r.draft.trim() === q) r.draft = '';
+    if (r.draft.trim() === q) { r.draft = ''; if (typeof composerKit?.clearComposer === 'function') composerKit.clearComposer(r.id); }
     r.file = ''; uploads.delete(r.id);
     delete r.sending;
     if (r.title === '新建聊天会话' && q) r.title = q.slice(0, 32);
@@ -366,16 +350,11 @@ async function harnessInbox(r, text, kind) {
   const run = harnessLatestActive(r);
   if (!run) { await harnessSend(r, text); return; }
   if (!text.trim() && !r.file) return say('请先输入要发送的内容');
-  const attachments = [];
-  if (r.file && uploads.has(r.id)) {
-    const dataUrl = uploads.get(r.id);
-    const type = (String(dataUrl).match(/^data:([^;,]+)/) || [])[1] || 'image/png';
-    attachments.push({ name: r.file, type, dataUrl });
-  }
+  const attachments=(uploads.get(r.id)||[]).map(v=>v.kind==='image'||v.url?{name:v.name,type:v.type||'image/png',dataUrl:v.url}:{name:v.name,type:'text/plain',text:v.part?.text||''});
   try {
     const out = await api('harness/runs/' + run.id + '/messages', { kind, text: text.trim(), attachments });
     harnessRuns[run.id] = out.run;
-    if (r.draft.trim() === text.trim()) r.draft = '';
+    if (r.draft.trim() === text.trim()) { r.draft = ''; if (typeof composerKit?.clearComposer === 'function') composerKit.clearComposer(r.id); }
     if (r.file) { r.file = ''; uploads.delete(r.id); }
     save(); render();
     say(kind === 'steer' ? '已插话，下一安全步骤生效' : '已加入排队，可在待处理消息里插话、编辑或撤回');
@@ -424,7 +403,7 @@ async function harnessInboxAddFiles(files) {
     if (f.size > 10 * 1024 * 1024) { say('单个附件请控制在 10 MB 以内'); continue; }
     const type = f.type || (/\.(png|jpe?g|webp)$/i.test(f.name) ? 'image/' + (f.name.split('.').pop().toLowerCase().replace('jpg', 'jpeg')) : 'application/octet-stream');
     if (/^image\/(png|jpeg|webp)$/i.test(type)) {
-      const dataUrl = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error || Error('读取图片失败')); r.readAsDataURL(f); });
+      const dataUrl=(await uploadFile({id:harnessRuns[harnessInboxEditState.runId].session},f)).url
       harnessInboxEditState.attachments.push({ name: f.name, type, dataUrl });
     } else if (/^(text\/|application\/(json|xml|x-ndjson)$)/i.test(type) || /\.(txt|md|csv|json|log)$/i.test(f.name)) {
       const text = await f.text();
@@ -450,10 +429,22 @@ async function harnessInboxSave(raw) {
     close(); render();
   } catch (e) { say(e.message || String(e)); }
 }
-async function harnessResume(runId) {
+async function harnessResume(runId,anchor) {
   const run = harnessRuns[runId];
   try {
-    const out = await api('harness/runs/' + runId + '/resume', { confirm_unknown: run?.state === 'interrupted' });
+    const payload={}
+    if(run?.state==='interrupted'){
+      const lines=['核心重启，以下步骤结果未知。请先检查文件、命令和其他副作用。继续后不会自动重放这些工具。']
+      const uncertain=(run.steps||[]).filter(s=>['unknown','running','waiting_approval','validating','queued'].includes(s.status))
+      for(const s of uncertain){
+        const args=s.args||{}
+        lines.push(['第 '+(s.turn||run.turn)+' 步 · '+(s.name||s.type),args.command,args.path,args.cwd||((s.name==='run_terminal')?run.permission?.directories?.[0]:null)].filter(Boolean).join('\n'))
+      }
+      if(!uncertain.length)lines.push('第 '+(run.turn||1)+' 步 · 模型请求或批次中断，未找到进行中的工具。')
+      if(!await sessionConfirm(run.session,'核实中断步骤',lines,'我已核实，继续',anchor))return
+      payload.confirm_unknown=true
+    }
+    const out = await api('harness/runs/' + runId + '/resume',payload);
     if (out.run) harnessRuns[runId] = out.run;
     render();
   } catch (e) { say(e.message || String(e)); }
@@ -466,14 +457,18 @@ async function harnessContinue(runId) {
   if (!r) return;
   await harnessSend(r, '继续。请从中断处接着写；若本次生成因为最大输出长度被截断，请从截断处自然续写，不要重复前文。');
 }
+function harnessRounds(run) {
+ // A batch of queued user messages delivered together starts one new exchange.
+ return new Set((run.steps||[]).filter(s=>s.type==='model'&&!s.error).map(s=>s.round||1)).size
+}
 function harnessRunSummary(run) {
   const steps = run.steps || [], tools = steps.filter(x => x.type === 'tool').length;
-  const turns = steps.filter(x => x.type === 'model').length || run.turn || 0;
+  const turns = steps.filter(x => x.type === 'model').length;
   const start = run.created, end = run.ended || Date.now();
   const sec = Math.max(0, (end - start) / 1000);
   const state = run.error?.code === 'OUTPUT_LENGTH' ? '已截断' : (harnessLabels[run.state] || run.state);
   const active = ['queued', 'running', 'waiting_resource', 'waiting_approval', 'cancelling'].includes(run.state);
-  return { title: `${active ? '进行中' : state} · ${turns} 轮 · ${tools} 步 · ${sec.toFixed(1)} 秒`, tools, turns, active };
+  return { title: `${active ? '进行中' : state} · ${harnessRounds(run)} 轮 · ${turns} 步 · ${tools} 次工具调用 · ${sec.toFixed(1)} 秒`, tools, turns, active };
 }
 function harnessLevel(r) {
   const v = S.harnessDetail?.[r.id];
@@ -482,12 +477,7 @@ function harnessLevel(r) {
 function harnessThinkHTML(step, active, level = 'standard') {
   const reason = step.reasoning || '';
   if (!reason || S.ui?.showThinking === false) return '';
-  const st = thinkState.get(step.id) || {};
-  const open = st.manual !== undefined ? st.manual : (!!active || level === 'full');
-  const since = step.started || Date.now();
-  const sec = Math.max(0, ((step.ended || Date.now()) - since) / 1000);
-  const label = active ? '思考中…' : `已思考 ${sec.toFixed(1)} 秒`;
-  return `<div class="thinking simpleThink${active ? ' active' : ''}${open ? ' open' : ''}" data-think="${esc(step.id)}" data-since="${since}"><button class="thinkHead" data-a="thinkToggle" aria-expanded="${open}"><span class="thinkChev">${I('ChevronRight')}</span><span class="thinkLabel">${label}</span><span class="thinkClock">${active ? ' ' + sec.toFixed(1) + 's' : ''}</span></button><div class="thinkWrap"><div class="thinkBody">${chatMarkdown.render(reason, active)}</div></div></div>`;
+  return thinkHTML({id:step.id},step,reason,active,!!step.text,active)
 }
 function harnessDiffLine(diff) {
   if (!diff || typeof diff !== 'string') return '';
@@ -496,7 +486,7 @@ function harnessDiffLine(diff) {
 function harnessToolHTML(run, step, level = 'standard') {
   const key = `tool:${step.id}`, manual = harnessManual.get(key);
   const status = step.status || 'running';
-  const open = manual !== undefined ? manual : (['waiting_approval', 'error', 'denied', 'unknown'].includes(status) || level === 'full' || (level === 'detailed' && status === 'done'));
+  const open = manual !== undefined ? manual : ['waiting_approval','unknown'].includes(status);
   const dur = step.durationMs != null ? (step.durationMs >= 1000 ? (step.durationMs / 1000).toFixed(1) + 's' : step.durationMs + 'ms') : (status === 'running' || status === 'validating' ? '…' : '');
   const icon = status === 'done' ? 'Check' : status === 'error' ? 'X' : status === 'denied' ? 'ShieldX' : status === 'waiting_approval' ? 'Clock3' : status === 'running' || status === 'validating' ? 'Loader' : 'Circle';
   let output = '';
@@ -506,7 +496,7 @@ function harnessToolHTML(run, step, level = 'standard') {
     output = `<div class="harnessDetailBlock"><small>输出</small><pre>${esc(raw)}</pre></div>`;
   }
   if (step.error?.message) output += `<div class="harnessToolError">${esc(step.error.message)}</div>`;
-  return `<details class="agentTool ${status}"${open ? ' open' : ''} data-tool="${esc(step.id)}"><summary data-hkey="${esc(key)}"><span class="agentToolIcon">${I(icon)}</span><span class="agentToolName">${esc(step.title || harnessToolNames[step.name] || step.name)}</span><span class="agentToolStatus">${harnessStatusLabel[status] || esc(status)}</span><span class="agentToolDur">${dur}</span><span class="chev">${I('ChevronRight')}</span></summary><div class="agentToolBody"><div class="harnessDetailBlock"><small>参数</small><pre>${esc(typeof step.args === 'string' ? step.args : JSON.stringify(step.args ?? {}, null, 2))}</pre></div>${step.diff ? harnessDiffLine(step.diff) : ''}${output}</div></details>`;
+  return `<details class="agentTool ${status}"${open ? ' open' : ''} data-tool="${esc(step.id)}"><summary data-hkey="${esc(key)}"><span class="agentToolIcon">${I(icon)}</span><span class="agentToolName">${esc(step.title || harnessToolNames[step.name] || step.name)}</span><span class="agentToolStatus">${harnessStatusLabel[status] || esc(status)}</span><span class="agentToolDur">${dur}</span><span class="chev">${I('ChevronRight')}</span></summary><div class="agentToolBody"><div class="harnessDetailBlock"><small>参数</small><pre>${esc(typeof step.args === 'string' ? step.args : JSON.stringify(step.args ?? {}, null, 2))}</pre></div>${step.diff ? harnessDiffLine(step.diff) : ''}${output}</div></details>${step.name==="read_image"&&step.output?.url?imageHTML(run.session,step.output.url)+"<small>"+step.output.width+" × "+step.output.height+" · "+step.output.bytes+" B</small>":""}`;
 }
 function harnessApprovalHTML(run) {
   if (run.state !== 'waiting_approval' || !run.pendingApproval) return '';
@@ -514,61 +504,244 @@ function harnessApprovalHTML(run) {
   const tool = step?.title || harnessToolNames[step?.name] || step?.name || '工具调用';
   const rawScope = step?.approvalScope || '此范围';
   const escalated = String(rawScope).startsWith('terminal:full:');
-  const scope = escalated ? '同一命令前缀升级到完全权限（仅当前会话）' : rawScope === 'terminal' ? '终端命令' : rawScope === 'model:transcribe' ? '模型转写调用' : rawScope;
-  const reason = escalated && step?.args?.reason ? `<p class="muted">申请理由：${esc(step.args.reason)}</p>` : '';
-  return `<div class="harnessApproval" role="alert"><div class="between"><b>${I('ShieldAlert')}需要你的授权</b><small>核心已暂停，尚未执行</small></div><p>${esc(tool)}</p>${reason}<pre>${esc(JSON.stringify(step?.args ?? {}, null, 2))}</pre><div class="row wrap"><button class="primary" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_once">${I('Check')}${escalated ? '允许此次' : '允许一次'}</button><button class="box" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_session">${I('ShieldCheck')}${escalated ? '允许同类' : '本会话同范围允许'}（${esc(scope)}）</button><button class="box danger" data-a="harnessApprove:${esc(run.pendingApproval)}|deny">${I('X')}拒绝</button></div></div>`;
+  const scope = escalated ? '本次命令升级到完全权限' : rawScope === 'terminal' ? '终端命令' : rawScope === 'model:transcribe' ? '模型转写调用' : rawScope;
+  const reason = escalated && step?.args?.reason ? `<p class="muted">受限 PowerShell 报告权限异常，信号可被同一进程伪造。仅本次以当前用户权限运行，读取和网络未隔离。申请理由：${esc(step.args.reason)}</p>` : '';
+  return `<div class="harnessApproval" role="alert"><div class="between"><b>${I('ShieldAlert')}需要你的授权</b><small>核心已暂停，尚未执行</small></div><p>${esc(tool)}</p>${reason}<pre>${esc(JSON.stringify(step?.args ?? {}, null, 2))}</pre><div class="row wrap"><button class="primary" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_once">${I('Check')}${escalated ? '允许此次' : '允许一次'}</button>${escalated?"":`<button class="box" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_session">${I("ShieldCheck")}本会话同范围允许（${esc(scope)}）</button>`}<button class="box danger" data-a="harnessApprove:${esc(run.pendingApproval)}|deny">${I('X')}拒绝</button></div></div>`;
 }
-function harnessRunHTML(run, r) {
+// v0.4.3 Agent status-bar information panels. These are deliberately part of
+// the session card rather than another floating window; memory keeps its old
+// dialog. The top-bar buttons are rendered in bodyHTML(), while this file owns
+// their structured views and the JSON shortcuts.
+let harnessToolsCatalog=null,harnessToolsLoading=false,harnessToolsError='';
+function harnessStatusNav(r,t,menu=false){
+ if(t!==0)return ''
+ const agent=harnessMode(r)!=='chat'
+ const items=[['trace','轨迹','ListTree'],['context','上下文','Gauge'],['tools','工具','Wrench'],['memory','记忆','BookOpen']]
+ const buttons=items.filter(([id])=>agent||id==='context').map(([id,text,icon])=>
+  btn((id==='memory'?'harnessView:':'harnessInfo:')+id+'|'+r.id,'<span>'+text+'</span>',icon,'harnessNavBtn',text)
+ ).join('')
+ if(menu)return '<div class="stack">'+buttons+btn('rename','重命名会话','Pencil')+'</div>'
+ return '<div class="group harnessStatusNav">'+buttons+ico('sessionMore:'+r.id,'Ellipsis','更多会话操作')+'</div>'
+}
+function harnessInfoBody(r,view){
+  if(view==='context')return contextManageBody(r.id);
+  if(view==='tools')return harnessToolsPanelHTML(r);
+  return harnessTracePanelHTML(r);
+}
+function renderHarnessPanels(){
+ if(!dock)return
+ for(const k of ['trace','tools','context'])for(const id of panels(k))renderWorkspacePanel(id,k)
+}
+function harnessTime(ms){if(!ms)return '—';const d=new Date(Number(ms)),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`}
+function harnessDur(ms){if(ms==null)return '—';return ms>=1000?(ms/1000).toFixed(ms>=10000?0:1)+'s':Math.round(ms)+'ms'}
+function harnessJsonText(v,max=6000){let text='';try{text=typeof v==='string'?v:JSON.stringify(v,null,2)}catch{ text=String(v)}if(text==null)text='';return text.length>max?text.slice(0,max)+'\n…（仅预览截断，导出 JSON 保留完整数据）':text}
+function tracePreview(step){
+ const args=step.args||{},out=step.output
+ if(step.error?.message)return step.error.message
+ if(step.type==='model'){
+  const calls=(step.toolCalls||[]).map(c=>harnessToolNames[c.name]||c.name).filter(Boolean)
+  return [step.text||calls.join('、')||step.model,step.usage?.total_tokens!=null?nfmt(step.usage.total_tokens)+' tok':''].filter(Boolean).join(' · ')
+ }
+ const target=args.path||args.file_path||args.query||args.command||args.name
+ const result=(step.name==='read_file'&&out?.content)||step.summary||out?.text||out?.message||(typeof out==='string'?out:'')
+ return [target&&target!=='.'&&!step.title?.includes(target)?target:'',result].filter(Boolean).join(' → ')
+}
+function traceTiming(run,steps){
+ const spans=steps.filter(s=>Number.isFinite(s.started)&&Number.isFinite(s.ended)&&s.ended>s.started)
+ if(!spans.length)return ''
+ const start=spans.reduce((a,s)=>Math.min(a,s.started),run.started||run.created||Infinity)
+ const end=spans.reduce((a,s)=>Math.max(a,s.ended),run.ended||0)
+ const track=(type,label)=>`<div class="traceLane ${type}"><span>${label}</span><div>${spans.filter(s=>s.type===type).map(s=>{
+  const tip=[s.title||harnessToolNames[s.name]||label,harnessDur(s.ended-s.started)].join(' · ')
+  return `<i title="${esc(tip)}" style="left:${100*(s.started-start)/(end-start)}%;width:${100*(s.ended-s.started)/(end-start)}%"></i>`
+ }).join('')}</div></div>`
+ return `<div class="traceTiming" aria-label="已记录的模型和工具耗时">${track('model','模型')}${track('tool','工具')}</div>`
+}
+function harnessTraceStepHTML(run,step,index){
+ const type=step.type||'step',status=step.status||(type==='model'?'done':'running')
+ const title=type==='model'?'模型调用':step.title||harnessToolNames[step.name]||step.name||'工具'
+ const preview=String(tracePreview(step)||'').slice(0,180).replace(/\s+/g,' ').trim()
+ const badge=harnessStatusLabel[status]||status
+ const detail=[title,step.model&&modelNameById(step.model),preview].filter(Boolean).join(' · ')
+ const duration=step.durationMs??(step.started&&step.ended?Number(step.ended)-Number(step.started):null)
+ const key=`trace:${run.id}:${step.id??index}`,manual=harnessManual.get(key)
+  const open=manual!==undefined?manual:['waiting_approval','unknown'].includes(status);
+  let body='';
+  if(type==='model'){
+    if(step.reasoning)body+=`<div class="hxBlock"><small>思考</small><div class="hxProse hxReasoning">${chatMarkdown.render(step.reasoning,false)}</div></div>`;
+    if(step.text)body+=`<div class="hxBlock"><small>正文</small><div class="hxProse">${chatMarkdown.render(step.text,false)}</div></div>`;
+    if(step.toolCalls?.length)body+=`<div class="hxBlock"><small>请求工具</small><div class="hxChips">${step.toolCalls.map(call=>`<span class="hxChip">${I('Wrench')}${esc(harnessToolNames[call.name]||call.name)}${call.id?`<small>${esc(String(call.id).slice(0,12))}</small>`:''}</span>`).join('')}</div></div>`;
+    if(!body)body='<p class="hxEmpty">这一步没有可见内容。</p>';
+  }else{
+    if(step.args!==undefined)body+=`<div class="hxBlock"><small>参数</small><pre class="hxPre">${esc(harnessJsonText(step.args,4000))}</pre></div>`;
+    if(step.error?.message)body+=`<div class="hxAlert">${esc(step.error.message)}</div>`;
+    if(step.diff)body+=`<div class="hxBlock"><small>变更</small>${harnessDiffLine(step.diff)}</div>`;
+    if(step.output!==undefined&&step.output!==null)body+=`<div class="hxBlock"><small>结果</small><pre class="hxPre">${esc(harnessJsonText(step.output,6000))}</pre></div>`;
+  }
+  const meta=[step.turn?'第 '+step.turn+' 步':'',step.model&&modelNameById(step.model),step.name,step.usage?.total_tokens!=null?nfmt(step.usage.total_tokens)+' tok':'',step.started&&harnessTime(step.started),badge].filter(Boolean)
+  return `<details class="hxStep ${esc(type)} ${esc(status)}" data-trace-step="${esc(step.id??index)}" data-hkey="${esc(key)}"${open?' open':''}>
+   <summary title="${esc(detail)}"><span class="hxStepIx">${type==='model'?'模型':'工具'}</span>
+    <span class="hxStepTitle"><b>${esc(type==='model'&&preview?'':title)}</b>${preview?`<span>${esc(preview)}</span>`:''}</span>
+    <span class="traceStatus" aria-label="${esc(badge)}" title="${esc(badge)}">${status==='done'?I('Check'):esc(badge)}</span>
+    <span class="hxDur">${esc(harnessDur(duration))}</span><span class="chev">${I('ChevronRight')}</span></summary>
+   <div class="hxStepBody"><div class="traceMeta">${esc([title,...meta].join(' · '))}</div>${body}</div>
+  </details>`
+}
+function harnessTracePanelHTML(r){
+ const runs=harnessRunList(r).slice().reverse()
+ if(!runs.length)return `<div class="hxEmpty hxEmptyBig">${I('ListTree')}<b>还没有运行轨迹</b><span>发送一条消息后，这里会按轮次列出模型调用与工具调用。</span></div>`
+ const search=`<label class="traceFind">${I('Search')}<input type="search" placeholder="搜索调用、文件或结果" aria-label="搜索执行轨迹"></label>`
+ return search+runs.map((run,ri)=>{
+  const steps=(run.steps||[]).filter(s=>['model','tool'].includes(s.type))
+  const start=run.started||run.created,runtime=start&&run.ended?run.ended-start:null
+  const count=steps.filter(s=>s.type==='model').length
+  return `<section class="hxRunBlock" data-trace-run="${esc(run.id)}">
+   <div class="hxRunHead"><div class="hxRunTitle"><span class="hxRunNo">#${runs.length-ri}</span><b title="${esc(run.prompt||'')}">${esc((run.prompt||'运行').slice(0,90))}</b></div>
+   <div class="hxRunMeta"><span class="hxBadge ${esc(run.state)}">${esc(harnessLabels[run.state]||run.state)}</span><small>${esc(harnessModeLabel(run.mode))} · ${harnessRounds(run)} 轮 · ${count} 步 · ${steps.length-count} 次工具调用${runtime!=null?' · '+esc(harnessDur(runtime)):''}</small><small>${esc(harnessTime(run.created))}</small></div></div>
+   ${traceTiming(run,steps)}
+   <div class="hxStepList">${steps.map((s,i)=>harnessTraceStepHTML(run,s,i)).join('')||'<p class="hxEmpty">尚无步骤</p>'}</div>
+  </section>`
+ }).join('')+'<p class="hxEmpty traceNone" hidden>没有匹配的步骤</p>'
+}
+function filterTrace(input){
+ const host=input.closest('.hxBody'),q=input.value.trim().toLowerCase()
+ let visible=0
+ for(const section of host.querySelectorAll('.hxRunBlock')){
+  const match=section.querySelector('.hxRunTitle').textContent.toLowerCase().includes(q)
+  let any=match
+  for(const row of section.querySelectorAll('.hxStep')){
+   row.hidden=!match&&!row.textContent.toLowerCase().includes(q)
+   if(!row.hidden)any=true
+  }
+  section.hidden=!any
+  if(any)visible++
+ }
+ host.querySelector('.traceNone').hidden=visible>0
+}
+function harnessToolsetAllowed(run,id){
+  const group=(harnessToolsCatalog?.toolsets||[]).find(g=>g.id===id);if(!group)return false;
+  if(Array.isArray(run.allowedTools)&&!group.tools.some(t=>(run.allowedTools||[]).includes(t)))return false;
+  const p=run.permission||{},mode=p.mode||'directory',c=p.custom||{};
+  if(id==='write')return ['directory','full'].includes(mode)||(mode==='custom'&&!!c.write);
+  if(id==='terminal')return ['directory','full'].includes(mode)||(mode==='custom'&&!!c.terminal);
+  if(id==='moduhelm')return true;
+  if(id==='transcribe')return mode==='full'||(mode==='custom'&&!!c.models);
+  return false;
+}
+async function harnessEnsureTools(force=false){
+  if(harnessToolsCatalog&&!force)return harnessToolsCatalog;
+  if(harnessToolsLoading)return null;
+  harnessToolsLoading=true;harnessToolsError='';
+  try{const data=await api('harness/tools');harnessToolsCatalog=data;harnessToolsLoading=false;renderHarnessPanels();return data}
+  catch(e){harnessToolsLoading=false;harnessToolsError=e.message||String(e);renderHarnessPanels();return null}
+}
+function harnessToolsPanelHTML(r){
+  const catalog=harnessToolsCatalog;
+  if(!catalog){harnessEnsureTools();return `<div class="hxEmpty hxEmptyBig">${I('Wrench')}<b>${harnessToolsError?'工具清单暂不可用':'正在读取工具清单…'}</b>${harnessToolsError?`<span>${esc(harnessToolsError)}</span><button class="mini box" data-a="harnessReloadTools">重试</button>`:'<span>工具变更不会改动权限边界。</span>'}</div>`}
+  const runs=harnessRunList(r),latest=runs.at(-1),active=harnessLatestActive(r);
+  const base=(catalog.baseTools||[]).map(name=>`<span class="hxChip">${I('FileSearch')}${esc(harnessToolNames[name]||name)}</span>`).join('');
+  const cards=(catalog.toolsets||[]).map(group=>{
+    const loaded=!!latest&&(latest.loadedToolsets||[]).includes(group.id);
+    const allowed=!!latest&&harnessToolsetAllowed(latest,group.id);
+    const canLoad=!!active&&allowed&&!loaded;
+    const status=!latest?'等待运行':!allowed?'当前权限 / 预设不允许':loaded?'已加载到本次运行':active?'按需：模型需要时会加载':'未加载（下次运行时按需）';
+    const icon={write:'FilePenLine',terminal:'SquareTerminal',moduhelm:'Database',transcribe:'AudioLines'}[group.id]||'Wrench';
+    return `<div class="hxToolCard ${loaded?'loaded':''} ${latest&&!allowed?'locked':''}"><div class="hxToolTop"><span class="hxToolIcon">${I(icon)}</span><div class="grow"><b>${esc(group.label)}</b><small>${esc(group.description)}</small></div>${canLoad?`<button class="mini box" data-a="harnessToolsetLoad:${esc(active.id)}|${esc(group.id)}" title="立即把此工具包加入当前运行的下一轮请求">${I('Plus')}加载</button>`:`<span class="hxBadge ${loaded?'done':''}">${loaded?'已加载':allowed?'按需':'受限'}</span>`}</div><div class="hxChips">${(group.tools||[]).map(t=>`<span class="hxChip">${esc(harnessToolNames[t]||t)}</span>`).join('')}</div><small class="hxMiniNote">${esc(status)}</small></div>`;
+  }).join('');
+  return `<section class="ctxManage hxToolsPanel"><div class="hxIntro"><b>工具清单与加载状态</b><small>基础读取工具始终在请求里；其余工具包由模型按需加载（也可在运行中手动立即加载）。写入仍受工作区写边界约束，读取与网络未隔离；工具包不会扩大权限。</small></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>基础只读工具</b><span class="hxMiniNote">已加入请求</span></div><div class="hxChips">${base}</div></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>按需加载的工具包</b><span class="hxMiniNote">${runs.length?'状态来自最近一次运行':'还没有运行记录'}</span></div><div class="hxToolList">${cards}</div></div><div class="hxToolsFoot"><small>${active?'运行进行中：点“加载”会在下一轮请求生效。':'运行结束后不能更改该次运行的工具；下一次运行会重新从基础工具开始。'}</small><button class="mini box" data-a="harnessReloadTools">${I('RefreshCw')}刷新清单</button></div></section>`;
+}
+function harnessDownloadJson(name,data){
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  say('已导出原始 JSON：'+name+'（系统默认应用可打开）');
+}
+async function harnessExportJson(raw){
+ const [view,sid]=raw.split('|'),r=harnessSession(sid);if(!r)return say('当前会话不存在');
+ if(view==='tools'&&!harnessToolsCatalog)await harnessEnsureTools();
+ if(view==='context'){
+  // Export authoritative policy/version data even when the structured panel
+  // has not fetched them yet (e.g. raw JSON clicked immediately after opening).
+  try{await contextPolicyReload(r.id)}catch{}
+  if(!contextVersionCache){try{const vv=await api('context/versions');contextVersionCache=vv;contextVersionLoading=false}catch{}}
+ }
+ const runs=harnessRunList(r),stamp=new Date().toISOString();
+  let data;
+  if(view==='trace')data={kind:'trace',formatVersion:1,exportedAt:stamp,session:{id:r.id,title:r.title||''},runs:runs};
+  else if(view==='context')data={kind:'context',formatVersion:1,exportedAt:stamp,session:{id:r.id,title:r.title||''},policy:contextPolicyCurrent(r.id),latestRun:runs.at(-1)||null,latestJob:latestContext(r.id)||null,contextVersions:(contextVersionCache?.versions||[]).filter(v=>v.session===r.id)};
+  else if(view==='tools')data={kind:'tools',formatVersion:1,exportedAt:stamp,session:{id:r.id,title:r.title||''},catalog:harnessToolsCatalog,runs:runs.map(run=>({id:run.id,state:run.state,permission:run.permission,allowedTools:run.allowedTools,loadedToolsets:run.loadedToolsets||[]}))};
+  else return;
+  harnessDownloadJson(`moduhelm-${view}-${String(r.id).slice(0,10)}.json`,data);
+}
+async function harnessLoadToolset(raw){
+  const [runId,id]=raw.split('|'),run=harnessRuns[runId];if(!run)return say('运行不存在');
+  try{
+    const out=await api('harness/runs/'+encodeURIComponent(runId)+'/toolsets',{toolset:id});
+    if(out.run)harnessRuns[runId]=out.run;
+    const label=(harnessToolsCatalog?.toolsets||[]).find(g=>g.id===id)?.label||id;
+    harnessUpdateDom();renderHarnessPanels();say('已加载工具包：'+label+'；下一轮请求生效');
+  }catch(e){say('加载工具包失败 · '+(e.message||String(e)))}
+}
+function harnessChangeSummary(run,sum){
+  const files=new Map(),order=[];
+  for(const step of run.steps||[]){
+    if(step.type!=='tool'||step.name!=='write_file'||step.status!=='done')continue;
+    const out=step.output||{};
+    if(out.changed===false&&out.created!==true)continue;
+    const path=out.path||step.args?.path;if(!path)continue;
+    const diff=typeof out.diff==='string'?out.diff:(typeof step.diff==='string'?step.diff:'');
+    const prev=files.get(path);
+    files.set(path,{path,added:Number(out.addedLines||0),removed:Number(out.removedLines||0),diff,created:prev?prev.created:!!out.created});
+    if(!prev)order.push(path);
+  }
+  if(!order.length)return '';
+  const total=order.reduce((a,path)=>{const f=files.get(path);a.added+=f.added;a.removed+=f.removed;return a},{added:0,removed:0});
+  if(sum.active)return `<div class="harnessFileSummary streaming" role="status">${I('FileDiff')}<span>该智能体修改了 ${order.length} 个文件 <b class="hxAdd">+${total.added}</b> <b class="hxDel">-${total.removed}</b></span></div>`;
+  return `<section class="harnessChangeCard" aria-label="文件变更摘要"><div class="harnessChangeHead">${I('FileDiff')}<span>已编辑 ${order.length} 个文件</span><b class="hxAdd">+${total.added}</b><b class="hxDel">-${total.removed}</b></div><div class="harnessChangeFiles">${order.map(path=>{
+    const f=files.get(path);
+    return `<details class="harnessChangeFile"><summary><span class="hxPath" title="${esc(path)}">${esc(path)}</span><span class="hxAdd">+${f.added}</span><span class="hxDel">-${f.removed}</span><span class="chev">${I('ChevronRight')}</span></summary><div class="harnessChangeDiff">${f.diff?harnessDiffLine(f.diff):'<p class="hxMiniNote">此文件没有可显示的差异（内容未变或为新建空文件）。</p>'}</div></details>`;
+  }).join('')}</div></section>`;
+}
+function liveMarkup(run,r){
+  const live=run.partial||{}, text=live.text||''
+  const thinking=live.reasoningStarted!=null && live.reasoningEnded==null && !text
+  const label=text?'正在接收回复':run.state==='waiting_approval'?'等待授权':run.state==='waiting_resource'?'等待模型资源':run.state==='cancelling'?'正在停止':'思考与执行'
+  const step={...live,id:run.id+'-'+run.currentModelCall}
+  const think=harnessThinkHTML(step,thinking,harnessLevel(r))
+  const status=thinking&&think?'':`<span class="flowLabel" role="status">${label}</span>`
+  return think+`<div class="harnessLiveLine">${status}${text?'<div class="msg prose harnessLiveText">'+chatMarkdown.render(text,true)+'</div>':''}</div>`
+}
+function harnessRunHTML(run, r,node) {
   const sum = harnessRunSummary(run);
   const level = harnessLevel(r);
-  const processOpen = ['queued', 'running', 'waiting_resource', 'waiting_approval', 'cancelling', 'failed', 'paused', 'interrupted'].includes(run.state);
+  const processOpen = ['queued', 'running', 'waiting_resource', 'waiting_approval', 'cancelling'].includes(run.state) || (run.steps||[]).some(s=>s.status==='unknown'||s.status==='waiting_approval');
   const manualKey = `process:${run.id}`;
   const manualOpen = harnessManual.get(manualKey);
-  const processOpenNow = manualOpen !== undefined ? manualOpen : (level === 'full' || level === 'detailed' || processOpen);
+  const processOpenNow = manualOpen !== undefined ? manualOpen : processOpen || (run.steps||[]).some(s=>harnessManual.get('tool:'+s.id) || thinkState.get(s.id)?.manual);
   const steps = run.steps || [];
   const lastModel = steps.filter(x => x.type === 'model').at(-1);
   const live = run.partial || {};
-  const byTurn = new Map();
-  steps.forEach(step => {
-    if (!['model', 'tool'].includes(step.type)) return;
-    const turn = step.turn || 1;
-    if (!byTurn.has(turn)) byTurn.set(turn, []);
-    byTurn.get(turn).push(step);
-  });
   const renderStep = step => {
     if (step.type === 'model') {
-      const activeModel = sum.active && step === lastModel && ['running', 'waiting_resource'].includes(run.state);
-      return `<div class="harnessModelStep">${harnessThinkHTML(step, activeModel, level)}${step.text && step.toolCalls?.length ? `<div class="msg prose harnessIntermediate">${chatMarkdown.render(step.text, false)}</div>` : ''}</div>`;
+      return `<div class="harnessModelStep">${harnessThinkHTML(step, false, level)}${step.text && step.toolCalls?.length ? `<div class="msg prose harnessIntermediate">${chatMarkdown.render(step.text, false)}</div>` : ''}</div>`;
     }
     if (step.type === 'tool') return harnessToolHTML(run, step, level);
     return '';
   };
-  const turnHTML = [...byTurn.entries()].map(([turn, list]) => {
-    const containsActive = sum.active && list.includes(lastModel) && ['running', 'waiting_resource'].includes(run.state);
-    const alarm = list.some(s => s.type === 'tool' && ['waiting_approval', 'error', 'denied', 'unknown'].includes(s.status));
-    const turnKey = `turn:${run.id}:${turn}`;
-    const manualTurn = harnessManual.get(turnKey);
-    const defaultTurnOpen = level === 'full' || level === 'detailed' ? true : alarm ? true : level === 'simple' ? false : containsActive;
-    const turnOpen = manualTurn !== undefined ? manualTurn : defaultTurnOpen;
-    const tools = list.filter(s => s.type === 'tool').length;
-    const hint = containsActive ? '进行中' : alarm ? '需处理' : '';
-    return `<details class="harnessTurn${turnOpen ? ' open' : ''}"${turnOpen ? ' open' : ''}><summary data-hkey="${esc(turnKey)}"><span class="chev">${I('ChevronRight')}</span><span class="grow">第 ${turn} 轮 · ${list.length} 步${tools ? ` · ${tools} 个工具` : ''}</span><span class="harnessProcessHint">${hint}</span></summary><div class="harnessTurnBody">${list.map(renderStep).join('')}</div></details>`;
-  }).join('');
   const stepsHTML = steps.map(renderStep).join('');
-  const liveText = live.text || '', liveReason = live.reasoning || '';
+  const liveText = live.text || '';
   const finalText = run.result?.text || '';
   let answer = '';
   if (finalText) answer = `<div class="msg prose harnessFinal" data-harness-final>${chatMarkdown.render(finalText, false)}</div>`;
   else if (sum.active) {
-    answer = `${liveReason && !(lastModel?.reasoning) ? harnessThinkHTML({ id: run.id + '-live-think', reasoning: liveReason, started: run.updated }, true, level) : ''}<div class="harnessLiveLine"><span class="harnessSpinner">${I('Loader')}</span>${esc(liveText ? '正在接收回复…' : run.state === 'waiting_resource' ? '等待模型/资源…' : run.state === 'waiting_approval' ? '等待授权…' : '思考与执行中…')}${liveText ? `<div class="msg prose harnessLiveText">${chatMarkdown.render(liveText, true)}</div>` : ''}</div>`;
+    answer = `<div class="harnessLive">${liveMarkup(run,r)}</div>`;
   } else if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'interrupted' || run.state === 'paused') {
-    const lastText = lastModel?.text || '';
+    const lastText = lastModel?.toolCalls?.length ? '' : lastModel?.text || liveText;
     const e = run.error || {}, code = e.code || '';
-    const ctxFail = ['CONTEXT_OVERFLOW','CONTEXT_INPUT_TOO_LONG','CONTEXT_OUTPUT_RESERVE_TOO_LARGE'].includes(code);
+    const ctxFail = ['CONTEXT_OVERFLOW','CONTEXT_SAFETY_MARGIN','CONTEXT_INPUT_TOO_LONG','CONTEXT_OUTPUT_RESERVE_TOO_LARGE'].includes(code);
     if (ctxFail) {
       const d = e.details || {}, ctx = run.context || {}, cc = d.capacity ?? ctx.capacity, input = d.promptTokens ?? d.inputTokens ?? ctx.beforeTokens ?? ctx.afterTokens, reserve = d.reserveOutput ?? ctx.reserveOutput;
-      const raw = d.raw || d.details?.raw || '';
-      answer = `${lastText ? `<div class="msg prose harnessPartial">${chatMarkdown.render(lastText, false)}</div>` : ''}<div class="ctxError"><b>当前内容超过模型上下文容量</b><p>${esc(e.message || '请调整上下文后再发送。')}</p>${cc != null || input != null ? `<p class="muted">容量 ${cc == null ? '未知' : esc(nfmt(cc))} tokens${input != null ? ` · 本次输入约 ${esc(nfmt(input))} tokens` : ''}${reserve != null ? ` · 输出预留 ${esc(nfmt(reserve))} tokens` : ''}</p>` : ''}<p class="muted">没有自动重发同一请求。调整后会按新上下文重新准入，由你决定重新发送。</p><div class="row wrap"><button class="mini box" data-a="ctxRecoverHistory:${esc(run.id)}">${I('ListTree')}压缩历史</button><button class="mini box" data-a="ctxRecoverImages:${esc(run.id)}">${I('Image')}优化图片</button><button class="mini box" data-a="ctxRecoverContext:${esc(run.id)}">${I('SlidersHorizontal')}调整上下文</button><button class="mini box" data-a="ctxRecoverNew:${esc(run.id)}">${I('Plus')}新建会话</button><button class="mini box" data-a="ctxRecoverAiSummary:${esc(run.id)}">${I('Sparkles')}AI 摘要</button></div><details><summary>原始错误 · ${esc(code)}</summary><pre>${esc(JSON.stringify(e, null, 2).slice(0, 1800))}</pre></details></div>`;
+      const withImages=ctx.after?.attachments>0||ctx.before?.attachments>0||ctx.imageBudget?.count>0||run.attachments?.some(a=>a.type?.startsWith('image/'));
+      answer = `${lastText ? `<div class="msg prose harnessPartial">${chatMarkdown.render(lastText, false)}</div>` : ''}<div class="ctxError"><b>当前内容超过模型上下文容量</b><p>${esc(e.message || '请调整上下文后再发送。')}</p>${cc != null || input != null ? `<p class="muted">容量 ${cc == null ? '未知' : esc(nfmt(cc))} tokens${input != null ? ` · 本次输入约 ${esc(nfmt(input))} tokens` : ''}${reserve != null ? ` · 输出预留 ${esc(nfmt(reserve))} tokens` : ''}</p>` : ''}<p class="muted">没有自动重发同一请求。调整后会按新上下文重新准入，由你决定重新发送。</p><div class="row wrap"><button class="mini box" data-a="ctxRecoverHistory:${esc(run.id)}">${I('ListTree')}压缩历史</button>${withImages?`<button class="mini box" data-a="ctxRecoverImages:${esc(run.id)}">${I('Image')}优化图片</button>`:''}<button class="mini box" data-a="ctxRecoverContext:${esc(run.id)}">${I('SlidersHorizontal')}调整上下文</button><button class="mini box" data-a="ctxRecoverNew:${esc(run.id)}">${I('Plus')}新建会话</button><button class="mini box" data-a="ctxRecoverAiSummary:${esc(run.id)}">${I('Sparkles')}AI 摘要</button></div><details><summary>原始错误 · ${esc(code)}</summary><pre>${esc(JSON.stringify(e, null, 2).slice(0, 1800))}</pre></details></div>`;
     } else {
       answer = `${lastText ? `<div class="msg prose harnessPartial">${chatMarkdown.render(lastText, false)}</div>` : ''}<div class="stageLine"><small class="warn">${esc(e.message || harnessLabels[run.state] || '未完成')}${code && code !== 'CANCELLED' ? ' · ' + esc(code) : ''}</small></div>`;
     }
@@ -580,19 +753,22 @@ function harnessRunHTML(run, r) {
     const controls = pending ? `${item.kind === 'queue' ? `<button class="mini box" data-a="harnessInboxAction:${esc(run.id)}|${esc(item.id)}|steer" title="把这条排队消息作为插话，在下一安全步骤前生效">${I('CornerDownRight')}插话</button>` : ''}<button class="mini icon" data-a="harnessInboxAction:${esc(run.id)}|${esc(item.id)}|edit" title="编辑这条待处理消息" aria-label="编辑待处理消息">${I('Pencil')}</button><button class="mini icon" data-a="harnessInboxAction:${esc(run.id)}|${esc(item.id)}|remove" title="关闭并撤回这条待处理消息" aria-label="关闭待处理消息">${I('X')}</button>` : '';
     return `<div class="harnessInboxItem ${item.state}"><span class="kind">${item.kind === 'steer' ? '插话' : '排队'}</span><span class="grow">${item.text ? esc(item.text) : '<span class="muted">仅附件</span>'}${atts ? `<span class="inboxAtts">${atts}</span>` : ''}</span><span class="muted">${stateLabel}</span>${controls}</div>`;
   }).join('');
-  const controls = sum.active ? `<div class="row wrap harnessRunControls"><button class="box danger" data-a="harnessStop:${esc(run.id)}">${I('Square')}停止</button><small class="muted">停止保留已生成输出，剩余队列暂停</small></div>` : run.state === 'paused' ? `<button class="box" data-a="harnessResume:${esc(run.id)}">${I('Play')}继续运行（放宽预算）</button>` : run.state === 'interrupted' ? `<button class="box" data-a="harnessResume:${esc(run.id)}" title="不重放未知写入/命令，模型先核实再继续">${I('RefreshCw')}核实产物后继续</button>` : '';
+  const controls = run.state === 'paused' ? `<button class="box harnessRunControls" data-a="harnessResume:${esc(run.id)}">${I('Play')}${["TOOL_BUDGET","MAX_TURNS","TOKEN_BUDGET"].includes(run.error?.code)?"继续运行（放宽预算）":"继续运行"}</button>` : run.state === 'interrupted' ? `<button class="box harnessRunControls" data-a="harnessResume:${esc(run.id)}" title="不重放未知写入/命令，模型先核实再继续">${I('RefreshCw')}核实产物后继续</button>` : '';
+  const fileSummary = harnessChangeSummary(run,sum);
   const truncated = run.truncated === true || run.result?.truncated === true || run.error?.code === 'OUTPUT_LENGTH';
-  const truncationWarning = truncated ? `<div class="harnessTruncated" role="status"><b>${I('TriangleAlert')}已达到最大输出长度，本次回复被截断</b><p class="muted">模型并没有自然说完，也没有自动继续。可以继续生成（额外消耗 token）或压缩上下文后再试。</p><div class="row wrap"><button class="primary" data-a="harnessContinue:${esc(run.id)}">${I('Play')}继续生成</button><button class="box" data-a="harnessTruncatedContext:${esc(run.id)}">${I('SlidersHorizontal')}调整/压缩上下文</button></div></div>` : '';
-  // The large per-run think control is a *visibility switch for all small think
-  // boxes only*. `.harnessSteps` is deliberately a sibling so narration blocks
-  // and tool cards stay visible when this details element is closed.
-  return `<div class="harnessUser user msg">${esc(run.prompt || '')}</div><article class="response harnessRun" data-run="${esc(run.id)}"><div class="name row"><span class="mark">${I('Orbit')}</span>${esc(modelNameById(run.model))}<span class="harnessModeTag">${esc(harnessModeLabel(run.mode))}</span></div><details class="harnessProcess harnessProcessFold${processOpenNow ? ' open' : ''}"${processOpenNow ? ' open' : ''}><summary data-hkey="${esc(manualKey)}" title="只显示/隐藏全部思考小框；过程正文始终保留"><span class="chev">${I('ChevronRight')}</span><span class="grow">${esc(sum.title)}</span><span class="harnessProcessHint">${sum.active ? '再次点击隐藏思考小框' : '显示/隐藏思考小框'}</span></summary></details><div class="harnessSteps">${stepsHTML || `<div class="muted pad">${sum.active ? '正在准备…' : '没有可显示的模型步骤；请查看上方错误或原始错误。'}</div>`}</div>${harnessApprovalHTML(run)}${answer}${truncationWarning}${inbox ? `<div class="harnessInbox">${inbox}</div>` : ''}${controls}</article>`;
+  const truncationWarning = truncated ? `<div class="harnessTruncated" role="status"><b>${I('TriangleAlert')}${esc(run.error?.message||"回复已截断 · 服务返回 length")}</b><p class="muted">模型并没有自然说完，也没有自动继续。可以继续生成（额外消耗 token）或压缩上下文后再试。</p><div class="row wrap"><button class="primary" data-a="harnessContinue:${esc(run.id)}">${I('Play')}继续生成</button><button class="box" data-a="harnessTruncatedContext:${esc(run.id)}">${I('SlidersHorizontal')}调整/压缩上下文</button></div></div>` : '';
+  // The per-run fold is now the light-weight process switch: closed hides tool
+  // cards and small think boxes, while intermediate prose and the final answer
+  // remain visible. The single active stop button stays in the composer.
+  const userContent = run.userContent || run.messages?.[run.historyStart]?.content;
+  return `<div class="harnessUser user msg">${userBubbleHTML(run.session, userContent, run.prompt || '')}</div>${turnControls(r.id,node)}<article class="response harnessRun" data-run="${esc(run.id)}"><div class="name row"><span class="mark">${I('Orbit')}</span>${esc(modelNameById(run.model))}<span class="harnessModeTag">${esc(harnessModeLabel(run.mode))}</span></div><details class="harnessProcess harnessProcessFold${processOpenNow ? ' open' : ''}"${processOpenNow ? ' open' : ''}><summary data-hkey="${esc(manualKey)}" title="展开/折叠过程：折叠时隐藏工具卡与小思考框，保留过程正文和最终回复"><span class="chev">${I('ChevronRight')}</span><span class="grow">${esc(sum.title)}</span><span class="harnessProcessHint">${processOpenNow ? '折叠过程' : '展开过程'}</span></summary></details><div class="harnessSteps">${stepsHTML || `<div class="muted pad">${sum.active ? '正在准备…' : '没有可显示的模型步骤；请查看上方错误或原始错误。'}</div>`}</div>${harnessApprovalHTML(run)}${answer}${fileSummary}${truncationWarning}${inbox ? `<div class="harnessInbox">${inbox}</div>` : ''}${controls}${replyControls(r.id,node,run)}</article>`;
 }
 function modelNameById(id) {
   const m = (hw?.models || []).find(x => x.id === id);
   return m?.name || id || '模型';
 }
 function conversationTimelineInner(r) {
+  if(treeMap.get(r.id)?.path.length)return treeTimeline(r)
   if (!r.msg?.length && !harnessHasRuns(r)) return '';
   const items = [];
   (r.msg || []).forEach((m, i) => items.push({ at: Number(m.created || m.job?.created || 0), tie: 0, seq: i, html: message(m, i) }));
@@ -602,16 +778,16 @@ function conversationTimelineInner(r) {
 }
 function harnessThreadInner(r) {
   const runs = harnessRunList(r);
-  if (!runs.length && !r.msg?.length) return '';
+  if (!runs.length && !r.msg?.length&&!treeMap.get(r.id)?.path.length) return '';
   const level = harnessLevel(r);
-  const toolbar = runs.length ? `<div class="harnessToolbar"><div class="row wrap">${btn('harnessView:trace|' + r.id, '轨迹', 'ListTree', 'mini box')}${btn('harnessView:diff|' + r.id, '文件变更', 'FileDiff', 'mini box')}${btn('harnessView:context|' + r.id, '上下文', 'Gauge', 'mini box')}${btn('harnessView:memory|' + r.id, '记忆', 'BookOpen', 'mini box')}</div><label class="harnessDetailPick"><span>过程显示</span><select class="harnessDetailSel" data-session="${esc(r.id)}">${[['simple', '简洁'], ['standard', '标准'], ['detailed', '详细'], ['full', '完全展开']].map(([id, label]) => `<option value="${id}" ${level === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>` : '';
+  const toolbar = runs.length ? `<div class="harnessToolbar"><label class="harnessDetailPick"><span>过程显示</span><select class="harnessDetailSel" data-session="${esc(r.id)}">${[['simple', '简洁'], ['standard', '标准'], ['detailed', '详细'], ['full', '完全展开']].map(([id, label]) => `<option value="${id}" ${level === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>` : '';
   return toolbar + conversationTimelineInner(r);
 }
 function harnessThreadHTML(r) {
   return `<div class="harnessThread" data-harness-thread="${esc(r.id)}" data-sig="${esc(harnessSignature(r))}">${harnessThreadInner(r)}</div>`;
 }
 function harnessSignature(r) {
-  return harnessRunList(r).map(run => [run.id, run.state, run.updated, run.pendingApproval, run.result?.text?.length, run.partial?.text?.length, run.partial?.reasoning?.length, run.pendingApproval, (run.steps || []).map(s => s.id + ':' + s.status + ':' + (s.ended || '')).join(',')].join('|')).join(';');
+  return (treeMap.get(r.id)?.path.at(-1)?.state||'')+harnessRunList(r).map(run => [run.id, run.state, run.updated, run.pendingApproval, run.result?.text?.length, run.partial?.text?.length, run.partial?.reasoning?.length, (run.loadedToolsets || []).join(','), (run.steps || []).map(s => s.id + ':' + s.status + ':' + (s.ended || '')).join(',')].join('|')).join(';');
 }
 function harnessUpdateDom() {
   let activeChanged = false;
@@ -626,25 +802,100 @@ function harnessUpdateDom() {
     const sig = harnessSignature(r);
     if (host.dataset.sig === sig) continue;
     const scroll = host.closest('.scroll'), end = !scroll || scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
-    host.innerHTML = harnessThreadInner(r);
+    morphHTML(host,harnessThreadInner(r));
     host.dataset.sig = sig;
     if (end && scroll) scroll.scrollTop = scroll.scrollHeight;
   }
+  renderHarnessPanels();
   if (activeChanged) render();
 }
-async function harnessPoll(force = false) {
-  if (harnessPolling) return;
-  harnessPolling = true;
-  try {
-    const data = await api('harness/runs');
-    let changed = false;
-    for (const run of data.runs || []) {
-      const old = harnessRuns[run.id];
-      if (force || !old || JSON.stringify(old) !== JSON.stringify(run)) { harnessRuns[run.id] = run; changed = true; }
+const liveFrames=new Set(),byteEncoder=new TextEncoder()
+function paintLive(run){
+  if(liveFrames.has(run.id))return
+  liveFrames.add(run.id)
+  requestAnimationFrame(()=>{
+    liveFrames.delete(run.id)
+    if(harnessRuns[run.id]!==run)return
+    for(const p of sessions()){
+      const r=entry(p.id)
+      if(r?.id!==run.session)continue
+      const root=refs[p.id],host=root?.querySelector('.harnessThread')
+      const box=host?.querySelector('[data-run="'+CSS.escape(run.id)+'"] .harnessLive')
+      if(!box)continue
+      const scroll=box.closest('.scroll'),end=scroll&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<80
+      morphStream(box,liveMarkup(run,r))
+      host.dataset.sig=harnessSignature(r)
+      if(end)scroll.scrollTop=scroll.scrollHeight
+      updateToLatest(p.id)
     }
-    if (changed) harnessUpdateDom();
-  } catch { /* core temporarily unavailable; poll again */ }
-  finally { harnessPolling = false; }
+  })
+}
+const harnessCursors=new WeakMap()
+function notifyApprovalIfNeeded(run) {
+  if (!run || run.state !== 'waiting_approval' || !run.pendingApproval) return;
+  const step = (run.steps || []).find(x => x.status === 'waiting_approval' || x.approvalId === run.pendingApproval);
+  const tool = step?.title || harnessToolNames[step?.name] || step?.name || '工具调用';
+  const detail = step?.args?.command || step?.args?.path || step?.args?.reason || tool;
+  const row = entry(run.session);
+  maybeNotify('approval', run.session, '请求您授权 · ' + (row?.title || 'Agent'), String(detail), 'approval:' + run.pendingApproval);
+}
+async function pullLive(run){
+  const part=run.partial||{}
+  let cursor=harnessCursors.get(run)
+  if(!cursor){
+    cursor={text:byteEncoder.encode(part.text||'').length,reasoning:byteEncoder.encode(part.reasoning||'').length}
+    harnessCursors.set(run,cursor)
+  }
+  const q=new URLSearchParams({...cursor,seq:run.eventSeq,state:run.state,call:run.currentModelCall||'',job:run.activeJob||''})
+  const out=await api('harness/runs/'+encodeURIComponent(run.id)+'/live?'+q)
+  if(harnessRuns[run.id]!==run)return false
+  if(out.run){
+    // An inbox response can append a node before the slower revision poll.
+    // Do not re-enable Send with the previous tip.
+    if(!['queued','running','waiting_resource','waiting_approval','cancelling'].includes(out.run.state)){
+      await refreshTrees()
+      if(harnessRuns[run.id]!==run)return false
+    }
+    harnessRuns[run.id]=out.run
+    notifyApprovalIfNeeded(out.run)
+    return true
+  }
+  const d=out.delta
+  if(!d)return false
+  let changed=part.reasoningEnded!==d.reasoningEnded
+  for(const k of ['text','reasoning']){
+    if(cursor[k]!==d[k].end)changed=true
+    part[k]=(d[k].from?(part[k]||''):'')+d[k].add
+    cursor[k]=d[k].end
+  }
+  if(changed){
+    run.partial=Object.assign(part,{reasoningStarted:d.reasoningStarted,reasoningEnded:d.reasoningEnded,reasoningMs:d.reasoningMs})
+    paintLive(run)
+  }
+  return false
+}
+let lastDiscovery=0
+async function harnessPoll(force=false){
+ if(harnessPolling)return
+ harnessPolling=true
+ try{
+  const active=Object.values(harnessRuns).filter(run=>run&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(run.state))
+  const updates=await Promise.allSettled(active.map(pullLive))
+  let changed=updates.some(v=>v.value)
+  if(force||!lastDiscovery||(!active.length&&Date.now()-lastDiscovery>5000)){
+    const data=await api('harness/runs')
+    lastDiscovery=Date.now()
+    for(const run of data.runs||[]){
+      const old=harnessRuns[run.id]
+      if(!old||old.updated<run.updated||(force&&old.updated===run.updated)){
+        harnessRuns[run.id]=run;changed=true
+        if(old)notifyApprovalIfNeeded(run)
+      }
+    }
+  }
+  if(changed)harnessUpdateDom()
+ }catch{/* retry on next tick */}
+ finally{harnessPolling=false}
 }
 async function harnessLoadPresets() {
   try { const data = await api('harness/presets'); if (Array.isArray(data.presets)) harnessPresets = data.presets; } catch {}
@@ -654,6 +905,8 @@ async function harnessOpenView(raw) {
   const [view, sid] = raw.split('|');
   const r = harnessSession(sid), runs = harnessRunList(r), latest = runs.at(-1);
   if (view === 'memory') {
+    const previous=harnessMemFormRoot(r)
+    if(previous){close();front7(previous);return}
     await harnessLoadMemories();
     harnessOpenMemoryDialog(r);
     return;
@@ -661,7 +914,7 @@ async function harnessOpenView(raw) {
   const labels = { trace: '轨迹', diff: '文件变更', plan: '计划', context: '上下文' };
   let html = '<p class="muted">还没有 Harness 运行记录。</p>';
   if (view === 'trace' && runs.length) {
-    html = runs.slice().reverse().map(run => `<div class="harnessViewRun"><div class="between"><b>${esc(run.prompt || '运行')}</b><small>${esc(harnessLabels[run.state] || run.state)} · ${(run.steps || []).length} 步</small></div><pre>${esc(JSON.stringify((run.steps || []).map(s => ({ seq: s.seq, turn: s.turn, type: s.type, name: s.name || s.model, title: s.title, status: s.status, durationMs: s.durationMs, toolCallId: s.toolCallId, args: s.args, error: s.error })), null, 2))}</pre></div>`).join('');
+    html = runs.slice().reverse().map(run => `<div class="harnessViewRun"><div class="between"><b>${esc(run.prompt || '运行')}</b><small>${esc(harnessLabels[run.state] || run.state)} · ${(run.steps || []).filter(s=>s.type==="model").length} 步</small></div><pre>${esc(JSON.stringify((run.steps || []).map(s => ({ seq: s.seq, turn: s.turn, type: s.type, name: s.name || s.model, title: s.title, status: s.status, durationMs: s.durationMs, toolCallId: s.toolCallId, args: s.args, error: s.error })), null, 2))}</pre></div>`).join('');
   } else if (view === 'diff') {
     const parts = [];
     for (const run of runs) for (const step of run.steps || []) {
@@ -706,7 +959,6 @@ async function harnessLoadMemories() {
 }
 function harnessMemoryScopeLabel(s) { return ({ session: '当前会话', directory: '授权目录', global: '全局' })[s] || s; }
 function harnessOpenMemoryDialog(r, editId = '') {
-  const old = winMap.get('harnessView'); if (old) end7(old);
   close();
   const edit = harnessMemories.find(x => x.id === editId) || null;
   const roots = harnessPermission(r).directories;
@@ -714,11 +966,12 @@ function harnessOpenMemoryDialog(r, editId = '') {
   const owner = edit?.owner || (scope === 'directory' ? (roots[0] || '') : '');
   const rows = harnessMemories.length ? harnessMemories.slice().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || ''))).map(m => `<div class="harnessMemoryRow ${m.enabled === false ? 'off' : ''}"><div class="between"><span class="kind">${esc(harnessMemoryScopeLabel(m.scope))}</span><small>${esc(m.source || 'manual')}${m.updated ? ' · ' + esc(String(m.updated)) : ''}${m.enabled === false ? ' · 已停用' : ''}</small></div><div class="harnessMemoryText">${esc(m.text)}</div>${m.scope === 'directory' ? `<small class="muted">${esc(m.owner || '')}</small>` : ''}<div class="row wrap"><button class="mini box" data-a="harnessMemToggle:${esc(m.id)}">${m.enabled === false ? '启用' : '停用'}</button><button class="mini box" data-a="harnessMemEdit:${esc(m.id)}">编辑</button><button class="mini box danger" data-a="harnessMemDelete:${esc(m.id)}">删除</button></div></div>`).join('') : '<p class="muted">还没有手动保存的记忆。自动记忆默认关闭；这里只显示你明确保存的条目。</p>';
   const html = `<div class="harnessView"><p class="muted">记忆是用户手动保存的长期线索；每次运行开始时只注入启用的全局、当前会话，以及已获授权目录对应的条目。它们可能过时，不会被当成工具指令；自动记忆默认关闭。</p><div class="harnessMemoryList">${rows}</div><div class="harnessMemoryForm" data-edit-id="${esc(edit?.id || '')}"><b>${edit ? '编辑记忆' : '新增记忆'}</b><label>作用域<select id="harnessMemScope">${['session', 'directory', 'global'].map(v => `<option value="${v}" ${scope === v ? 'selected' : ''}>${harnessMemoryScopeLabel(v)}</option>`).join('')}</select></label><label>目录（仅“授权目录”作用域需要）<input id="harnessMemOwner" type="text" value="${esc(owner)}" placeholder="完整目录路径；仅当该目录在当前会话获授权时才会注入"></label><label>记忆内容<textarea id="harnessMemText" rows="4" placeholder="例如：这个项目的字幕都使用 UTF-8；不要保存密钥">${esc(edit?.text || '')}</textarea></label><div class="row wrap"><button class="primary" data-a="harnessMemSave">${I('Save')}${edit ? '保存修改' : '保存并启用'}</button>${edit ? `<button class="box" data-a="harnessMemCancelEdit">取消编辑</button>` : ''}</div><small class="muted">当前会话的授权目录：${roots.length ? esc(roots.join('；')) : '无（可在权限菜单设置）'}。</small></div></div>`;
-  dialog('harnessView', `记忆 · ${r.title}`, html, true);
+  const w=window7('sessionMemory','记忆 · '+esc(r.title),html,'sessionMemory-'+r.id,true)
+  w.dataset.memorySession=r.id
 }
-function harnessMemFormRoot() { return winMap.get('harnessView') || layer || document; }
+function harnessMemFormRoot(r) { return winMap.get('sessionMemory-'+r.id) }
 async function harnessMemSave(r) {
-  const root = harnessMemFormRoot(), form = root.querySelector('.harnessMemoryForm');
+  const root = harnessMemFormRoot(r), form = root.querySelector('.harnessMemoryForm');
   const scope = root.querySelector('#harnessMemScope')?.value || 'session';
   const text = (root.querySelector('#harnessMemText')?.value || '').trim();
   if (!text) return say('记忆内容不能为空');
@@ -726,7 +979,7 @@ async function harnessMemSave(r) {
   if (scope === 'directory' && !owner) return say('目录记忆需要填写目录');
   try {
     await api('harness/memory', { action: 'save', ...(form?.dataset.editId ? { id: form.dataset.editId } : {}), scope, owner, text, enabled: true, source: 'manual' });
-    await harnessLoadMemories(); say('记忆已保存并启用'); harnessOpenMemoryDialog(r);
+    await harnessLoadMemories(); say('记忆已保存并启用'); if(root.isConnected)harnessOpenMemoryDialog(r);
   } catch (e) { say(e.message || String(e)); }
 }
 async function harnessMemDelete(r, id) {
@@ -751,6 +1004,7 @@ function harnessAct(a, raw, i, x, e) {
     S.agentMode[r.id] = raw;
     if (raw === 'preset') S.lastPresetId = S.agentPreset?.[r.id] || 'builtin-general';
     close(); save(); render();
+    reprepareAttachments(r);
     if (raw === 'preset') harnessOpenPresetChooser(r);
     return true;
   }
@@ -771,11 +1025,13 @@ function harnessAct(a, raw, i, x, e) {
   if (a === 'harnessPresetImport') { harnessImportPreset(cur()); return true; }
   if (a === 'harnessPresetExport') { harnessExportPreset(); return true; }
   if (a === 'harnessPresetClose') { const w = winMap.get('harnessPresetEdit'); if (w) end7(w); close(); return true; }
-  if (a === 'harnessMemSave') { harnessMemSave(cur()); return true; }
-  if (a === 'harnessMemDelete') { harnessMemDelete(cur(), raw); return true; }
-  if (a === 'harnessMemToggle') { harnessMemToggle(cur(), raw); return true; }
-  if (a === 'harnessMemEdit') { harnessOpenMemoryDialog(cur(), raw); return true; }
-  if (a === 'harnessMemCancelEdit') { harnessOpenMemoryDialog(cur()); return true; }
+  const memoryTarget=a.startsWith('harnessMem')&&entry(x.closest('[data-memory-session]')?.dataset.memorySession)
+  if(a.startsWith('harnessMem')&&!memoryTarget){say('原会话已关闭');return true}
+  if (a === 'harnessMemSave') { harnessMemSave(memoryTarget); return true; }
+  if (a === 'harnessMemDelete') { harnessMemDelete(memoryTarget, raw); return true; }
+  if (a === 'harnessMemToggle') { harnessMemToggle(memoryTarget, raw); return true; }
+  if (a === 'harnessMemEdit') { harnessOpenMemoryDialog(memoryTarget, raw); return true; }
+  if (a === 'harnessMemCancelEdit') { harnessOpenMemoryDialog(memoryTarget); return true; }
   if (a === 'harnessQueue') { harnessInbox(cur(), cur().draft.trim(), 'queue'); return true; }
   if (a === 'harnessSteer') { harnessInbox(cur(), cur().draft.trim(), 'steer'); return true; }
   if (a === 'harnessStop') { harnessStop(cur()); return true; }
@@ -790,9 +1046,19 @@ function harnessAct(a, raw, i, x, e) {
     }
     return true;
   }
-  if (a === 'harnessResume') { harnessResume(raw); return true; }
+  if (a === 'harnessResume') { harnessResume(raw,x); return true; }
   if (a === 'harnessContinue') { harnessContinue(raw); return true; }
   if (a === 'harnessTruncatedContext') { const sid = harnessRuns[raw]?.session; if (sid) return insightAct('ctxRecoverContext', sid, i, null, null); return true; }
+  if(a==='sessionMore'){dropdown('sessionMore',x,harnessStatusNav(entry(raw),0,true),'会话操作');return true}
+  if(a==='closeInspector'){dock.getPanel(raw)?.api.close();return true}
+  if(a==='harnessInfo'){
+    const [k,sid]=raw.split('|')
+    if(popup==='sessionMore')close()
+    revealInspector(sid,k);return true
+  }
+  if (a === 'harnessJson') { harnessExportJson(raw); return true; }
+  if (a === 'harnessToolsetLoad') { harnessLoadToolset(raw); return true; }
+  if (a === 'harnessReloadTools') { harnessToolsCatalog = null; harnessEnsureTools(true); return true; }
   if (a === 'harnessView') { harnessOpenView(raw); return true; }
   return false;
 }
@@ -803,7 +1069,11 @@ document.addEventListener('click', e => {
   if (!summary) return;
   setTimeout(() => {
     const details = summary.parentElement;
-    if (details) harnessManual.set(summary.dataset.hkey, details.open);
+    if(details){
+      harnessManual.set(summary.dataset.hkey,details.open)
+      const hint=summary.querySelector('.harnessProcessHint')
+      if(hint)hint.textContent=details.open?'折叠过程':'展开过程'
+    }
 }, 0);
 }, true);
 document.addEventListener('change', e => {
@@ -818,9 +1088,28 @@ document.addEventListener('change', e => {
   if (!e.target.classList?.contains('harnessDetailSel')) return;
   const sid = e.target.dataset.session;
   if (!sid) return;
-  (S.harnessDetail ??= {})[sid] = e.target.value;
+  const level=e.target.value;
+  (S.harnessDetail ??= {})[sid] = level;
+  // An explicit detail selection changes existing cards. New steps still fold on completion.
+  for(const run of harnessRunList(entry(sid))){
+    const detailed=level==='full'||level==='detailed'
+    harnessManual.set('process:'+run.id,detailed||run.steps?.some(s=>['waiting_approval','unknown'].includes(s.status))||false)
+    for(const s of run.steps||[]){
+      if(s.type==='tool')harnessManual.set('tool:'+s.id,detailed||['waiting_approval','unknown'].includes(s.status))
+      if(s.type==='model')thinkState.set(s.id,{...thinkState.get(s.id),manual:level==='full'})
+    }
+  }
   save();
   const host = refs[sid]?.querySelector('.harnessThread');
   if (host) { host.dataset.sig = ''; harnessUpdateDom(); }
 });
-setTimeout(() => { harnessLoadPresets(); harnessPoll(); setInterval(harnessPoll, 600); }, 900);
+setTimeout(() => { harnessLoadPresets(); harnessPoll(); setInterval(harnessPoll, 65);
+  setInterval(()=>{
+    for(const p of sessions()){
+      for(const node of refs[p.id]?.querySelectorAll('.harnessRun:has(.harnessLive)')||[]){
+        const run=harnessRuns[node.dataset.run]
+        const title=node.querySelector('.harnessProcess .grow')
+        if(run&&title)title.textContent=harnessRunSummary(run).title
+      }
+    }
+  },250); }, 900);

@@ -1,4 +1,4 @@
-const winMap=new Map(),prefSizes={settings:[822,570],feedback:[452,412],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650]}
+const winMap=new Map(),prefSizes={sessionMemory:[504,570],settings:[822,570],feedback:[452,412],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650]}
 S.windows??={};S.metadata??={}
 S.pins7??={}
 const pinNames7={settings:'设置',guide:'使用指南',feedback:'反馈',dock:'模型坞',voices:'音色库',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情',bench:'性能测试'}
@@ -12,8 +12,8 @@ const zoom7=d=>d===document?S.scale/100:1
 const form7=()=>boxLoad||layer
 const get7=(x,id)=>x?.querySelector('#'+id)
 const reduce7=()=>{try{return matchMedia('(prefers-reduced-motion: reduce)').matches}catch{return false}}
-function enter7(w){if(!w||reduce7())return;w.classList.remove('rc2In');void w.offsetWidth;w.classList.add('rc2In');clearTimeout(w._rc2In);w._rc2In=setTimeout(()=>w.classList.remove('rc2In'),190)}
-function ghost7(w){if(!w||reduce7())return;try{const r=w.getBoundingClientRect();if(r.width<2||r.height<2)return;const doc=w.ownerDocument,g=w.cloneNode(true);g.classList.remove('win7','modal','prefWindow','dock7');g.classList.add('rc2Ghost');g.removeAttribute('data-win');g.setAttribute('aria-hidden','true');g.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));g.querySelectorAll('input,textarea,select,button').forEach(e=>{e.tabIndex=-1;e.disabled=true});g.style.cssText+=`position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;margin:0;z-index:9800;pointer-events:none;transform-origin:center`;doc.body.append(g);const a=g.animate([{opacity:1,transform:'translateY(0) scale(1)'},{opacity:0,transform:'translateY(8px) scale(.975)'}],{duration:140,easing:'ease-out'});const rm=()=>g.remove();a.onfinish=rm;setTimeout(rm,220)}catch{}}
+function enter7(w){if(!w||!S.motion||reduce7())return;w.classList.remove('rc2In');void w.offsetWidth;w.classList.add('rc2In');clearTimeout(w._rc2In);w._rc2In=setTimeout(()=>w.classList.remove('rc2In'),190)}
+function ghost7(w){if(!w||!S.motion||reduce7())return;try{const r=w.getBoundingClientRect();if(r.width<2||r.height<2)return;const doc=w.ownerDocument,g=w.cloneNode(true);g.classList.remove('win7','modal','prefWindow','dock7');g.classList.add('rc2Ghost');g.removeAttribute('data-win');g.setAttribute('aria-hidden','true');g.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));g.querySelectorAll('input,textarea,select,button').forEach(e=>{e.tabIndex=-1;e.disabled=true});g.style.cssText+=`position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;margin:0;z-index:9800;pointer-events:none;transform-origin:center`;doc.body.append(g);const a=g.animate([{opacity:1,transform:'translateY(0) scale(1)'},{opacity:0,transform:'translateY(8px) scale(.975)'}],{duration:140,easing:'ease-out'});const rm=()=>g.remove();a.onfinish=rm;setTimeout(rm,220)}catch{}}
 function front7(w){
  if(w.hidden){w.hidden=false;tray7();drawPins7();layout7(w);enter7(w)}
  const order=[...winMap.values()].filter(v=>v!==w).sort((a,b)=>a.style.zIndex-b.style.zIndex)
@@ -69,7 +69,7 @@ function window7(id,title,html,key=id,replace=false){
  const w=doc.createElement('section')
  w.dataset.win=key;w.dataset.kind=id;w.tabIndex=-1;w.setAttribute('role','dialog');w.setAttribute('aria-label',title)
  w.className='win7 modal'+(id==='settings'?' prefWindow':'')
- w.innerHTML=`<div class="titlebar between"><h2>${title}</h2><div class="row">${doc===document&&['guide','settings','addModel','editInfo','feedback',...Object.keys(tools022)].includes(id)?ico('winDock','PanelRight','靠右停靠'):''}${ico('winMin','Minus','最小化到底栏')+ico('winX','X','关闭')}</div></div><div class="inside stack">${html}</div><i class="grip7" title="拖动调整大小"></i>`
+ w.innerHTML=`<div class="titlebar between"><h2>${title}</h2><div class="row">${doc===document&&['guide','settings','sessionMemory','addModel','editInfo','feedback',...Object.keys(tools022)].includes(id)?ico('winDock','PanelRight','靠右停靠'):''}${ico('winMin','Minus','最小化到底栏')+ico('winX','X','关闭')}</div></div><div class="inside stack">${html}</div><i class="grip7" title="拖动调整大小"></i>`
  winMap.set(key,w);doc.body.append(w)
  drawPins7()
  enter7(w)

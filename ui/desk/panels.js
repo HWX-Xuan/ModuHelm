@@ -6,7 +6,7 @@ return `<div class="row binding"><select aria-label="绑定会话" data-binding=
 }
 function sidebar(){
  for(const k of panels('library')){
- const el=refs[k],scroll=el.querySelector('.records')?.scrollTop||0
+ const el=refs[k];if(el.querySelector('.paneConfirm'))continue;const scroll=el.querySelector('.records')?.scrollTop||0
  const active=el.ownerDocument.activeElement,keep=active&&el.contains(active)&&active.dataset.query?{start:active.selectionStart,end:active.selectionEnd}:null
  el.dataset.form=S.presentation[k]?.form||0
  const target=panelTarget(k)
@@ -14,20 +14,22 @@ function sidebar(){
   el.innerHTML=`<div class="libhead">${binding(k,true)}</div><div class="pad lost" data-lost="${k}"><b>失联</b><p>绑定的会话「${esc(target.r?.title||entry(S.bindings[k])?.title||'已不存在')}」${target.r?'当前未在窗格中打开':'已不存在'}。</p><p class="muted">在上面的绑定下拉中重新选择打开的会话，或在该会话的工具栏重新打开一份专属记录。不会自动改指向其他会话。</p></div>`
   continue
  }
- el.innerHTML=`<div class="libhead">${binding(k,true)}${comparisonTargets(k)}<div class="row"><div class="search grow">${I('Search')}<input data-query="${k}" value="${esc(queries[k])}" placeholder="搜索全部会话"></div>${ico('newpane','Plus','新建会话')}</div><div class="segments">${['全部',...types].map((t,i)=>btn('historyType:'+i,t==='音色设计'?'音色':t,'',(S.filters[k]||0)===i?'sel':'')).join('')}</div></div><div class="records"></div>`
+ el.innerHTML=`<div class="libhead">${binding(k,true)}${comparisonTargets(k)}<div class="row"><div class="search grow">${I('Search')}<input data-query="${k}" value="${esc(queries[k])}" placeholder="搜索全部会话"></div>${ico('filterRows','ListFilter','筛选与排序')}${ico('newpane','Plus','新建会话')}</div><div class="segments">${['全部',...types].map((t,i)=>btn('historyType:'+i,t==='音色设计'?'音色':t,'',(S.filters[k]||0)===i?'sel':'')).join('')}</div></div><div class="records"></div>`
  records(k);el.querySelector('.records').scrollTop=scroll
  if(keep){const input=el.querySelector('[data-query="'+CSS.escape(k)+'"]');if(input){input.focus({preventScroll:true});try{input.setSelectionRange(keep.start,keep.end)}catch{}}}
  }
  refreshTitles()
 }
 function records(k){
-const all=S.history.flat().filter(r=>(!S.filters[k]||S.filters[k]===modeOf(r)+1)&&(r.title+name(r.model)).toLowerCase().includes((queries[k]||'').toLowerCase()))
+const all=sortedRows(k,S.history.flat()).filter(r=>(!S.filters[k]||S.filters[k]===modeOf(r)+1)&&(r.title+name(r.model)).toLowerCase().includes((queries[k]||'').toLowerCase()))
 const show=r=>{let open=dock.getPanel(r.id),run=tasks.some(t=>t.row===r.id),queued=wait.some(d=>d.source?.id===r.id)
-return `<div class="record ${open?'opened':''} ${r.id===focusId?'current':''}" draggable="true" data-id="${r.id}"><button data-a="record:${r.id}" title="${types[modeOf(r)]} · ${name(r.model)} · ${open?'定位到已打开的会话':'打开会话'}"><span class="${live[r.model]?'lit':''}">${I(mi[modeOf(r)])}</span><span class="ellipsis">${esc(r.title)}<small class="recDetail">${types[modeOf(r)]} · ${name(r.model)}${r.draft?" · 草稿":""}</small></span>${run||queued?'<i class="run" title="'+(run?'任务运行中':'等待资源')+'"></i>':''}</button>${ico('rowmenu:'+r.id,'Ellipsis','会话选项')}</div>`}
+const meta=treeMap.get(r.id)||{}
+return `<div class="record ${meta.pinnedAt?"pinned":""} ${isUnread(meta)?"unread":""} ${open?'opened':''} ${r.id===focusId?'current':''}" draggable="true" data-id="${r.id}"><button data-a="record:${r.id}" title="${types[modeOf(r)]} · ${name(r.model)} · ${open?'定位到已打开的会话':'打开会话'}"><span class="${live[r.model]?'lit':''}">${I(mi[modeOf(r)])}</span><span class="ellipsis">${esc(r.title)}<small class="recDetail">${types[modeOf(r)]} · ${name(r.model)}${r.draft?" · 草稿":""}</small></span>${run||queued?'<i class="run" title="'+(run?'任务运行中':'等待资源')+'"></i>':''}</button>${ico('rowmenu:'+r.id,'Ellipsis','更多')}${ico('meta:'+(meta.archivedAt?'restore':'archive')+'|'+r.id,meta.archivedAt?'ArchiveRestore':'Archive',meta.archivedAt?'恢复':'归档')}${ico('meta:'+(meta.pinnedAt?'unpin':'pin')+'|'+r.id,'Pin',meta.pinnedAt?'取消置顶':'置顶')}</div>`}
 const part=(label,rows)=>rows.length?`<div class="eyebrow">${label}　${rows.length}</div>${rows.map(show).join('')}`:''
-refs[k].querySelector('.records').innerHTML=part('已打开',all.filter(r=>dock.getPanel(r.id)))+part('会话记录',all.filter(r=>!dock.getPanel(r.id)))||'<p class="muted">未找到会话</p>'
+refs[k].querySelector('.records').innerHTML=part('已置顶',all.filter(r=>treeMap.get(r.id)?.pinnedAt))+part('已打开',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&dock.getPanel(r.id)))+part('会话记录',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&!dock.getPanel(r.id)))||'<p class="muted">未找到会话</p>'
 }
 function go(id,k,how='auto',target){
+markOpened(id)
 const r=entry(id),p=dock.getPanel(id),old=target||dock.getPanel(S.bindings[k])||dock.getPanel(focusId)
 close()
 if(p){p.api.setActive();focusPanel(id);detached.get(id)?.w.focus();return}
@@ -44,10 +46,6 @@ if(how==='replace'&&old&&entry(old.id)){
 }
 if(how==='out')pop(id)
 render()
-}
-function rowmenu(id,k){
-const op=!!dock.getPanel(id)
-dropdown('row',refs[k].querySelector('[data-id="'+id+'"] .icon'),[['within',op?'定位会话':'新标签打开','PanelLeft'],['right','右侧分屏','Columns2'],['out','独立窗口','ExternalLink']].filter(([a])=>!op||a!=='right').map(([a,t,ic])=>btn('go:'+id+'|'+k+'|'+a,t,ic,'box')).join(''))
 }
 function params(){
 for(const k of panels('params')){
@@ -67,7 +65,7 @@ let val=S.opts[pre+label]??value,attrs='data-pref="'+pre+label+'"'
 let control=Array.isArray(options)?`<select ${attrs}>${options.map(v=>`<option ${v===val?'selected':''}>${v}</option>`).join('')}</select>`:typeof options==='number'?`<input type="range" min="0" max="${options}" step="${options<=2?0.01:1}" value="${esc(val)}" ${attrs}><input class="numInput" type="number" min="0" max="${options}" step="${options<=2?0.01:1}" value="${esc(val)}" data-num="${esc(pre+label)}" aria-label="${esc(label)} 精确数字">`:`<textarea ${attrs} rows="3">${esc(val)}</textarea>`
 return `<label class="field"><div class="between">${label}${typeof options==='number'?'<span class="num">'+esc(val)+'</span>':''}</div>${control}</label>`
 }
-let f=field4,base=[()=>f('系统提示词','用自然的中文回答。尽量简练，保留细节。'),()=>`<label>音色<select data-pref="${pre}音色">${voices.map(v=>`<option value="${esc(v.id)}" ${S.opts[pre+'音色']===v.id?'selected':''}>${esc(v.name||v.id)}</option>`).join('')||'<option>请先添加音色</option>'}</select></label>`,()=>'<p>自动识别语言 · 输出 TXT 和 SRT</p>',()=>f('音色名称','')][t]()
+ let f=field4,base=[()=>f('系统提示词',defaultSystemPromptFor(r)),()=>`<label>音色<select data-pref="${pre}音色">${voices.map(v=>`<option value="${esc(v.id)}" ${S.opts[pre+'音色']===v.id?'selected':''}>${esc(v.name||v.id)}</option>`).join('')||'<option>请先添加音色</option>'}</select></label>`,()=>'<p>自动识别语言 · 输出 TXT 和 SRT</p>',()=>f('音色名称','')][t]()
  let controls=[()=>{
   const svc=services[m]||{},isHttp=svc.source==='http'||!!svc.remote
   const base=f('温度',.7,2)+f('Top P',.95,1)+f('存在惩罚',0,2)+(()=>{const mk=pre+'最大输出';return `<label class="field"><div class="between">最大输出</div><input class="numInput" type="number" min="1" max="262144" step="1" value="${esc(S.opts[mk]??'')}" placeholder="未设置（省略）" data-pref="${mk}" aria-label="最大输出精确数字"></label>`})()+'<details><summary>更多采样选项</summary>'+f('停止字符串','')+f('结构化输出','关闭',['关闭','JSON'])+'</details>'

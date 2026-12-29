@@ -6,12 +6,33 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function tool(r){return (r.steps||[]).find(s=>s.type==='tool')}
 async function waitState(call,id,want,timeout=40000){const t=Date.now();let r;while(Date.now()-t<timeout){r=(await call('/api/harness/runs/'+id)).run;if(want.includes(r.state))return r;await sleep(150);}throw Error('timeout waiting '+want+'; got '+r?.state+' err '+JSON.stringify(r?.error)+' steps '+JSON.stringify((r?.steps||[]).map(s=>[s.type,s.name,s.status,s.output?JSON.stringify(s.output).slice(0,500):null])));}
 server.listen(0,'127.0.0.1',async()=>{try{await start(async({call,dir})=>{const work=path.join(dir,'workspace');fs.mkdirSync(work,{recursive:true});const model=await call('/api/models',{name:'Sandbox Probe',source:'http',base:'http://127.0.0.1:'+server.address().port+'/v1',remote:'sbx-mock'});const session='sbx1';const perm={mode:'directory',directories:[work]};
- async function startRun(session,prompt,cmd){currentCommand=cmd;const r=await call('/api/harness/runs',{session,mode:'agent',model:model.id,permission:perm,prompt,messages:[{role:'user',content:prompt}]});return r.id;}
+async function startRun(session,prompt,cmd){currentCommand=cmd;const r=await call('/api/harness/runs',{session,mode:'agent',model:model.id,permission:perm,prompt,messages:[{role:'user',content:prompt}],toolsets:['terminal']});return r.id;}
  // 1) inside write succeeds with sandbox, no approval
  let id=await startRun(session,'inside','Set-Content -Path inside.txt -Value HELLO -Encoding utf8; Get-Content inside.txt');let r=await waitState(call,id,['done','waiting_approval','failed']);console.log('inside',r.state,'err',JSON.stringify(r.error),'steps',JSON.stringify((r.steps||[]).map(s=>({type:s.type,name:s.name,status:s.status,out:s.output}))).slice(0,2500));assert.equal(r.state,'done');assert.ok(fs.readFileSync(path.join(work,'inside.txt'),'utf8').includes('HELLO'));assert.equal(tool(r).output.sandbox,'restricted-token-write-acl');assert.equal(tool(r).output.network,'not-isolated');
+ const status=await call('/api/status')
+ assert.equal(tool(r).output.elevationGuard,status.elevationGuard)
+ assert.deepEqual(tool(r).output.authorizedRoots,[work,path.join(dir,'sandbox-tmp')])
+ id=await startRun('compat','compat',String.raw`
+  Write-Output $env:USERPROFILE
+  git --version
+  python -I -c "print(6*7)"
+  New-Item -Type Directory -Path nested | Out-Null
+  Set-Content nested/test.txt -Value test
+  foreach ($p in @('.', 'nested','nested/test.txt')) {
+    (Get-Acl $p).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
+      Where-Object { $_.AccessControlType -eq 'Deny' -and $_.IdentityReference.Value -eq 'S-1-1-0' -and ([int]$_.FileSystemRights -band 64) } |
+      ForEach-Object { Write-Output "DENY $p $($_.InheritanceFlags)" }
+  }
+ `)
+ const compat=tool(await waitState(call,id,['done','failed'])).output
+ console.log('host policy',status.elevationGuard,'compat',compat.stdout,compat.stderr)
+ assert.ok(compat.stdout.includes(path.join(dir,'sandbox-tmp')))
+ assert.match(compat.stdout,/git version /)
+ assert.match(compat.stdout,/^42\r?$/m)
+ assert.deepEqual(compat.stdout.split(/\r?\n/).filter(v=>v.startsWith('DENY ')),['DENY . ContainerInherit','DENY nested ContainerInherit'])
  // 2) outside write: should be denied by sandbox; model escalates and waits approval; approve once => direct write succeeds
  const outside=path.join(dir,'outside.txt');id=await startRun('sbx2','outside',`Set-Content -Path '${outside}' -Value BAD -Encoding utf8`);r=await waitState(call,id,['waiting_approval','done','failed']);console.log('outside state',r.state,'error',r.error?.code,'step0',(JSON.stringify(tool(r)?.output)||'').slice(0,500));assert.equal(r.state,'waiting_approval');assert.equal(tool(r).output.sandboxDenied,true);assert.ok(!fs.existsSync(outside));assert.ok(r.pendingApproval);await call('/api/harness/approvals/'+r.pendingApproval,{decision:'allow_once'});r=await waitState(call,id,['done','failed']);console.log('escalated',r.state,'file?',fs.existsSync(outside),'steps',r.steps.map(s=>s.status));assert.equal(r.state,'done');assert.ok(fs.existsSync(outside));
  // 3) network metadata must honestly say not-isolated (WRITE_RESTRICTED is a write boundary)
  id=await startRun('sbx3','network',`Write-Output 'NET_CHECK'`);r=await waitState(call,id,['done','waiting_approval','failed']);const o=tool(r)?.output;console.log('network metadata',r.state,o?.network);assert.equal(o.network,'not-isolated');assert.ok(o.stdout.includes('NET_CHECK'));
- fs.writeFileSync(path.resolve('artifacts/v0.4.2/probe-sandbox.json'),JSON.stringify({ok:true,inside:true,outsideApproved:true,networkDenied:true},null,2));console.log('PASS probe-sandbox');
+ fs.writeFileSync(path.resolve('artifacts/reliability/probe-sandbox.json'),JSON.stringify({ok:true,inside:true,outsideApproved:true,networkIsolated:false},null,2));console.log('PASS probe-sandbox');
  }, '--serve');}catch(e){console.error(e);process.exitCode=1}finally{server.close()}});

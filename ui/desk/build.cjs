@@ -1,7 +1,7 @@
 const fs=require('fs'),path=require('path')
 const React=require('react'),lucide=require('lucide-react'),{renderToStaticMarkup}=require('react-dom/server')
 const read=f=>fs.readFileSync(path.join(__dirname,f),'utf8')
-const sources=['api','app','shell','panels','picker','load','events','performance','quick','control','preferences','editor','six','windows','extras','timeline7','audio','workbench','insights','harness','desktop','richdraft']
+const sources=['api','app','shell','panels','picker','load','events','performance','quick','control','preferences','cloud','editor','six','windows','extras','timeline7','audio','workbench','insights','harness','desktop','richdraft','workspace','conversations','library']
 const source=sources.map(f=>read(f+'.js')).join('\n')
 const glyphs=new Set([...require('./icons.json'),...Array.from(source.matchAll(/['"]([A-Z][A-Za-z0-9]*)['"]/g),m=>m[1])])
 const icons={}
@@ -14,7 +14,7 @@ const js='(async()=>{\n'+md+'\n'+composer+'\nconst icons='+JSON.stringify(icons)
 new Function(js)
 const katexDir=path.join(__dirname,'../../node_modules/katex/dist')
 let katexCss=fs.readFileSync(path.join(katexDir,'katex.min.css'),'utf8').replace(/url\(fonts\/([^)]+)\)/g,(_,f)=>'url(data:font/woff2;base64,'+fs.readFileSync(path.join(katexDir,'fonts',f)).toString('base64')+')')
-const css=['base','styles','six','seven','timeline7','desktop','workbench','harness'].map(f=>read(f+'.css')).join('\n')+'\n'+katexCss
+const css=['base','styles','six','seven','timeline7','desktop','workbench','harness','workspace','cloud'].map(f=>read(f+'.css')).join('\n')+'\n'+katexCss
 const logo=fs.readFileSync('icons/sails.png').toString('base64')
 const head=require('./palette.cjs')('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ModuHelm 万象坞</title><link id="sails" rel="icon" href="data:image/png;base64,'+logo+'"><style>'+css+'</style></head>')
 const body='<body><div id="app"><header id="top"></header><div id="dock"></div><footer id="foot"></footer></div><div id="layer" class="layer" hidden></div><div id="toast" class="toast" role="status" hidden></div><input id="file" type="file" hidden><audio id="audio"></audio>'

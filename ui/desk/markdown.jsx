@@ -7,9 +7,36 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import remend from 'remend'
 
+const LOCAL_IMG_EXT=/\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic)$/i
+function extractLocalPath(raw){
+  if(typeof raw!=='string')return ''
+  let s=raw.trim()
+  if(/^file:\/\//i.test(s)){
+    s=s.replace(/^file:\/\/\/?/i,'')
+    try{s=decodeURIComponent(s)}catch{}
+  }
+  if(/^[A-Za-z]:[\\/]/.test(s))return s
+  return ''
+}
+function safeUrlTransform(url){
+  if(typeof url!=='string')return ''
+  const s=url.trim()
+  if(extractLocalPath(s))return s
+  if(/^(https?:|mailto:|tel:|#|\/)/i.test(s))return s
+  return ''
+}
+const fileSvg=<svg className="lfIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>
+const imgSvg=<svg className="lfIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
 const components={
   img:({alt})=><span>{alt}</span>,
-  a:({href,children})=><span title={href}>{children}{href && href!==children?' ('+href+')':''}</span>
+  a:({href,children})=>{
+    const local=extractLocalPath(href)
+    if(local){
+      const isImg=LOCAL_IMG_EXT.test(local)
+      return <a className="localFileLink" href="#" data-local-file={local} data-local-kind={isImg?'image':'file'} title={local}>{isImg?imgSvg:fileSvg}<span>{children}</span></a>
+    }
+    return <span title={href}>{children}{href && href!==children?' ('+href+')':''}</span>
+  }
 }
 // Many OpenAI-compatible models emit LaTeX with \( \) and \[ \] delimiters.
 // remark-math only understands dollar delimiters, so translate outside code.
@@ -86,7 +113,7 @@ export function render(text,streaming=false){
   const key=streaming?'s:'+text:'f:'+text
   if(!cache.has(key)){
     if(cache.size>=64)cache.delete(cache.keys().next().value)
-    cache.set(key,renderToStaticMarkup(<Markdown remarkPlugins={[gfm,remarkMath]} rehypePlugins={[[rehypeKatex,{trust:false,strict:'ignore'}]]} components={components} skipHtml>{source}</Markdown>))
+    cache.set(key,renderToStaticMarkup(<Markdown urlTransform={safeUrlTransform} remarkPlugins={[gfm,remarkMath]} rehypePlugins={[[rehypeKatex,{trust:false,strict:'ignore'}]]} components={components} skipHtml>{source}</Markdown>))
   }
   return cache.get(key)
 }

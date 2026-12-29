@@ -41,7 +41,7 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   await card.waitFor(); assert.equal(await p.locator('.module.tokens').count(), 0, 'click must not open a dock panel directly');
   const tokenText = await card.innerText();
   assert.match(tokenText, /Token 用量/); assert.match(tokenText, /128 tok/); assert.match(tokenText, /缓存命中/); assert.match(tokenText, /33\.3%/); assert.match(tokenText, /未缓存输入/); assert.match(tokenText, /80/); assert.match(tokenText, /缓存读取/); assert.match(tokenText, /40/); assert.match(tokenText, /输出/); assert.match(tokenText, /8/); assert.doesNotMatch(tokenText, /NaN/);
-  assert.equal(await card.locator('[data-a="insightOut:tokens"]').getAttribute('title'), '移到独立窗口');
+  assert.equal(await card.locator('[data-a="insightOut:tokens"]').getAttribute('title'), '停靠到右侧');
   await pause(350);
   await p.screenshot({ path: path.join(ART, 'insights-token-card.png') });
   // Click outside closes it; clicking the same entry again also closes it.
@@ -50,7 +50,7 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
 
   // 2) Session stats card: rows mirror the reference layout and measured values stay honest.
   await sess.locator('.insightChip[data-a="insight:stats"]').click(); await card.waitFor(); const statsText = await card.innerText();
-  assert.match(statsText, /会话统计/); assert.match(statsText, /1 轮 1 步/); assert.match(statsText, /模型用时/); assert.match(statsText, /工具调用用时/); assert.match(statsText, /首 token 平均（TTFT）/); assert.match(statsText, /输出速度（TPS）/); assert.match(statsText, /tok\/s/); assert.doesNotMatch(statsText, /NaN/);
+  assert.match(statsText, /会话统计/); assert.match(statsText, /1 轮 · 1 步/); assert.match(statsText, /模型用时/); assert.match(statsText, /工具用时/); assert.match(statsText, /平均首字延迟（TTFT）/); assert.match(statsText, /输出速度（TPS）/); assert.match(statsText, /tok\/s/); assert.doesNotMatch(statsText, /NaN/);
   await p.keyboard.press('Escape'); await pause(150); assert.equal(await card.count(), 0, 'Escape closes the info card');
   await sess.locator('.insightChip[data-a="insight:stats"]').click(); await card.waitFor();
   await pause(250);
@@ -64,12 +64,19 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   await pause(250);
   await p.screenshot({ path: path.join(ART, 'insights-context-card.png') });
 
-  // 4) Real "move to separate window" button: the card closes and a real popup/window opens with the session panel.
-  assert.equal(await card.locator('[data-a="insightOut:context"]').getAttribute('aria-label'), '移到独立窗口');
-  const [popup] = await Promise.all([p.waitForEvent('popup'), card.locator('[data-a="insightOut:context"]').click()]);
+  // 4) Dock the bound inspector, then move that same panel into a separate window.
+  assert.equal(await card.locator('[data-a="insightOut:context"]').getAttribute('aria-label'), '停靠到右侧');
+  await card.locator('[data-a="insightOut:context"]').click()
+  const docked=p.locator('.module.context')
+  await docked.waitFor()
+  assert.equal(await docked.count(),1)
+  assert.equal(await docked.locator('[data-binding]').inputValue(),j.input.session)
+  const [popup] = await Promise.all([p.waitForEvent('popup'), docked.locator('[data-a^="out:"]').click()]);
   await popup.waitForSelector('.module.context'); await p.waitForFunction(() => !document.querySelector('#layer .quickBox.insightCard'), null, { timeout: 4000 });
   const ctxPanel = popup.locator('.module.context').first(); const ct = await ctxPanel.innerText();
-  assert.match(ct, /上下文管理/); assert.match(ct, /容量来源/); assert.match(ct, /手动设置/); assert.match(ct, /输出预留/); assert.match(ct, /500/); assert.doesNotMatch(ct, /NaN/);
+  assert.equal(await ctxPanel.locator('.harnessInfoPanel').getAttribute('aria-label'),'上下文管理'); assert.match(ct, /容量来源/); assert.match(ct, /手动设置/); assert.match(ct, /输出预留/); assert.match(ct, /500/); assert.doesNotMatch(ct, /NaN/);
+  assert.equal(await ctxPanel.locator('.ctxMeter').count(), 1);
+  assert.match(await ctxPanel.locator('.ctxUsageLine').innerText(), /500 tok/);
   // The existing panel interactions still work in the detached window.
   await popup.locator('.module.context [data-a="ctxPolicy"][data-p="custom"]').click(); await wait(250);
   const sessionId = j.input.session;
@@ -84,5 +91,5 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   assert.equal(await p.locator('.module.context').count(), 1, 'detached panel reattaches to the main window');
   assert.equal(requests, 1, 'info cards and detaching send no extra model requests'); assert.deepEqual(errs, []);
   console.log('PASS insights UI: click opens DSH-style tokens/stats/context cards (real usage/cache/context numbers); outside/same-entry closes; icon moves bound panel to independent window; policy click + summary edit/restore work after detach; no extra requests');
-  await browser.close(); server.close(); process.exit(0);
-}) } catch (e) { console.error(e); server.close(); process.exit(1) } });
+  await browser.close();
+}) } catch (e) { console.error(e); process.exit(1) } finally { server.close() } });

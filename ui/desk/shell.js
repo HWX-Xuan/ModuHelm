@@ -2,6 +2,8 @@ const defaults4={presentation:{},extra:{},bindings:{},owners:{},copies:{},filter
 for(const [k,v] of Object.entries(defaults4))S[k]??=v
 const root=i=>+i, kind=id=>id==='peek'?'monitor':S.extra[id]||id
 
+utilities.trace=['执行轨迹','ListTree']
+utilities.tools=['按需工具','Wrench']
 utilities.instances=['运行实例','Layers']
 utilities.stats=['会话统计','ChartNoAxesCombined']
 utilities.tokens=['Token 用量','Database']

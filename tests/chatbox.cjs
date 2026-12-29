@@ -93,7 +93,9 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   assert.equal(requests, 1, 'one real model request from the send button');
   assert.equal(lastRequest.messages.at(-1).content, question, 'request carries the composer draft');
   assert.equal(j.result.usage.total_tokens, 128); assert.equal(j.result.usage.cached_tokens, 40);
-  const ctxUsed = (j.context.afterTokens || 0) + (j.context.reserveOutput || 0);
+  assert.equal(j.context.reportedInput,120,'actual prompt tokens supersede estimate after completion');
+  assert.ok(j.context.afterTokens>0 && j.context.afterTokens!==120,'preflight estimate remains available');
+  const ctxUsed = j.context.reportedInput + (j.context.reserveOutput || 0) + j.context.safetyMargin;
   const expectedPct = Math.min(100, Math.round(ctxUsed / j.context.capacity * 100));
   const tele = sess.locator('.composeTelemetry');
   await p.waitForFunction(({ pct }) => document.querySelector('.module.session .composeTelemetry [data-a="insight:context"]')?.innerText.includes(pct + '%'), { pct: expectedPct });
@@ -105,29 +107,38 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   await pause(200); await p.screenshot({ path: path.join(ART, 'chatbox-after-send.png') });
 
   // 3) Every telemetry entry opens a real anchored card, above its trigger and
-  // overlapping the composer (approved reference), with a real detach button.
+  // overlapping the composer. Dock first, then detach the bound panel.
   const card = p.locator('#layer .quickBox.insightCard');
-  const labels = { stats: /1 轮 1 步.*模型用时.*首 token 平均（TTFT）.*输出速度（TPS）/s, tokens: /128 tok.*缓存命中.*33\.3%.*未缓存输入.*80.*缓存读取.*40.*输出.*8/s, context: /上下文已用.*500.*系统提示词.*工具定义.*对话消息/s };
+  const labels = { stats: /1 轮 · 1 步.*模型用时.*平均首字延迟（TTFT）.*输出速度（TPS）/s, tokens: /128 tok.*输出.*8.*缓存命中.*33\.3%.*未缓存输入.*80.*缓存读取.*40/s, context: /上下文已用.*500.*系统提示词.*工具定义.*对话消息/s };
   for (const k of ['stats', 'tokens', 'context']) {
     await sess.locator('.insightChip[data-a="insight:' + k + '"]').click();
     await card.waitFor();
     assert.equal(await card.evaluate((el, kind) => el.classList.contains('insightCard') && el.classList.contains('insight-' + kind), k), true, 'one card at a time, correct kind');
     const text = await card.innerText(); assert.match(text, labels[k]); assert.ok(!text.includes('NaN'));
-    assert.equal(await card.locator('[data-a="insightOut:' + k + '"]').getAttribute('aria-label'), '移到独立窗口', 'all three cards have the real move button');
+    assert.equal(await card.locator('[data-a="insightOut:' + k + '"]').getAttribute('aria-label'), '停靠到右侧', 'all three cards can dock before detaching');
     const cbx = await box(card), compB = await box(compose), chipB = await box(sess.locator('.insightChip[data-a="insight:' + k + '"]'));
     assert.ok(cbx.y + cbx.height <= chipB.y + 2, k + ' card is anchored above its telemetry entry');
     assert.ok(cbx.y < compB.y + compB.height && cbx.y + cbx.height > compB.y + 20, k + ' card overlays composer like the approved prototype');
     await pause(250); await p.screenshot({ path: path.join(ART, 'chatbox-' + k + '-card.png') });
 
-    const [popup] = await Promise.all([p.waitForEvent('popup'), card.locator('[data-a="insightOut:' + k + '"]').click()]);
-    await popup.waitForSelector('.module.' + k); await popup.waitForFunction(kind => /会话统计|Token 用量|上下文管理/.test(document.querySelector('.module.' + kind)?.innerText || ''), k);
+    await card.locator('[data-a="insightOut:' + k + '"]').click();
+    const docked = p.locator('.module.' + k);
+    await docked.waitFor();
+    assert.equal(await docked.locator('[data-binding]').inputValue(), j.input.session);
+    const [popup] = await Promise.all([p.waitForEvent('popup'), docked.locator('[data-a^="out:"]').click()]);
+    const detached = popup.locator('.module.' + k);
+    await detached.waitFor();
+    assert.equal(await detached.locator('[data-binding]').inputValue(), j.input.session);
+    assert.match(await detached.innerText(), {stats:/对话轮次/,tokens:/累计输入/,context:/容量来源/}[k]);
     await p.waitForFunction(() => !document.querySelector('#layer .quickBox.insightCard'));
     assert.equal(await p.locator('.module.' + k).count(), 0, k + ' moved out of main window');
     assert.equal(await popup.locator('.module.' + k).count(), 1, k + ' opened in its independent window');
     await popup.screenshot({ path: path.join(ART, 'chatbox-' + k + '-detached.png') });
     await popup.locator('.child > .titlebar [data-a^="back:"]').first().click();
     await p.waitForFunction(kind => !!document.querySelector('.module.' + kind), k);
-    await p.waitForFunction(kind => !document.querySelector('.module.session .compose')?.closest('#main')?.querySelector('.module.' + kind) || true, k);
+    assert.equal(await docked.count(), 1, 'one bound inspector after reattaching');
+    await docked.locator('[data-a^="closeInspector:"]').click();
+    await docked.waitFor({state:'detached'});
     await wait(150);
     assert.equal(await sess.locator('.insightChip').count(), 3, k + ' reattached without losing telemetry strip');
   }
@@ -156,5 +167,5 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   assert.ok((await benchWin.innerText()).trim().length > 0, 'moved performance-test button opens the real benchmark tool');
   assert.deepEqual(errs, []);
   console.log('PASS chatbox v0.3.4/v0.4.2: top model selector, composer controls/geometry, 性能测试 at parameter-panel end, real attachment/send/usage/context/cards/reattach, no extra requests, mode fixed after start and new-session menu has 3 modes');
-  await browser.close(); server.close(); process.exit(0);
+  await browser.close(); server.close();
 }) } catch (e) { console.error(e); server.close(); process.exit(1); } });

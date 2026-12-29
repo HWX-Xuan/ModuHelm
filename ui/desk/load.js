@@ -5,6 +5,7 @@ let advanced=false,codeMode=false,rawError='',expandBudget=false
 function initLoad(id,send=false,fast=false,source=cur(),manage=false){
  if(!services[id])return list()
  if(services[id].kind!=='chat'){choose(id);if(manage)utility('params');return}
+ if(services[id].cloud)return choose(id)
  if(services[id].source==='http'){
   if(live[id])return choose(id)
   return say(services[id].serviceDetail||'外部服务不可达，请在模型坞点击重新连接或编辑连接')
@@ -18,9 +19,9 @@ const host7=(!manage||launch?.dataset.a==='configure:'+source.id)?refs[source.id
 const old=host7?.querySelector('.sheet7')||(!host7&&winMap.get('load-'+id))
 if(old?.isConnected){close();useForm7(old);if(old.dataset.win)front7(old);return}
 boxLoad=null;unloadBack=false
-const from=(fast?S.configs[id]:S.pending[id]||(S.saved[id]||live[id]?S.configs[id]:null))||{}
+const from=(S.pending[id]||((fast||S.saved[id]||live[id])?S.configs[id]:null))||{}
 draftLoad={id,host7,source,send,manage,origin:modeOf(source),profile:0,device:'auto',socket:'auto',...from,opts:{...baseConfig(id),...from.opts},keep:!!S.saved[id]}
-if(services[id]?.basaltContext)draftLoad.opts.context=services[id].basaltContext
+if(from.opts?.context==null&&services[id]?.basaltContext)draftLoad.opts.context=services[id].basaltContext
 if(!hardware().gpus[+draftLoad.device]){draftLoad.device='auto';if(draftLoad.socket==='1')draftLoad.socket='auto'}
 advanced=codeMode=expandBudget=false;rawError=''
 if(fast&&S.configs[id])return proceed()

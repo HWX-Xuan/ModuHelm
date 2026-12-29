@@ -41,7 +41,7 @@ window.addEventListener('notice',e=>say(e.detail))
 function openTool(page){
  close()
  if(page==='settings'){
-  settingsTab=settingsPages.length-1
+  settingsTab=9
   settings(true)
   front7(winMap.get('settings'))
   return
@@ -66,9 +66,9 @@ function paintHub(w){
   const m=services[i],meta=m.metadata||{}
   const lj=jobs.find(j=>j.input.model===S.slots[i]&&j.input.kind==='load'&&['failed','cancelled','interrupted'].includes(j.state))
   const active=loadingJob(i)
-  return `<article class="modelCard" data-model="${i}"><div class="between wrap"><div class="row">${S.stars[i]?I('Pin'):dot(m.online)}<b>${name(i)}</b>${chip(modelStatus(i,true),m.online?'ok':'')}</div><div class="row">${ico('editInfo:'+i,'PenLine','编辑模型信息')+ico('hubMenu:'+i,'Ellipsis','模型操作')}</div></div>
+  return `<article class="modelCard" data-model="${i}"><div class="between wrap"><div class="row">${S.stars[i]?I('Pin'):dot(m.online)}<b>${name(i)}</b>${chip(modelStatus(i,true),m.online?'ok':'')}</div><div class="row">${m.cloud?ico('settingTab:10','Settings2','云端模型设置'):ico('editInfo:'+i,'PenLine','编辑模型信息')+ico('hubMenu:'+i,'Ellipsis','模型操作')}</div></div>
   <div class="hubFacts"><div>推理引擎<b>${esc(m.engine||'—')}</b>${m.source!=='http'&&!m.engineAvailable?'<small class="warn">'+esc(m.engineNote||'请选择兼容引擎')+'</small>':''}</div><div>权重量化<b title="${esc(m.quantSource)}">${esc(m.quant)}</b><small>${esc(m.quantSource)}</small></div><div>文件大小<b>${m.sizeMiB?(m.sizeMiB/1024).toFixed(2)+' GiB':'—'}</b></div></div>
-  <small class="modelPath">${esc(m.path||m.base||'')}${m.remote?' · '+esc(m.remote):''}</small>${m.source==='http'?'<small class="'+(m.online?'':'warn')+'">'+esc(m.serviceDetail||m.statusLabel||'')+'</small><small>由外部程序启动和管理 · ModuHelm 只连接，不加载或卸载其权重</small>':''}
+  <small class="modelPath">${esc(m.path||m.base||'')}${m.remote?' · '+esc(m.remote):''}</small>${m.cloud?'<small>通过云端 API 调用 · 发送时连接</small>':m.source==='http'?'<small class="'+(m.online?'':'warn')+'">'+esc(m.serviceDetail||m.statusLabel||'')+'</small><small>由外部程序启动和管理 · ModuHelm 只连接，不加载或卸载其权重</small>':''}
   <div class="between wrap"><small>最近使用　${recent7(i)}</small><div class="row">${m.kind==='chat'&&!m.remote?btn('instanceConf:'+i,'配置','Settings2','mini'):''}${loadButton(i)}${btn('use:'+i,'使用','ArrowRight','box')}</div></div>
    ${active&&active.state==='running'?`<div class="row wrap loadDetail"><small class="warn" data-loadstate="${i}">${esc(active.progress?.stage||'准备中')}</small>${btn('loadLog:'+active.id,'日志','FileText','mini box','查看当前加载日志')}</div>`:''}
   ${lj?`<div class="loadFailure"><small class="warn">上次加载失败（${esc(jobElapsed(lj))}）：${esc(lj.error?.message||'')}</small><div class="row wrap">${btn('retryJob:'+lj.id,'重试','RotateCcw','mini box')}${btn('retryCpuJob:'+lj.id,'纯 CPU 重试','','mini box','本次以 layers=0、ctx=2048 重试；不改变保存的配置')}${btn('load:'+i,'改配置','Settings2','mini box')}${btn('loadLog:'+lj.id,'日志','FileText','mini box','查看加载日志')}</div></div>`:''}</article>`
@@ -83,6 +83,7 @@ function batchJob(i){
 function modelStatus(i,steady=false){
  const m=services[i],j=loadingJob(i)||batchJob(i)
  if(!m)return '未登记'
+ if(m.cloud)return '云端 API'
  if(unloadingModels.has(i))return '正在卸载…'
  if(m.stateless)return m.engineAvailable===false?'引擎不可用':'按需运行'
  if(j)return j.state==='running'?(j.input.kind==='load'?(steady?(j.progress?.stage||'准备中'):'正在加载…'):steady?(j.progress?.stage||'准备中'):jobStage(j)):statuses[j.state]
@@ -101,8 +102,9 @@ function jobElapsed(j){
  return ms==null?'':(ms/1000).toFixed(1)+' 秒'
 }
 function loadingJob(i){
+ if(services[i]?.cloud)return
  return jobs.find(j=>j.input.model===S.slots[i]&&isActive(j)&&
-   (j.input.kind==='load'||(['chat','benchmark'].includes(j.input.kind)&&j.load_ms==null&&!live[i])))
+   (j.input.kind==='load'||(localChat(i)&&j.progress?.stage==='加载模型权重')))
 }
 function updateModelBars(){
  for(const p of sessions()){
@@ -114,7 +116,7 @@ function updateModelBars(){
   const label=b.querySelector('.loadState')
    label.textContent=(j||services[r.model]?.batch||unloadingModels.has(r.model))?modelStatus(r.model):''
   b.title=name(r.model)+' · '+modelStatus(r.model)
-  b.classList.toggle('busyModel',!!j)
+  b.classList.toggle('busyModel',!!loadingJob(r.model)&&j.state==='running'&&j.progress?.stage==='加载模型权重')
   b.classList.toggle('knownProgress',Number.isFinite(pct))
   b.style.setProperty('--loaded',(pct||0)+'%')
   b.setAttribute('aria-busy',String(!!j))

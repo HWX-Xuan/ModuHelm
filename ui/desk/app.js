@@ -7,6 +7,8 @@ const I=k=>icons[k]||'',btn=(a,t,i='',c='',title='')=>`<button data-a="${a}" cla
 const types=['聊天','配音','转写','音色设计'],mi=['MessageSquare','AudioLines','Captions','MicVocal']
 const models=[],catalog=[],services=[],defaults=[0,1,2,1]
 const name=i=>esc(S.alias?.[i]||models[i]?.[0]||'选择模型')
+// Only explicit session instructions are added to the model request.
+function defaultSystemPromptFor(){return ''}
 const chapters=types.map(t=>['新建'+t+'会话'])
 const newRow=(title,t)=>({title,draft:'',model:defaults[t],msg:[]})
 const key='ModuHelm-desktop-02'
@@ -41,11 +43,12 @@ function say(t){if(eventDoc.body&&!eventDoc.defaultView.closed)eventDoc.body.app
 function log(t){if(S.ui?.logs===false)return;S.memo.push(t);S.memo=S.memo.slice(-Number(S.ui.retention));save()}
 const fmt=x=>x.toFixed(1),sum=f=>Object.values(live).reduce((a,v)=>a+f(v),0)
 function meter(k,v,p,c='#729eff'){let color=p>=85?'#ffae69':c;return `<div class="meterRow ${p>=85?'hot':''}"><div class="between"><b>${k}</b><span>${v}</span></div><div class="track"><i style="width:${Math.min(p,100)}%;background:${color}"></i></div></div>`}
-function bodyHTML(){const t=S.mode,r=cur();const keep=pane.querySelector('.localMask'),oldScroll=pane.querySelector('.scroll'),oldTop=oldScroll?.scrollTop||0,wasEnd=!oldScroll||oldScroll.scrollHeight-oldScroll.clientHeight-oldTop<60,links=quickLinks(t,r);$('main').innerHTML=`<div class="paneltools between"><div class="group">${ico('lib','PanelLeft','会话历史')}<span class="short titleMode">${types[t]}</span></div>${modelTools()}<div class="group">${ico('rename','Pencil','重命名会话')}${ico('right','SlidersHorizontal','参数')}</div></div>
-<div class="scroll" id="scroll"><div class="body stream">${harnessThreadHTML(r)}${r.msg.length||harnessHasRuns(r)?'':'<div class="empty"><h2>新建'+types[t]+'会话</h2><p class="muted">'+(t===2?'选择本地音频或视频文件开始转写。':t===1?'选择音色后输入文案，或打开多角色配音。':t===3?'输入声音描述，在参数面板填写试音句。':'选择模型，输入第一条消息。')+'</p></div>'}</div></div>
-<div class="body composer"><button class="toLatest" id="toLatest" data-a="toLatest" hidden>↓ 回到最新</button><div class="compose">${attachmentChip(r)}${draftFieldHTML(r,t)}<div class="composeToolbar"><div class="composeTools">${ico('attach','Plus','添加图片或附件')}${t===0?harnessModeButton(r):`<button class="composeMode" data-a="models" title="选择模型 · Ctrl+L">${I(mi[t])}<span>${types[t]}</span>${I('ChevronDown')}</button>`}${harnessPermissionButton(r)}</div><div class="composeEnd">${r.sending||tasks.some(j=>j.row===r.id)?btn('stopStream','','Square','primary send','停止生成'):harnessActive(r)?btn('harnessStop:'+harnessLatestActive(r).id,'','Square','primary send','停止生成'):btn('send','','ArrowUp','primary send','发送')}</div></div></div>${harnessActiveBar(r)}<div class="composeTelemetry">${insightEntries(r)}</div>${links?`<div class="subtext">${links}</div>`:''}</div>`
+function bodyHTML(){const t=S.mode,r=cur();const keep=pane.querySelector('.localMask'),oldScroll=pane.querySelector('.scroll'),oldTop=oldScroll?.scrollTop||0,wasEnd=!oldScroll||oldScroll.scrollHeight-oldScroll.clientHeight-oldTop<60,links=quickLinks(t,r);$('main').innerHTML=`<div class="paneltools between"><div class="group">${ico('lib','PanelLeft','会话历史')}${t===0?'':`<span class="short titleMode">${types[t]}</span>`}${harnessStatusNav(r,t)}</div>${modelTools()}<div class="group">${ico('rename','Pencil','重命名会话')}${ico('right','SlidersHorizontal','参数')}</div></div>
+<div class="scroll" id="scroll"><div class="body stream">${harnessThreadHTML(r)}${treeMap.get(r.id)?.path.length||r.msg.length||harnessHasRuns(r)?'':'<div class="empty"><h2>新建'+types[t]+'会话</h2><p class="muted">'+(t===2?'选择本地音频或视频文件开始转写。':t===1?'选择音色后输入文案，或打开多角色配音。':t===3?'输入声音描述，在参数面板填写试音句。':'选择模型，输入第一条消息。')+'</p></div>'}</div></div>
+<div class="body composer"><button class="toLatest" id="toLatest" data-a="toLatest" title="回到最新" aria-label="回到最新" hidden>${I('ArrowDown')}</button><div class="compose">${attachmentChip(r)}${draftFieldHTML(r,t)}<div class="composeToolbar"><div class="composeTools">${ico('attach','Plus','添加文件或图片')}${t===0?harnessModeButton(r):`<button class="composeMode" data-a="models" title="选择模型 · Ctrl+L">${I(mi[t])}<span>${types[t]}</span>${I('ChevronDown')}</button>`}${harnessPermissionButton(r)}</div><div class="composeEnd">${t===0?effortPicker(r):''}${r.sending||tasks.some(j=>j.row===r.id&&!j.internal)?btn('stopStream','','Square','primary send','停止生成'):harnessActive(r)?btn('harnessStop:'+harnessLatestActive(r).id,'','Square','primary send','停止生成'):btn('send','','ArrowUp','primary send','发送')}</div></div></div>${harnessActiveBar(r)}<div class="composeTelemetry">${insightEntries(r)}</div>${links?`<div class="subtext">${links}</div>`:''}</div>`
 if(keep)pane.append(keep)
 mountDraftField(r,t)
+watchSessionBar(pane)
 if(wasEnd||!oldScroll)$('scroll').scrollTop=$('scroll').scrollHeight;else $('scroll').scrollTop=oldTop;updateToLatest(r.id)
 }
 
@@ -122,14 +125,7 @@ function panelTarget(id){
  return {r:c&&entry(c.id)?c:null,lost:false}
 }
 function title(id){
- const r=entry(id);if(r)return label(id)+' · '+r.title
- const kd=kind(id)
- if(['params','library','stats','tokens','context'].includes(kd)){
-  const t=panelTarget(id),base=utilities[id]?.[0]||label(id),b=S.bindings[id]||''
-  if(t.lost)return base+' · 失联'+(entry(b)?' · '+entry(b).title:'')
-  if(!t.r)return base
-  return base+' · '+((b&&b!=='new')?(S.owners[id]===b?'专属 ':'固定 '):'跟随 ')+t.r.title+' · '+name(t.r.model)
- }
+ const r=entry(id);if(r)return r.title||label(id)
  return label(id)
 }
 function refreshTitles(){
@@ -158,7 +154,7 @@ function toggleSessionTool(sessionId,kd,detach=false){
  const base=['params','library','stats','tokens','context'].includes(kd)?kd:'library',id=base+'_'+makeId()
  S.extra[id]=kd;utilities[id]=utilities[base]||utilities.library;S.bindings[id]=sessionId;S.owners[id]=sessionId
  const anchor=dock.getPanel(sessionId)||sessions()[0]||dock.panels[0]
- const compact=compactDock()&&kd==='params'
+ const compact=kd==='params'&&refs[sessionId]?.clientWidth<655
  if(compact)add(id,anchor,'within')?.api.setActive()
  else add(id,anchor,kd==='library'?'left':'right',kd==='params'?285:kd==='library'?250:310)?.api.setActive()
  render()
@@ -169,9 +165,10 @@ const row=entry(id);if(!row)return
 S.mode=S.history.findIndex(l=>l.includes(row));S.tab[S.mode]=S.history[S.mode].indexOf(row);focusId=id;pane=refs[id]
 }
 function focusPanel(id){
+markOpened(id)
 if(!entry(id)||!refs[id]||id===focusId)return
 if(quickAnchor&&popup==='models')close()
-point(id);search='';sidebar();params();save()
+point(id);search='';sidebar();params();renderInsights();save()
 }
 function route(e){eventDoc=e.target.ownerDocument||document;
 const el=e.target.closest?.('[data-panel]')
@@ -183,20 +180,26 @@ holder.className='holder';holder.append(el);let id
 return {element:holder,init(p){id=p.api.id;el.className='module '+(utilities[id]?kind(id):'session');el.dataset.panel=id;refs[id]=el
 if(id==='library')el.innerHTML='<div id="libtop"></div><div id="history"></div>'
 if(utilities[id])el.id=id
-},dispose(){if(refs[id]===el){watchChart.unobserve(el);freeze.delete(id);hoverPerf.delete(id);editPerf.delete(id);back(id);delete refs[id]}}}
+},dispose(){if(refs[id]===el){barObserver.unobserve(el);watchChart.unobserve(el);freeze.delete(id);hoverPerf.delete(id);editPerf.delete(id);back(id);delete refs[id]}}}
 }
 function headerTools(group){
 const el=document.createElement('div');el.className='panelbuttons'
 function op(kind){
 let p=group.activePanel;if(!p)return
 if(kind==='zoom'){if(p.api.isMaximized())p.api.exitMaximized();else p.api.maximize();return}
+if(kind==='tabs'){
+ const rows=group.panels.map(tab=>btn('locateTab:'+tab.id,'<span class="ellipsis">'+esc(title(tab.id))+'</span>',p.id===tab.id?'Check':'PanelTop',p.id===tab.id?'sel':'',esc(title(tab.id)))).join('')
+ dropdown('tabList',el.querySelector('[data-a=tabHeader]'),'<div class="stack">'+rows+'</div>','本组标签')
+ layer.querySelector('.sel')?.scrollIntoView({block:'nearest'})
+ return
+}
 if(kind==='more'){const id=p.id
 dropdown('tools',el.querySelector('[data-a=moreHeader]'),`<div class="stack">${[
 ['zoom','最大化 / 还原','Maximize2'],['float','在界面内浮动','AppWindow'],['out','移到独立窗口','ExternalLink'],['splitR','靠右停靠','Columns2'],['splitB','靠下停靠','Rows2'],['join','合并成标签页','PanelsTopLeft'],['dismiss','关闭此面板','X']].map(([k,t,ic])=>btn('panel:'+k,t,ic,'box')).join('')}</div>`,'窗口操作');staged=p;return}
 }
-el.innerHTML=ico('zoomHeader','Maximize2','最大化 / 还原')+ico('moreHeader','Ellipsis','窗口选项')
+el.innerHTML=ico('tabHeader','List','本组标签')+ico('zoomHeader','Maximize2','最大化 / 还原')+ico('moreHeader','Ellipsis','窗口选项')
 el.onpointerdown=e=>e.stopPropagation()
-el.onclick=e=>{e.stopPropagation();op(e.target.closest('button')?.dataset.a==='zoomHeader'?'zoom':'more')}
+el.onclick=e=>{e.stopPropagation();const action=e.target.closest('button')?.dataset.a;if(action)op(action==='zoomHeader'?'zoom':action==='tabHeader'?'tabs':'more')}
 return {element:el,init(){},dispose(){}}
 }
 function panelOp(op,p){
@@ -270,8 +273,13 @@ else pane=null
  chrome();sidebar();params();updateModelBars()
  try{renderInsights()}catch(e){console.error(e)}
  refreshTitles()
- if(quickAnchor&&!quickAnchor.isConnected)close()
+ if(quickAnchor&&!quickAnchor.isConnected&&popup?.startsWith('insight-')){
+ const next=refs[insightCardSession]?.querySelector('[data-a="insight:'+popup.slice(8)+'"]')
+ if(next){quickAnchor=next;next.setAttribute('aria-expanded','true');locateQuick()}
+}
+if(quickAnchor&&!quickAnchor.isConnected)close()
 restoreDraft7(activeDraft)
+requestAnimationFrame(refreshLocators)
  if(!sessions().length&&refs.params)refs.params.innerHTML='<div class="pad muted">选择一个会话查看参数。</div>'
  updateAudioPlayers()
  save()
@@ -299,6 +307,7 @@ p.api.setActive();point(r.id);search='';close();render()
 }
 function utility(k,toggle=false){
 if(S.lock)return say('布局已锁定')
+if(isInspector(k))return revealInspector(focusId,k)
 const p=dock.getPanel(k)
 if(p){if(toggle)p.api.close();else p.api.setActive();return}
 const anchor=dock.getPanel(focusId)||sessions()[0]||dock.panels[0]
@@ -471,7 +480,7 @@ layer=node('layer');toast=node('toast')
 for(const id of ['params','library','monitor'])fallback[id]=document.createElement('div')
 bind(document)
 dock=DV.createDockview(node('dock'),{theme:DV.themeDark,createComponent:component,createRightHeaderActionComponent:headerTools,createWatermarkComponent(){const el=document.createElement('div');el.innerHTML=btn('newpane','新建窗口','Plus','box');return{element:el,init(){},dispose(){}}}})
-dock.onDidActivePanelChange(e=>{if(!building&&e.panel)focusPanel(e.panel.id)})
+dock.onDidActivePanelChange(e=>{if(!building&&e.panel){focusPanel(e.panel.id);syncInspectorButtons()}})
  dock.onDidLayoutChange(()=>{track();if(dDragging&&S.viewName===presets[1])recordDIntent();scheduleDReflow()})
  new ResizeObserver(()=>requestAnimationFrame(()=>{if(S.viewName===presets[1])scheduleDReflow()})).observe(node('dock'))
  node('dock').addEventListener('pointerdown',e=>{
@@ -523,6 +532,7 @@ case 'preset':close();restore(raw);break
  case 'utility':close();if(['library','params','monitor'].includes(raw)&&panels(raw).length)duplicate(panels(raw)[0],placement==='within'?(raw==='library'?'left':'right'):placement,undefined,false);else utility(raw);break
  case 'right':{const sid=x.closest('.module.session')?.dataset.panel;if(sid)toggleSessionTool(sid,'params');else utility('params',true);break}
  case 'lib':{const sid=x.closest('.module.session')?.dataset.panel;if(sid)toggleSessionTool(sid,'library');else utility('library',true);break}
+case 'locateTab':close();dock.getPanel(raw)?.api.setActive();focusPanel(raw);break
 case 'panel':panelOp(raw,staged);break
 case 'retryOut':close();pop(raw);break;case 'back':back(raw);break
  case 'pinWin':togglePin7(raw);break

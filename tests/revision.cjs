@@ -24,15 +24,39 @@ start(async({base,call,dir,token,pause})=>{
  await p.waitForSelector('.module.session')
  if(native)await el('native:hide').locator('svg').waitFor()
  assert.equal(await p.locator('.module.params').count(),0)
- const draft=p.locator('.session textarea').first()
+ const draft=p.locator('.session #draft').first()
  await draft.fill('保留草稿')
  await el('newpane').click({modifiers:['Control']})
  await pause(160)
- assert.equal(await p.locator('.dv-tab').filter({hasText:/^聊天/}).count(),2)
+ assert.equal(await p.locator('.dv-tab').filter({hasText:/^新建聊天会话/}).count(),2)
  await p.keyboard.press('Control+w')
  await pause(270)
- assert.equal(await draft.inputValue(),'保留草稿')
+ assert.equal(await draft.innerText(),'保留草稿')
  console.log('PASS: default, Ctrl+click and Ctrl+W')
+ const sid=await draft.evaluate(e=>e.closest('.module.session').dataset.panel)
+ await act('harnessInfo:context|'+sid)
+ const inspector=p.locator('.module.context')
+ await inspector.locator('.ctxUsageHead').waitFor()
+ assert.equal(await inspector.locator('[data-binding]').inputValue(),sid)
+ assert.equal(await inspector.locator('.ctxMeter').count(),0,'no fake capacity before a request')
+ if(native){
+  const childPromise=p.context().waitForEvent('page',{timeout:10000})
+  await inspector.locator('[data-a^="out:"]').click()
+  const child=await childPromise
+  child.on('pageerror',e=>errors.push(e.message))
+  const detached=child.locator('#childpanel .module.context')
+  await detached.locator('.ctxUsageHead').waitFor({timeout:10000})
+  assert.equal(await detached.locator('[data-binding]').inputValue(),sid)
+  const closed=child.waitForEvent('close',{timeout:8000})
+  await child.locator('#childhost .titlebar [data-a^="back:"]').first().click()
+  await closed
+  await inspector.waitFor()
+  assert.equal(await inspector.locator('[data-binding]').inputValue(),sid)
+  console.log('PASS: native context pop-out and reattachment')
+ }
+ await inspector.locator('[data-a^="closeInspector:"]').click()
+ await inspector.waitFor({state:'detached'})
+ assert.equal(await draft.innerText(),'保留草稿')
  await act('settings')
  await el('winX',win('settings')).locator('svg').waitFor()
  const header=win('settings').locator('.titlebar').first(), r=await header.boundingBox()
@@ -72,12 +96,17 @@ start(async({base,call,dir,token,pause})=>{
   await dismiss('load-0')
  }
  await dismiss('dock')
- await draft.evaluate(el=>{
+ await draft.evaluate(async el=>{
   const dt=new DataTransfer()
-  dt.items.add(new File(['preview'],'image.png',{type:'image/png'}))
+  const canvas=document.createElement('canvas')
+  canvas.width=canvas.height=12
+  const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+  dt.items.add(new File([png],'image.png',{type:'image/png'}))
   el.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}))
  })
+ await p.waitForFunction(()=>document.querySelector('.attachThumb img')?.naturalWidth===12)
  await act('removeFile')
+ await p.locator('.attachThumb').waitFor({state:'detached'})
  for(const k of ['bench','voices','synth','asr','jobs']){
   if(k==='bench'){await act('right');await p.locator('.module.params .paramsPerf [data-a="tool:bench"]:visible').click()}
   else if(k==='jobs'){await act('tasks');await act('tool:jobs')}

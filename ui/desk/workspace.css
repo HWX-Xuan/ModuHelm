@@ -1,0 +1,297 @@
+/* Shared desktop surfaces. Keep the six original palettes and user zoom. */
+:root {
+ --ui:var(--ui-face,"Noto Sans SC"),"Noto Sans SC","Source Han Sans SC",system-ui,sans-serif;
+ --mono:var(--code-face,"Cascadia Mono"),"Cascadia Mono",Consolas,var(--ui);
+ --ink:var(--p5,#e6eaf2);
+ --raised:color-mix(in srgb,var(--panel) 88%,var(--ink) 5%);
+ --edge:color-mix(in srgb,var(--line) 88%,var(--ink));
+ --wash:color-mix(in srgb,var(--accent) 11%,var(--panel));
+ font-family:var(--ui);
+}
+body,#dock,.dv-tab,.workTool,button,input,select,textarea,.win7,.quickBox{font-family:var(--ui)}
+body :is(pre,code,kbd,samp,.jobLog,.modelPath,.harnessCode),.module.session .compose .draftEditor :is(pre,code){font-family:var(--mono)}
+button:focus-visible,summary:focus-visible,.record:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+body :is(button,input,textarea,select){transition:background-color .13s,border-color .13s,color .13s}
+body :is(button.box:not(.modelbtn),input:not([type=range],[type=checkbox]),select,textarea){border-color:var(--edge);background:var(--lighter);border-radius:7px}
+body button.box:hover{background:var(--wash);border-color:var(--accent)}
+body :is(.sel,button.box.sel,.record.current){background:var(--active);color:var(--accent);border-color:transparent}
+#top,#foot,.module .paneltools{background:var(--panel);border-color:var(--line)}
+#top .brand b{font-size:16px;letter-spacing:-.35px}
+#top .row,#top .brand{gap:6px}
+#top .viewName{background:var(--lighter);color:var(--ink)}
+#top button,#foot button{border-radius:7px}
+#dock .dv-tab{flex:0 0 auto;min-width:74px;max-width:216px;font-size:13px}
+#dock .dv-tab.dv-active-tab{box-shadow:inset 0 2px var(--accent);color:var(--ink)}
+#dock .dv-tabs-and-actions-container{background:var(--panel)}
+#dock .dv-tabs-container{overflow-x:auto;scrollbar-width:none}
+.module.library,.module.params,.module:is(.context,.stats,.tokens,.trace,.tools){background:var(--panel);color:var(--ink)}
+.module .record{border-radius:7px;min-height:38px;margin:2px 0}
+.module .record button,.module .records .eyebrow,.module .binding select,.module.params label{font-size:13px}
+.module .record.current{box-shadow:inset 2px 0 var(--accent)}
+.module :is(.libhead,.phead){border-color:var(--line)}
+.module .binding{gap:2px;min-width:0}
+.module .binding select{padding:6px;background:transparent!important;border-color:transparent!important;min-width:0;text-overflow:ellipsis}
+.module .binding select:hover{background:var(--lighter)!important}
+.module .binding select option{background:var(--panel);color:var(--ink)}
+/* Position the picker relative to each individual session. */
+.module.session .paneltools{position:relative;flex:none;height:48px;min-height:48px;padding:6px;gap:4px;overflow:hidden}
+.module.session .paneltools>.group{gap:3px;flex:none;min-width:0}
+.module.session .paneltools .pick{position:absolute;left:var(--pick-left,40%);gap:4px;flex-wrap:nowrap;white-space:nowrap}
+/* Keep the original boxed picker, sizing both ends equally around the name. */
+.module.session .paneltools .pick>.modelbtn{display:grid;grid-template-columns:17px minmax(0,1fr) 17px;flex:none;width:var(--pick-width,clamp(176px,40cqw,412px));min-width:0;max-width:none;gap:7px;align-items:center;padding:6px 12px;font:13px/1.55 var(--ui)}
+.module.session .paneltools .pick>.modelbtn:hover,.module.session .paneltools .pick>.modelbtn[aria-expanded=true]{background:#242c39;border-color:#668bca}
+.paneltools .modelbtn b{font-weight:600;text-align:center;min-width:0}
+.paneltools .modelbtn .dot{justify-self:start}
+.paneltools .modelbtn .loadState:empty{display:none}
+.module.session .paneltools .pick>.modelbtn:has(.loadState:not(:empty)){height:42px;grid-template-rows:19px 16px;row-gap:0;padding-block:2px}
+.paneltools .modelbtn .loadState:not(:empty){grid-area:2/1/3/4;max-width:100%;color:var(--muted);font-size:12px;text-align:center;line-height:16px}
+.paneltools .modelbtn>svg{grid-area:1/3/2/4;justify-self:end}
+.module.session .paneltools .pick>button:not(.modelbtn),.paneltools .icon{height:30px;padding:4px 6px;min-width:28px;background:transparent;border-color:transparent;color:var(--muted)}
+.module.session .paneltools .pick>button:not(.modelbtn):hover{background:var(--lighter);color:var(--ink)}
+.paneltools .harnessNavBtn{font-size:13px;gap:5px;padding:5px 7px}
+.paneltools .harnessNavBtn svg{width:15px;height:15px}
+.paneltools .harnessNavBtn span{display:inline}
+.paneltools .harnessStatusNav>.icon{display:none}
+.paneltools[data-density=tight] .harnessNavBtn{padding-inline:3px;gap:3px}
+.paneltools:is([data-density=icons],[data-density=mini]) :is(.harnessNavBtn span,.titleMode,.statelessChip,.pick>.chip){display:none}
+.paneltools:is([data-density=icons],[data-density=mini]) .pick>button:not(.modelbtn){font-size:0;gap:0}
+.paneltools:is([data-density=icons],[data-density=mini]) .pick>button:not(.modelbtn) svg{display:block;width:16px}
+.paneltools[data-density=mini] .harnessStatusNav>.icon{display:inline-flex}
+.paneltools[data-density=mini] :is(.harnessNavBtn,[data-a=rename]){display:none}
+.module.session .body.stream,.module.session .body.composer{width:min(92%,880px);max-width:880px;margin-inline:auto}
+.module.session .body.composer{padding-bottom:12px}
+.module.session .body.stream{padding-inline:0}
+.module.session .response .name{color:var(--ink);font-size:14px;font-weight:600}
+.module.session .response .mark{background:var(--wash);color:var(--accent);border-radius:7px}
+.module.session .msg,.module.session .prose,.module.session .compose :is(.draftEditor,.draftPlaceholder,textarea){font-size:16px;line-height:1.7;color:var(--ink)}
+.module.session .msg.user{padding:10px 15px;background:var(--active);border-radius:14px 14px 4px 14px;max-width:86%}
+.module.session .prose table{margin:14px 0;max-width:100%;font-size:14px}
+.module.session .prose :is(th,td){border-color:var(--line);padding:7px 12px;text-align:left}
+.module.session .prose th{background:var(--panel)}
+.module.session .compose{background:var(--panel);border:1px solid var(--edge);border-radius:14px;box-shadow:0 3px 16px #0001}
+.module.session .compose:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--wash)}
+.module.session .compose .draftPlaceholder{color:var(--muted)}
+.module.session .compose :is(.composeMode,.composeTools>button){border-radius:7px;border-color:transparent;background:transparent;color:var(--muted);font-size:13px}
+.module.session .compose .composeTools>button:hover{background:var(--lighter);color:var(--ink)}
+.module.session .compose .send{box-shadow:none;border-radius:9px}
+.module.session .composeTelemetry{justify-content:center;gap:6px;flex-wrap:wrap}
+.module.session .composeTelemetry .insightChip{font-size:13px;min-height:28px;color:var(--muted);font-variant-numeric:tabular-nums}
+.module.session .composeTelemetry .insightChip:is(:hover,[aria-expanded=true],.sel){background:var(--wash);color:var(--accent)}
+@container(max-width:625px){
+ .module.session .composeTelemetry .tmSub{display:none}
+ .module.session .composeTelemetry{gap:1px}
+ .module.session .composeTelemetry .insightChip{padding-inline:4px;font-size:12px}
+ .module.session .composeTools{flex-wrap:wrap;min-width:0}
+}
+body .quickBox,body .win7,body .modelMenu{border:1px solid var(--edge);background:var(--panel);border-radius:12px;box-shadow:0 12px 36px #0003,0 2px 8px #0002;color:var(--ink)}
+body .quickBox.agentModes{width:168px;min-width:0;padding:6px!important}
+body .quickBox.harnessPerm{width:264px;min-width:0}
+.harnessPermMenu .permOptText{display:flex!important;flex-direction:column;gap:1px;min-width:0}
+.harnessPermMenu .permOptText b{font-size:13px;font-weight:500;color:inherit}
+.harnessPermMenu .permOptText small{font-size:11.5px;color:var(--muted);line-height:1.35;white-space:normal}
+body .quickBox:is(.sessionMore,.tools){width:188px;min-width:0;padding:6px}
+.quickBox.outputLimit{width:315px;padding:14px}.outputLimit label{display:grid;gap:8px}.outputLimit .actions{margin-top:10px}
+#dock .dv-groupview:not(:has(.dv-tab:nth-child(2))) [data-a=tabHeader]{display:none}
+.quickBox.tabList{width:265px;min-width:0;padding:6px;overflow:auto}
+.quickBox.tabList button{max-width:100%;justify-content:flex-start}
+.quickBox.tabList .stack{gap:2px}
+.quickBox .harnessMenuHead{display:grid;gap:2px;padding:5px 8px 8px}
+.quickBox .harnessMenuHead small{font-size:12px;color:var(--muted)}
+.quickBox .harnessMenuItem,.quickBox:is(.sessionMore,.tools) .stack button{justify-content:flex-start;min-height:33px;font-size:13px;padding:5px 9px;gap:8px;border-radius:6px;background:transparent;border-color:transparent}
+.quickBox .harnessMenuItem.sel{background:var(--active);color:var(--accent)}
+.quickBox:is(.sessionMore,.tools) .stack button:hover{background:var(--lighter)}
+.quickBox.tools [data-a="panel:dismiss"]{border-top:1px solid var(--line);color:var(--red)}
+body .quickBox.models{width:742px;padding:12px;gap:10px}
+.quickBox.models .choice{border:1px solid transparent;border-radius:8px;padding:10px;grid-template-columns:minmax(0,2.2fr) 1fr 1fr .85fr;gap:12px;font-size:13px}
+.quickBox.models .choice b{font-size:14px;color:var(--ink)}
+.quickBox.models .choice small{color:var(--muted);font-size:12px}
+.quickBox.models .choice:is(.highlight,:hover){background:var(--wash);border-color:var(--edge)}
+.quickBox.models .choice .cap{background:var(--lighter);color:var(--accent);font-size:12px}
+@media(max-width:675px){.quickBox.models .choice{grid-template-columns:1fr auto;gap:5px}.quickBox.models .choice>span{display:block;white-space:normal;overflow-wrap:anywhere}}
+body .quickBox.insightCard{width:352px;background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:14px 16px;color:var(--ink)}
+.insightCard .icHead{padding-bottom:9px;border-bottom:1px solid var(--line)}
+.insightCard .icHeadRight{gap:4px}
+.insightCard .icHeadRight button{width:24px;height:24px;padding:3px;color:var(--muted)}
+.insightCard .icRule{display:none}
+.insightCard .icHero{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0}
+.insightCard .icHero b{font-size:18px;letter-spacing:0}
+.insightCard .icTitle,.insightCard .icVal,.insightCard .icHero b{color:var(--ink)}
+.insightCard .icRow{font-size:13px;min-height:26px;font-variant-numeric:tabular-nums}
+.insightCard .icFoot{font-size:12px;line-height:1.65;border-top:1px solid var(--line);padding-top:10px;color:var(--muted)}
+.splitMetric,.insightCard .icBar{height:6px;display:flex;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0;background:var(--line)}
+.splitMetric i:first-child,.insightCard .icBar i{background:var(--accent)}
+.splitMetric i+i{background:var(--green)}
+
+/* Docked tools and non-modal windows */
+.module:is(.context,.trace,.tools,.stats,.tokens){display:block;min-width:0;overflow:hidden}
+.module :is(.harnessInfoPanel,.insightPanel){height:100%;width:100%;position:static;display:block;padding:0;box-shadow:none;border:0;border-radius:0;overflow:auto;background:var(--panel);color:var(--ink);font-size:14px}
+.inspectionBar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:2px;background:var(--panel);padding:7px;border-bottom:1px solid var(--line)}
+.inspectionBar .binding{flex:1}
+.inspectionBar .icon{padding:4px;width:25px;height:28px;flex:none}
+.inspectionBar .icon svg{width:15px;height:15px}
+.module .insightPanel>:not(.inspectionBar){margin:14px}
+.module .harnessInfoPanel .hxBody{padding:15px;overflow:visible}
+.module .hxBody :is(.ctxManage,.ctxManageSection,.ctxManageMeta,.hxToolsBlock,.hxTraceRun,.hxToolCard,.ctxBars){gap:9px;font-size:14px}
+.module .hxBody :is(.ctxMiniNote,.ctxPolicyDesc,.ctxManageFoot,.ctxBudgetFacts,.ctxBarRow,small,.hxMiniNote,.ctxManageMeta small,.ctxSectionHead small,.hxChip,.hxIntro small,.hxToolCard small,.ctxHistorySection p){font-size:13px;line-height:1.6;color:var(--muted)}
+.module .hxBody :is(.ctxManageMeta b,.ctxManageSection>b,.hxIntro b,.hxBlockTitle b,.hxToolTop b,.ctxSectionHead b,.ctxBarRow b){font-size:14px;color:var(--ink)}
+.module .hxBody :is(.ctxBudgetCard,.hxToolCard,.hxTraceStep,.ctxVersion,.hxIntro,.hxToolsBlock){background:var(--lighter);border-color:var(--line);border-radius:8px;padding:11px}
+.module .hxBody :is(.ctxBudgetCard,.ctxPolicyRow,.ctxSectionHead,.ctxBudgetFacts,.hxToolTop,.ctxManageTop){display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.module .hxBody .ctxPolicyRow,.module .hxBody .ctxBudgetCard{row-gap:8px}
+.module .hxBody .ctxPolicyRow{margin:8px 0}
+.module .hxBody button.mini,.quickBox.ctxBudget button{font-size:13px;padding:5px 8px;min-height:30px;border-radius:6px}
+.module .hxBody button.mini[aria-pressed=true]{background:var(--active);color:var(--accent);border-color:transparent}
+.module .hxBody :is(.ctxManageSection,.ctxHistorySection){border-top:1px solid var(--line);padding-top:12px}
+.module.session :is(.harnessProcessFold,.harnessDetailPick,.harnessProcessFold summary,.harnessDetailSel,.harnessModeTag,.harnessToolCard,.harnessToolbar select,.harnessProcessHint){font-size:13px}
+.module.session .harnessToolbar{margin-block:6px 14px}
+.module.session .harnessProcessFold{background:transparent;border-color:var(--line)}
+.module.session :is(.ctxError,.harnessTruncated){border:1px solid color-mix(in srgb,var(--amber) 40%,var(--line));border-left:3px solid var(--amber);background:var(--panel);padding:15px;line-height:1.65;border-radius:8px}
+.win7 .titlebar{background:var(--panel);border-color:var(--line);min-height:42px}
+.win7 .prefNav{background:var(--bg);padding:10px;gap:3px}
+.win7 .prefNav button{font-size:14px;padding:8px 12px;gap:10px;min-height:36px}
+.win7 .prefPane{padding:20px 24px;background:var(--panel);font-size:14px}
+.win7 .prefPane h2{font-size:16px;margin-bottom:12px}
+.win7 .prefRow{min-height:50px;gap:12px;padding:10px 0;border-color:var(--line);flex-wrap:wrap}
+.win7 .prefRow small{font-size:13px;display:block}
+.win7 .prefRow :is(input[type=text],select){width:min(204px,100%)}
+.win7 .prefRow input[type=checkbox]{appearance:none;width:34px;height:19px;padding:2px;background:var(--edge);border:0;border-radius:20px;cursor:pointer}
+.win7 .prefRow input[type=checkbox]::before{content:'';display:block;width:15px;height:15px;border-radius:50%;background:white;box-shadow:0 1px 3px #0003;transition:transform 140ms ease-out}
+.win7 .prefRow input:checked{background:var(--accent2)}
+.win7 .prefRow input:checked::before{transform:translateX(15px)}
+.win7 .hubTop{padding:12px 14px;border-bottom:1px solid var(--line)}
+.win7 .hubList{gap:12px;padding:14px;background:var(--bg)}
+.win7 .modelCard{background:var(--panel);padding:16px;border-color:var(--line);border-radius:10px;gap:12px}
+.win7 .modelCard:hover{border-color:var(--edge)}
+.win7 .modelCard .hubFacts{background:var(--lighter);padding:10px;border-radius:7px;gap:12px;font-size:13px}
+.win7 .modelCard .hubFacts b{font-size:14px}
+.win7 .harnessView{font-size:14px;line-height:1.7}
+.win7 :is(.harnessMemoryForm,.harnessMemoryRow,.workTool .card,.workTool .sheet7,.workTool .form,.workTool .line){background:var(--lighter);border:1px solid var(--line);border-radius:9px;padding:14px}
+.win7 .workTool :is(input,textarea,select){background:var(--bg);color:var(--ink);border-color:var(--edge);font-size:14px}
+.win7 .workTool :is(label,small),.win7 .harnessMemoryForm :is(label,small){font-size:13px}
+.win7 .workTool :is(h2,h3){font-size:16px}
+.module:is(.jobs,.monitor,.instances,.timeline){background:var(--bg);font-variant-numeric:tabular-nums}
+.module:is(.jobs,.monitor,.instances,.timeline) :is(.card,.sheet7,.perfBlock,.piece){border-radius:8px;background:var(--panel);border-color:var(--line)}
+.module:is(.jobs,.monitor,.instances,.timeline) :is(.mini,small,.chip){font-size:12px}
+.module.params :is(.segment,.segments,.tabs) button{font-size:13px}
+body.still *,body.still *::before,body.still *::after{transition:none!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+/* Task and resource views share the same hierarchy as the session inspectors. */
+.queueHead{position:sticky;top:0;z-index:1;background:var(--panel);padding:6px 8px;border-radius:7px;gap:5px}
+.queueItem{display:grid;gap:5px;padding:12px 8px;border-bottom:1px solid var(--line)}
+.queueItem b{font-weight:500;font-size:14px}
+.queueItem .between{gap:8px}
+.queueStatus{flex:none;color:var(--muted);font-size:12px}
+.queueStatus.active{color:var(--accent)}
+.queueStatus.ok{color:var(--green)}
+.queueStatus.error{color:var(--red)}
+.queueItem small{overflow-wrap:anywhere}
+.queueItem progress{accent-color:var(--accent);height:6px;width:100%}
+.queueItem .row{justify-content:flex-end}
+.module.monitor .device5{border-color:var(--line);border-radius:9px;background:var(--panel)}
+.module.monitor .device5 .devname{background:var(--lighter);border-color:var(--line);font-size:14px}
+.module.monitor .statFoot,.module.monitor .sensorExtras{font-size:12px;color:var(--muted)}
+.runtime .item{padding:13px 4px;row-gap:9px}
+.runtime .item small{margin-top:4px;font-size:13px}
+.quickBox:is(.newpane,.views,.commands,.loaded,.tasks){padding:14px;gap:12px}
+.quickBox .cols .box,.quickBox.views .card{justify-content:flex-start;background:var(--lighter);color:var(--ink);border-color:transparent;min-height:36px}
+.quickBox .cols .box:hover,.quickBox.views .card:hover{border-color:var(--accent);background:var(--wash)}
+.quickBox .cols .box svg,.quickBox.views .card svg{color:var(--accent)}
+.module.session .localMask{background:color-mix(in srgb,var(--bg) 55%,transparent)}
+.module.session .localMask>section,.module.session .sheet7 .modal{background:var(--panel);border:1px solid var(--edge);border-radius:12px;box-shadow:0 10px 35px #0003}
+.localMask .actions,.sheet7 .actions{border-top:1px solid var(--line);padding-top:12px;flex-wrap:wrap}
+.localMask .actions button,.sheet7 .actions button{min-height:32px}
+.module.session .harnessRun>.harnessProcess.harnessProcessFold .harnessProcessHint{font-size:12px;opacity:1}
+
+.module :is(.ctxBudgetFacts,.ctxSectionHead){line-height:1.7}
+.module .hxBody .ctxBudgetFacts{column-gap:12px}
+.module .hxBody .ctxBars{gap:4px}
+.module .hxBody .ctxManage>.warn:empty{display:none}
+.module .hxBody .ctxManage>.warn{font-size:13px}
+.module .hxBody .ctxManage .ctxPolicyRow .mini.box.sel{color:var(--accent)!important;background:var(--active)!important;border-color:transparent!important}
+body:not(.still) .module:is(.context,.tools,.stats,.tokens,.trace){animation:showInspector 160ms ease-out}
+@keyframes showInspector{from{opacity:.4;transform:translateX(6px)}}
+/* One compact budget summary for the dock. The composer keeps its small ring. */
+.module .hxBody .ctxManageTop{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;font-variant-numeric:tabular-nums}
+.ctxUsageHead,.ctxUsageLine{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}
+.ctxUsageHead{font-weight:500}
+.ctxUsageHead strong{font-size:19px;line-height:1.25;color:var(--accent)}
+.ctxUsageLine{font-size:13px;color:var(--muted)}
+.ctxUsageLine b{color:var(--ink);font-weight:500}
+.ctxManageTop.over :is(strong,.ctxUsageLine span){color:var(--red)}
+.ctxMeter{height:7px;overflow:hidden;border-radius:4px;background:var(--line);margin-block:2px}
+.ctxMeter span{display:flex;height:100%;overflow:hidden}
+.ctxMeter i+i{border-left:1px solid var(--panel)}
+.ctxManage i.ctxTone-system{background:var(--accent)}
+.ctxManage i.ctxTone-tools{background:rgb(181 142 246)}
+.ctxManage i.ctxTone-messages{background:var(--green)}
+.ctxManage i.ctxTone-images{background:rgb(239 144 181)}
+.ctxManage i.ctxTone-reserve{background:var(--amber)}
+.module .hxBody .ctxBars{gap:2px}
+.module .hxBody .ctxBarRow i{width:7px;height:7px;border-radius:2px}
+.module .hxBody .ctxReserveRow{padding-top:3px;margin-top:2px}
+/* A row remains readable at the default dock width. Full values live under summary. */
+.module.trace .hxBody{padding:10px 12px;container-type:inline-size}
+.traceFind{position:relative;display:block;margin-bottom:10px}
+.traceFind svg{width:15px;height:15px;color:var(--muted);position:absolute;left:9px;top:8px}
+.module.trace .traceFind input{height:31px;padding:4px 8px 4px 30px;font-size:13px;background:var(--bg);width:100%}
+.module.trace .hxRunBlock{gap:5px}
+.module.trace .hxRunHead{border:0;padding:0;gap:4px}
+.module.trace .hxRunTitle b{font-size:13px;line-height:1.6}
+.module.trace .hxRunMeta{padding:0;gap:4px 7px}
+.module.trace .hxRunMeta small{font-size:12px}
+.module.trace .hxRunMeta small:last-child{margin-left:auto}
+.traceTiming{display:grid;gap:1px;padding:4px 0;margin-block:1px 2px}
+.traceLane{display:grid;grid-template-columns:32px 1fr;align-items:center;color:var(--muted);font-size:12px;line-height:16px}
+.traceLane>div{position:relative;height:6px;border-radius:2px;background:var(--line);overflow:hidden}
+.traceLane i{display:block;position:absolute;height:100%;min-width:1px;border-radius:2px;background:var(--accent)}
+.traceLane.tool i{background:var(--amber)}
+.module.trace .hxStepList{gap:0;border-top:1px solid var(--line)}
+.module.trace .hxStep{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:0;margin:0}
+.module.trace .hxStep>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto 12px;gap:6px;margin:0;min-height:31px;padding:4px 2px;font-size:13px;line-height:20px}
+.module.trace .hxStep[open]>summary,.module.trace .hxStep>summary:hover{background:var(--wash)}
+.module.trace .hxStepIx{padding:0 4px;border-radius:4px;background:var(--wash);font-size:12px;color:var(--accent);font-weight:500}
+.module.trace .tool .hxStepIx{color:var(--amber);background:color-mix(in srgb,var(--amber) 11%,transparent)}
+.hxStepTitle b{font-weight:500}
+.hxStepTitle b:not(:empty)+span::before{content:' · '}
+.hxStepTitle b:not(:empty)+span{color:var(--muted)}
+.traceStatus{display:flex;align-items:center;white-space:nowrap;color:var(--accent);font-size:12px}
+.traceStatus svg{width:14px;height:14px;color:var(--green)}
+.hxStep:is(.error,.denied,.failed,.unknown) .traceStatus{color:var(--red)}
+.hxStep.waiting_approval .traceStatus{color:var(--amber)}
+.module.trace .hxDur{font:12px var(--mono);text-align:right;min-width:4ch}
+.module.trace .hxStepBody{padding:8px 6px 10px 9px;border:0;border-left:2px solid var(--edge);background:var(--bg);overflow-wrap:anywhere}
+.module.trace .hxPre{font:12px/1.55 var(--mono)}
+.traceMeta{font-size:12px;color:var(--muted)}
+.module.trace :is(.hxRunBlock,.hxStep,.traceNone)[hidden]{display:none}
+@container(max-width:245px){
+ .module.trace .hxStep>summary{gap:3px;grid-template-columns:auto minmax(0,1fr) auto auto}
+ .module.trace .hxStep>summary .chev{display:none}
+ .module.trace .hxRunMeta small:last-child{margin-left:0}
+}
+
+.record:not(:hover):not(:focus-within)>.icon{display:none}
+.record.pinned:not(:hover):not(:focus-within)>.icon:last-child{display:flex;opacity:1}
+.record.pinned>.icon:last-child svg{color:var(--accent)}
+.record.unread button:first-child:before{content:'';background:#639aff;border-radius:50%;width:7px;height:7px;flex:none}
+.quickBox.row,.quickBox.rowFilters{display:flex;flex-direction:column;align-items:stretch;gap:3px;min-width:186px;overflow:auto}
+.quickBox.row details summary,.quickBox.rowFilters small{cursor:pointer;padding:8px 12px}
+.quickBox.row details button{width:100%;padding-left:20px}
+.quickBox.row hr,.quickBox.rowFilters hr{width:100%;opacity:.2}
+.turnRail{position:absolute;left:6px;top:48%;transform:translateY(-50%);width:28px;max-height:52%;overflow:auto;scrollbar-width:none;z-index:2;padding:4px 0}
+.turnRail button{display:flex;align-items:center;width:100%;padding:5px 2px;border:none;background:none;cursor:pointer}
+.turnRail button:before{display:block;content:'';height:3px;width:9px;border-radius:3px;background:color-mix(in srgb,var(--muted) 52%,transparent);transition:width .16s ease,background-color .16s ease}
+.turnRail button:hover:before,.turnRail button:focus-visible:before{width:16px;background:color-mix(in srgb,var(--accent) 78%,var(--ink))}
+.turnRail button.at:before{width:22px;background:var(--accent)}
+.railPreview{
+  position:fixed;z-index:16000;width:256px;max-width:calc(100vw - 24px);padding:10px 12px;pointer-events:none;
+  border-radius:11px;background:var(--panel);border:1px solid var(--edge);
+  box-shadow:0 12px 34px #0005,0 2px 8px #0003;color:var(--ink);
+}
+.railPreviewTag{font-size:11px;color:var(--accent);font-weight:600;margin-bottom:3px}
+.railPreviewQ{display:block;font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:3px}
+.railPreviewA{margin:0;font-size:12px;line-height:1.45;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.module.session.narrowSession .composeToolbar,.module.session.narrowSession .composeTools,.narrowSession .composeTelemetry,.narrowSession .insightChip{min-width:0;gap:2px;overflow:hidden}
+.narrowSession .composeTools button,.narrowSession .insightChip span,.narrowSession .composeTools span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.narrowSession .composeEnd{flex:none}
+.narrowSession .effortTrigger{max-width:74px;padding:0 5px}
+.narrowSession .paneltools{max-width:100%;overflow:hidden}

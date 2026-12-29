@@ -1,6 +1,4 @@
-// Approval boundary regression: allow_session is scoped to tool + escalation
-// target + command prefix and only current session; prefix mismatch re-asks;
-// deny does not write. Uses real sandbox denials and real harness approvals.
+// Separate one-time approvals, atomic decisions and cancellation.
 const { start } = require('../helper.cjs');
 const http = require('node:http'), assert = require('node:assert/strict'), path = require('node:path'), fs = require('node:fs');
 let scenario = '', cmd1 = '', cmd2 = '';
@@ -37,23 +35,30 @@ server.listen(0, '127.0.0.1', async () => {
       const perm = { mode: 'directory', directories: [work] };
       async function startRun(session, prompt, command1, command2, sc) {
         scenario = sc; cmd1 = command1; cmd2 = command2;
-        return (await call('/api/harness/runs', { session, mode: 'agent', model: model.id, permission: perm, prompt, messages: [{ role: 'user', content: prompt }] })).id;
+ return (await call('/api/harness/runs', { session, mode: 'agent', model: model.id, permission: perm, prompt, messages: [{ role: 'user', content: prompt }], toolsets: ['terminal'] })).id;
       }
-      // 1) allow_session: first outside write asks; same-prefix second outside write auto-applies without another prompt in this session.
+      // Escalation never grants the next command.
       const out1 = path.join(dir, 'session-out-1.txt'), out2 = path.join(dir, 'session-out-2.txt');
       let id = await startRun('approve-session', 'session allow', `Set-Content -Path '${out1}' -Value ONE -Encoding utf8`, `Set-Content -Path '${out2}' -Value TWO -Encoding utf8`, 'session');
       let r = await waitState(call, id, ['waiting_approval', 'done', 'failed']);
       assert.equal(r.state, 'waiting_approval'); assert(!fs.existsSync(out1)); assert.equal((await call('/api/harness/approvals')).approvals.find(x => x.id === r.pendingApproval)?.scope, 'terminal:full:set-content');
-      await call('/api/harness/approvals/' + r.pendingApproval, { decision: 'allow_session' });
+      const url='/api/harness/approvals/' + r.pendingApproval;
+      await assert.rejects(call(url,{decision:'allow_session'}),/仅允许/);
+      const race=await Promise.allSettled([1,2].map(()=>call(url,{decision:'allow_once'})));
+      assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+      do {await sleep(120);r=await waitState(call,id,['waiting_approval','failed','done'])} while(url.endsWith(r.pendingApproval));
+      assert.equal(r.state,'waiting_approval');assert(!fs.existsSync(out2));
+      await call('/api/harness/approvals/'+r.pendingApproval,{decision:'allow_once'});
       r = await waitState(call, id, ['done', 'failed']);
-      assert.equal(r.state, 'done', JSON.stringify(r.error)); assert(fs.existsSync(out1)); assert(fs.existsSync(out2), 'same session+prefix auto-approved second escalation');
+      assert.equal(r.state, 'done', JSON.stringify(r.error)); assert(fs.existsSync(out1)); assert(fs.existsSync(out2), 'separate approval');
       assert.equal((r.steps || []).filter(s => s.type === 'tool').length, 4);
       // 2) same session, different command prefix -> must wait for a NEW approval.
       const out3 = path.join(dir, 'session-out-3.txt');
       id = await startRun('approve-session', 'mismatch', `Add-Content -Path '${out3}' -Value THREE -Encoding utf8`, `Add-Content -Path '${out3}' -Value THREE -Encoding utf8`, 'mismatch');
       r = await waitState(call, id, ['waiting_approval', 'done', 'failed']);
       assert.equal(r.state, 'waiting_approval', 'different command prefix must re-ask'); assert(!fs.existsSync(out3)); assert.equal((await call('/api/harness/approvals')).approvals.find(x => x.id === r.pendingApproval)?.scope, 'terminal:full:add-content');
-      await call('/api/harness/approvals/' + r.pendingApproval, { decision: 'deny' });
+      await call('/api/harness/runs/'+id+'/cancel',{});
+      await assert.rejects(call('/api/harness/approvals/'+r.pendingApproval,{decision:'allow_once'}));
       r = await waitState(call, id, ['done', 'failed', 'cancelled']);
       assert(!fs.existsSync(out3), 'deny must not write');
       // 3) new session with same prefix does NOT inherit approve-session grant.
@@ -64,7 +69,7 @@ server.listen(0, '127.0.0.1', async () => {
       await call('/api/harness/approvals/' + r.pendingApproval, { decision: 'deny' });
       r = await waitState(call, id, ['done', 'failed', 'cancelled']);
       assert(!fs.existsSync(out4), 'deny must not write'); assert(!fs.existsSync(path.join(dir, 'deny-out-2.txt')));
-      fs.writeFileSync(path.resolve('artifacts/v0.4.2/probe-sandbox-approvals.json'), JSON.stringify({ allow_session: { first: 'approved once', second_same_prefix: 'auto allowed', different_prefix: 're-asked', other_session: 'not inherited' }, deny: 'no write' }, null, 2));
+      fs.mkdirSync('artifacts/reliability',{recursive:true});fs.writeFileSync(path.resolve('artifacts/reliability/approvals.json'), JSON.stringify({ allow_once: { first: 'approved once', second_same_prefix: 're-asked', different_prefix: 're-asked', other_session: 'not inherited' }, deny: 'no write' }, null, 2));
       console.log('PASS probe-sandbox-approvals');
     });
   } finally { server.close(); }

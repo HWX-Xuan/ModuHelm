@@ -163,8 +163,14 @@ fn unsafe_member(rel: &str) -> Option<&'static str> {
 }
 /// Preflight shown to the user before any file operation. The confirm token
 /// binds the exact canonical root and file manifest (path, size, mtime).
+fn linked_component(p: &Path) -> bool {
+    p.ancestors()
+        .filter(|a| !a.as_os_str().is_empty())
+        .any(|a| fs::symlink_metadata(a).is_ok_and(|m| is_reparse(&m)))
+}
 pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
     let m = a.model(id)?;
+    ensure!(m["cloud"] != true, "请在设置中管理云端模型");
     let source = s(&m, "source").to_string();
     let mut blocked: Vec<Value> = vec![];
     let mut shared: Vec<Value> = vec![];
@@ -183,6 +189,12 @@ pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
             &mut blocked,
             "UNKNOWN_OWNERSHIP",
             "此模型没有本机路径，无法确认可删除文件".into(),
+        );
+    } else if linked_component(Path::new(s(&m, "path"))) {
+        add_block(
+            &mut blocked,
+            "REPARSE_POINT",
+            "原始目标路径包含重解析点，拒绝处理".into(),
         );
     } else {
         match Path::new(s(&m, "path")).canonicalize() {
@@ -439,6 +451,7 @@ pub async fn delete(a: &App, req: &Value) -> Result<Value> {
             Ok(meta) => {
                 meta.file_type().is_file()
                     && !is_reparse(&meta)
+                    && !linked_component(&p)
                     && p.canonicalize().ok().is_some_and(|c| c.starts_with(&root))
             }
             Err(_) => false,

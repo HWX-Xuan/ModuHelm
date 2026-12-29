@@ -1,0 +1,18 @@
+.cloudSettings{container-type:inline-size}
+.cloudSettings .cloudItem,.cloudEditor,.cloudModel{padding:14px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.cloudEditor{margin-top:12px;background:var(--lighter);gap:16px}
+.cloudEditor .segments{align-self:start;flex-wrap:wrap}
+.cloudEditor summary{cursor:pointer;font-size:13px;color:var(--accent)}
+.cloudEditor details[open]>summary{margin-bottom:12px}
+.cloudEditor input:not([type=checkbox]),.cloudEditor select{display:block;margin-top:5px;background:var(--bg);width:100%;min-width:0}
+.cloudEditor label{font-size:13px;min-width:0}
+.cloudGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cloudModel{background:var(--panel)}
+.cloudActions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:12px}
+.cloudSettings [role=status]:not(:empty){padding:12px 0}
+.effortChecksRow{grid-column:1 / -1;display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:8px;background:var(--lighter);border:1px solid var(--line)}
+.effortChecksRow[hidden]{display:none}
+.effortCheckChip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--edge);font-size:12px;cursor:pointer}
+.effortCheckChip input{width:auto;margin:0}
+.cloudCapChecks{grid-column:1 / -1;gap:12px}
+@container (max-width:440px){.cloudGrid{grid-template-columns:1fr}.cloudEditor{padding:10px}.cloudModel>.row{flex-wrap:wrap}.cloudModel>.row input{flex:1 1 130px}}

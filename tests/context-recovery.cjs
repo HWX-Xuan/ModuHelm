@@ -15,19 +15,20 @@ server.listen(0, '127.0.0.1', async () => { try { await start(async ({ base, cal
   await p.goto(base + '/#' + token); await p.waitForSelector('.module.session'); const sess = p.locator('.module.session').first();
   await sess.locator('.modelbtn').click(); await p.locator('.choice').filter({ hasText: '恢复模型' }).click(); await sess.locator('.modelbtn:has-text("恢复模型")').waitFor();
   const long = '这是一个很长的请求，用来验证输入超出上下文容量后的内联恢复和草稿保留。'.repeat(8);
-  await sess.locator('textarea').fill(long); await sess.locator('textarea').press('Enter');
+  await sess.locator('#draft').fill(long); await sess.locator('#draft').press('Enter');
   await p.waitForSelector('.ctxError', { timeout: 10000 }); const errText = await p.locator('.ctxError').innerText();
   assert.match(errText, /输入本身过长/); assert.match(errText, /管理历史/); assert.match(errText, /调整输出/); assert.match(errText, /新会话保留草稿/); assert.match(errText, /草稿已保留/);
-  assert.equal(await sess.locator('textarea').inputValue(), long, 'draft retained after rejected request');
+  assert.equal((await sess.locator('#draft').innerText()).trim(), long, 'draft retained after rejected request');
   const jobs = await call('/api/jobs'); const failed = jobs.find(j => j.state === 'failed' && j.error?.code === 'CONTEXT_INPUT_TOO_LONG'); assert(failed); const sid = failed.input.session;
   assert.equal(failed.input.messages.at(-1).content, long, 'raw request preserved on failed job');
   await p.screenshot({ path: path.join(ART, 'context-overlimit-recovery.png') });
   // Real recovery button opens the session-bound context manager.
-  await p.locator('.ctxError button').filter({ hasText: '管理历史' }).click(); await p.locator('.module.context').waitFor(); assert.match(await p.locator('.module.context').innerText(), /上下文管理/);
+  await p.locator('.ctxError button').filter({ hasText: '管理历史' }).click(); await p.locator('.module.context').waitFor(); assert.match(await p.locator('body').innerText(), /上下文管理/);
+  assert.match(await p.locator('.module.context .ctxManage').innerText(), /最近一次请求[\s\S]*历史与摘要/);
   // User raises this session's budget; draft still there, retry succeeds and only then clears it.
   await call('/api/context/policy', { scope: 'session', session: sid, policy: 'basic', limit: 5000 });
-  await sess.locator('textarea').press('Enter'); await p.waitForFunction(() => /恢复成功/.test(document.body.innerText), null, { timeout: 12000 });
-  assert.equal(await sess.locator('textarea').inputValue(), '', 'draft clears only after accepted response');
+  await sess.locator('#draft').press('Enter'); await p.waitForFunction(() => /恢复成功/.test(document.body.innerText), null, { timeout: 12000 });
+  assert.equal((await sess.locator('#draft').innerText()).trim(), '', 'draft clears only after accepted response');
   assert.deepEqual(errs, []);
   console.log('PASS context recovery UI: inline reason + actions + raw error details, draft preserved on failed request, history button opens context panel, retry after raising budget succeeds and clears draft only then');
   await browser.close(); server.close(); process.exit(0);

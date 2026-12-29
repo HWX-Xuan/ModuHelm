@@ -50,6 +50,14 @@ server.listen(0, '127.0.0.1', () => (async () => {
       assert.notDeepEqual(sent, url, 'original data URL is not sent unchanged');
       assert.deepEqual(pngDims(img), [1500, 940], 'original bytes are never modified');
       assert.deepEqual(vr.first.input.messages[0].content[1].image_url.url, url, 'raw job input keeps the original image');
+      for (const opts of [{policy:'off'}, {policy:'smart',autoRules:false}]) {
+        const blocked = 'no-resize-'+opts.policy, count=calls.length
+        await call('/api/context/policy',{scope:'session', session:blocked, limit:1000, reserveOutput:0, ...opts})
+        const blockedJob=await submit({kind:'chat',model:vm.id,session:blocked,messages:vr.first.input.messages})
+        assert.equal(blockedJob.done.state,'failed')
+        assert.equal(blockedJob.done.context.imageBudget.resized,false)
+        assert.equal(calls.length,count)
+      }
       // 2. Unknown visual profile: no invented 256, original image kept, explicit warning.
       await call('/api/context/policy', { scope: 'session', session: 'v041-unknown', limit: 1000, reserveOutput: 0 });
       const beforeUnknown = calls.length;

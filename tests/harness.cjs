@@ -126,7 +126,7 @@ function mockModel() {
       }
       if (scenario.includes('SCENARIO_CANCEL')) {
         if (!tools.length) {
-          send({ tool_calls: [call('call_sleep', 'run_terminal', JSON.stringify({ command: "Start-Sleep -Seconds 20" }))] }, 'tool_calls');
+          send({ tool_calls: [call('call_sleep', 'run_terminal', JSON.stringify({ command: "Start-Sleep -Seconds 20" })),call('never_replay','write_file',JSON.stringify({path:'replayed.txt',content:'bad'}))] }, 'tool_calls');
         } else {
           send({ content: '不应到达' }); finishSse();
         }
@@ -177,7 +177,7 @@ async function startCore(dir, port) {
     const base = 'http://127.0.0.1:' + port;
     const call = async (route, body) => {
       const r = await fetch(base + route, {
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        headers: { ...(body?{'X-ModuHelm-Management':await fs.promises.readFile('\\\\.\\pipe\\ModuHelm-admin-'+port,'utf8')}:{}), Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         ...(body ? { method: 'POST', body: JSON.stringify(body) } : {})
       });
       if (!r.ok) throw Error(await r.text());
@@ -215,8 +215,12 @@ async function main() {
       await pause(120);
     }
   };
+  // v0.4.3 loads non-base toolsets on demand in the desktop flow. This legacy
+  // backend suite exercises the tool semantics directly, so preload the three
+  // groups it already covers through the public optional `toolsets` input;
+  // permission ceilings still filter every disallowed group out.
   const run = async (body, label, pred = r => ['done', 'failed', 'cancelled', 'paused', 'interrupted'].includes(r.state)) => {
-    const r = await call('/api/harness/runs', body);
+    const r = await call('/api/harness/runs', { toolsets: ['write', 'terminal', 'moduhelm'], ...body });
     return wait(r.id, pred, label);
   };
   try {
@@ -294,6 +298,7 @@ async function main() {
     // write-boundary sandbox without a per-command approval; escalation is covered by
     // artifacts/v0.4.2/probe-sandbox*.cjs with a real outside-workspace denial.
     const tr = await call('/api/harness/runs', {
+      toolsets: ['write', 'terminal', 'moduhelm'],
       session: 's-term', model: model.id, mode: 'agent',
       permission: { mode: 'directory', directories: [work] },
       messages: [{ role: 'user', content: 'SCENARIO_TERM' }]
@@ -304,6 +309,7 @@ async function main() {
     assert.equal(trun.steps.find(s => s.type === 'tool').output.sandbox, 'restricted-token-write-acl');
     // 5) Inbox: steering is delivered before the next model call; queue waits until final answer then runs as next turn.
     const qr = await call('/api/harness/runs', {
+      toolsets: ['write', 'terminal', 'moduhelm'],
       session: 's-queue', model: model.id, mode: 'agent',
       permission: { mode: 'read', directories: [work] },
       messages: [{ role: 'user', content: 'SCENARIO_QUEUE' }]
@@ -319,6 +325,7 @@ async function main() {
     assert(qUserTexts.indexOf('steer-first') < qUserTexts.indexOf('queue-stats'), 'steer before queued turn');
     // 6) Cancel a managed sandbox terminal: execute -> stop; no approval and no extra model call.
     const cr = await call('/api/harness/runs', {
+      toolsets: ['write', 'terminal', 'moduhelm'],
       session: 's-cancel', model: model.id, mode: 'agent',
       permission: { mode: 'directory', directories: [work] },
       messages: [{ role: 'user', content: 'SCENARIO_CANCEL' }]
@@ -330,6 +337,7 @@ async function main() {
     await pause(350);
     assert.equal(mock.log.length, callsBefore, 'cancelled run does not call the model again');
     assert.equal(crun.error.code, 'CANCELLED');
+    assert.deepEqual(crun.messages.filter(m=>m.role==='tool').map(m=>m.tool_call_id),['call_sleep','never_replay']);
     // 6b) Native read-only tools through the real scheduler/state/provider data.
     r = await run({
       session: 's-native', model: model.id, mode: 'agent',
@@ -409,20 +417,37 @@ async function main() {
     assert(!memories.some(m => m.id === mDirA.id || m.id === mGlobal.id), 'deleted memories are gone');
     // 7) Restart recovery: active run is not auto-replayed and persists as interrupted.
     const rr = await call('/api/harness/runs', {
+      toolsets: ['write', 'terminal', 'moduhelm'],
       session: 's-recover', model: model.id, mode: 'agent',
-      permission: { mode: 'read', directories: [work] },
-      messages: [{ role: 'user', content: 'SCENARIO_MULTI' }]
+      permission: { mode: 'directory', directories: [work] },
+      messages: [{ role: 'user', content: 'SCENARIO_CANCEL' }]
     });
-    await wait(rr.id, x => x.state === 'running', 'recover running');
+    await wait(rr.id,x=>x.steps.some(s=>s.type==='tool'&&s.status==='running'),'interrupted terminal');
     if (core.proc.exitCode === null) core.proc.kill();
     await pause(500);
     const core2 = await startCore(dir, port);
     try {
       const rec = (await core2.call('/api/harness/runs/' + rr.id)).run;
-      assert(['interrupted', 'done'].includes(rec.state), 'persisted recovery state: ' + rec.state);
+      assert.equal(rec.state,'interrupted');
       if (rec.state === 'interrupted') {
         assert.equal(rec.error.code, 'CORE_RESTARTED');
-        await assert.rejects(() => core2.call('/api/harness/runs/' + rr.id + '/resume', {}), /confirm_unknown/);
+        const url='/api/harness/runs/'+rr.id
+        await assert.rejects(() => core2.call(url+'/resume', {}), /confirm_unknown/);
+        const responses=await Promise.allSettled([1,2].map(()=>core2.call(url+'/resume',{confirm_unknown:true})))
+        assert.equal(responses.filter(r=>r.status==='fulfilled').length,1)
+        let resumed
+        for(let i=0;i<180;i++){
+          resumed=(await core2.call(url)).run
+          if(resumed.state==='done')break
+          await pause(100)
+        }
+        assert.equal(resumed.state,'done')
+        const pairs=mock.log.at(-1).messages.filter(m=>m.role==='tool')
+        assert.deepEqual(pairs.map(m=>m.tool_call_id),['call_sleep','never_replay'])
+        assert(pairs.every(m=>m.content.includes('UNKNOWN_AFTER_RESTART')))
+        assert.equal(resumed.steps.filter(s=>s.type==='tool').length,1)
+        assert.equal(resumed.steps.find(s=>s.type==='tool').status,'unknown')
+        assert(!fs.existsSync(path.join(work,'replayed.txt')))
       }
     } finally { try { await core2.call('/api/exit', {}); } catch {} await pause(250); if (core2.proc.exitCode === null) core2.proc.kill(); }
     console.log('PASS harness: streamed multiple tool calls + paired results + Markdown/KaTeX data; permission denial; directory writes; malformed/unknown tool refusal; terminal approval + execution; steer/queue ordering; cancel does not repeat; native read tools; scoped memory CRUD/toggle/edit/delete; restart recovery');

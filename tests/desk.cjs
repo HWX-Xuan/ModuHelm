@@ -26,6 +26,7 @@ server.listen(0,'127.0.0.1',async()=>{
    const act=a=>p.locator('[data-a="'+a+'"]:visible').first().click()
    const preset=async n=>{await act('views');await act('preset:'+n);await pause(280)}
    await p.goto(base+'/#'+token)
+   assert(await p.evaluate(async()=> (await document.fonts.load('16px KaTeX_Main')).length>0),'embedded formula font loads under desktop CSP')
    await preset(1)
    for(const [width,height] of [[1280,720],[2560,1440],[3840,2160],[1500,940]]){
     await p.setViewportSize({width,height});await pause(200)
@@ -40,14 +41,15 @@ server.listen(0,'127.0.0.1',async()=>{
    await primary.locator('.modelbtn').click()
    await p.locator('.choice').filter({hasText:'本机测试'}).click()
    await primary.locator('.modelbtn:has-text("本机测试")').waitFor()
-   await secondary.locator('textarea').fill('独立草稿')
-   await primary.locator('textarea').fill('测试消息')
-   await primary.locator('textarea').press('Enter')
+   await secondary.locator('#draft').fill('独立草稿')
+   await primary.locator('#draft').fill('测试消息')
+   await primary.locator('#draft').press('Enter')
    await p.locator('.prose strong').filter({hasText:'已收到测试请求'}).waitFor().catch(async error=>{
-    console.log(await sessions.evaluateAll(arr=>arr.map(e=>[e.innerText,e.querySelector('textarea')?.value])))
+    console.log(await sessions.evaluateAll(arr=>arr.map(e=>[e.innerText,e.querySelector('#draft')?.innerText])))
     throw error
    })
-   assert.equal(await secondary.locator('textarea').inputValue(),'独立草稿')
+   assert.equal((await primary.locator('#draft').innerText()).trim(),'','accepted chat clears the composer')
+   assert.equal(await secondary.locator('#draft').innerText(),'独立草稿')
    await p.reload();await p.getByText('已收到测试请求',{exact:true}).waitFor()
    await preset(4);await p.waitForSelector('.monitor[data-style=compact]')
    await p.screenshot({path:path.join(dir,'tv.png')})
@@ -80,7 +82,7 @@ server.listen(0,'127.0.0.1',async()=>{
     assert.equal(exportJob.state,'done',JSON.stringify(exportJob.error))
     assert.match(fs.readFileSync(path.join(dir,'jobs',exportJob.id,'captions.srt'),'utf8'),/00:00:10,000/)
     const src=path.resolve(dir,'tone.wav')
-    require('node:child_process').execFileSync('D:/Tools/ffmpeg/bin/ffmpeg.exe',['-loglevel','error','-f','lavfi','-i','sine=duration=1',src],{windowsHide:true})
+    require('node:child_process').execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','sine=duration=1',src],{windowsHide:true})
     const ref=await job({kind:'reference',file:src,name:'测试',text:'tone'})
     assert.equal(ref.result.duration_s,1)
     const file=await job({kind:'audio',file:src,title:'测试背景'})

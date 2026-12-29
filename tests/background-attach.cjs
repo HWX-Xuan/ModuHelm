@@ -12,7 +12,7 @@ const mock = http.createServer((req, res) => {
 (async () => { let browser; let core, gui; let root;
   try {
     await new Promise(r => mock.listen(0, '127.0.0.1', r));
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-bg-')); const PORT = 20200 + Math.floor(Math.random() * 400), DBG = 20600 + Math.floor(Math.random() * 400); const base = 'http://127.0.0.1:' + PORT, exe = path.resolve(process.env.BIN || 'target/debug/moduhelm.exe');
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-bg-')); const [PORT, DBG] = await require('./ports.cjs')(2); const base = 'http://127.0.0.1:' + PORT, exe = path.resolve(process.env.BIN || 'target/debug/moduhelm.exe');
     core = cp.spawn(exe, ['--serve'], { env: { ...process.env, MODUHELM_HOME: root, MODUHELM_PORT: String(PORT) }, windowsHide: true, stdio: 'ignore' });
     let token; for (let i = 0; i < 150 && !(token = fs.existsSync(path.join(root, 'token')) && fs.readFileSync(path.join(root, 'token'), 'utf8').trim()); i++) await pause(100); assert(token, 'headless core token created');
     const call = async (m, p, body) => { const r = await fetch(base + p, { method: m, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw Error(JSON.stringify(j)); return j; };
@@ -29,6 +29,7 @@ const mock = http.createServer((req, res) => {
     let done; for (let i = 0; i < 120; i++) { done = await call('GET', '/api/jobs/' + job.id); if (!['queued', 'running', 'waiting'].includes(done.state)) break; await pause(100) }
     assert.equal(done.state, 'done', JSON.stringify(done.error)); assert.equal(done.result.text, '后台任务完成'); assert.equal(done.input.session, 'background-session'); assert.equal(done.id, job.id);
     const interrupted = (await call('GET', '/api/jobs')).filter(j => j.error?.message?.includes('interrupted')); assert.equal(interrupted.length, 0, 'no job marked interrupted by GUI attach');
+    await page.locator('[data-a="record:background-session"]').first().click()
     await page.waitForFunction(() => /后台任务完成/.test(document.body.innerText), null, { timeout: 12000 });
     await page.screenshot({ path: path.join(ART, 'background-attach.png') });
     // Attached GUI window controls must reach the viewer process (not fail with 不在桌面应用中).
@@ -48,7 +49,7 @@ const mock = http.createServer((req, res) => {
     assert.equal(closeRes.s, 200); assert.equal(closeRes.b.ok, true);
     let closed = false; for (let i = 0; i < 50 && !closed; i++) { await pause(100); try { closed = !(await child.evaluate(() => true)); } catch { closed = true; } } assert.ok(closed, 'child closed via proxied action');
     assert.equal(await page.evaluate(() => document.body.innerText.includes('不在桌面应用中')), false, 'no attach-mode window error');
-  const st = await call('GET', '/api/state'); assert.equal(st.version, '0.4.2');
+  const st = await call('GET', '/api/state'); assert.equal(st.version, require('../tauri.conf.json').version);
     console.log('PASS background attach (native WebView2): --serve core job running → normal second launch attaches real GUI to same core/token, job completes, result visible in GUI, not interrupted; /api/window drag/max/openChild/closeChild work via viewer local control endpoint');
     try { await call('POST', '/api/exit', {}) } catch {}
   } catch (e) { console.error(e); process.exitCode = 1; try { if (root) fs.writeFileSync(path.join(ART, 'background-attach-fail.txt'), String(e.stack || e)); } catch {} }

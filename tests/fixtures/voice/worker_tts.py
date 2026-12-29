@@ -46,7 +46,12 @@ def _wav(path, rate=16000, frames=3200):
         pass
     with wave.open(str(path), "wb") as w:
         w.setparams((1, 2, rate, frames, "NONE", ""))
-        w.writeframes(b"\x00\x01" * frames)
+        if (STATE / "test_peaks").exists():
+            # Alternating silence and variable-amplitude nonmusical test pulses.
+            from array import array
+            w.writeframes(array("h", ((1 if i % 2 else -1) * ((i // 800) % 8) * 3200 for i in range(frames))).tobytes())
+        else:
+            w.writeframes(b"\x00\x01" * frames)
 
 
 def main():

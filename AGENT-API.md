@@ -1,6 +1,12 @@
-# ModuHelm 万象坞 · Agent 接入（v0.4.2）
+# ModuHelm 万象坞 · Agent 接入（v0.3.0）
 
 > 外部 Agent 请从 [SDK/START-HERE.md](SDK/START-HERE.md) 开始：版本化 Schema、最小示例、校验命令与适配器登记/回滚。实例化接口 `GET/POST /api/instances`、参数 Schema `GET /api/params/schema`、`POST /api/params/validate`、适配器 `GET/POST /api/adapters` 自 v0.3.1 起可用。
+
+## 开发分支的本机管理授权
+
+首次启动新版 Core 会迁移应用专用数据目录的 Windows 权限并轮换旧 Bearer。请只把独立应用数据目录传给 MODUHELM_HOME。切勿指定其他程序目录或项目根目录。受限终端以 Low IL 运行，外部工作区保留原有 Windows 权限，写入受阻后只能通过单次人工审批升级。普通文件读取及网络仍未全面隔离。
+
+创建或继续 Harness 运行、编辑队列、加载工具包、审批、保存权限和预设等写操作需要 Bearer 和 X-ModuHelm-Management 两个请求头。缺少管理授权返回 403 MANAGEMENT_REQUIRED。本机同用户可信客户端通过 Windows 命名管道 `\\.\pipe\ModuHelm-admin-<端口>` 读取 64 字节 ASCII 管理凭据，限本机 Medium 及以上的当前用户和 SYSTEM。它随 Core 重启失效，只能保存在内存中。agent.cjs 与原生窗口自动获取，独立浏览器通过带 Bearer 的链接访问时没有这项权限。不得将任何凭据放进模型上下文、命令行、日志或配置文件。该能力区分本机可信调用者和受限终端，不能证明操作必定由人发起。
 
 ## 快速使用
 
@@ -312,7 +318,7 @@ Registering a declarative engine stores `probe {ok, at, detail, signature}`. `/a
 
 - When a GUI is attached to an existing `--serve` core, the viewer now supervises that core. If the core process disappears unexpectedly, the viewer starts a replacement headless core with the same `MODUHELM_HOME` and port, then reloads its main and `child_*` windows. The recovered core keeps the same token/job database and marks jobs that were running in the lost core as `interrupted` (never silently completed).
 - An intentional `POST /api/exit` writes an exit-intent marker before the core stops; the attached viewer closes itself and does **not** restart the core. A fresh core start clears that marker.
-- Normal double-click launch remains a single-process core+viewer; the supervisor only applies to the attached-viewer path. A core that is alive but hung without releasing its port is not force-killed or recovered. Recovery reloads the frontend, so unsent input in the old page may be lost. See `tests/background-recovery.cjs`.
+- Normal double-click launch remains a single-process core+viewer; the supervisor only applies to the attached-viewer path. A core that is alive but hung without releasing its port is not force-killed or recovered. Recovery reloads the frontend, so unsent input in the old page may be lost. See `docs/reports/v0.3.2.md` §6 and `tests/background-recovery.cjs`.
 
 ## v0.3.3 additions
 
@@ -321,14 +327,14 @@ Registering a declarative engine stores `probe {ok, at, detail, signature}`. `/a
 - One interactive viewer is allowed per `MODUHELM_HOME` + `MODUHELM_PORT` (named mutex). A second normal launch no longer creates a second core or viewer. It waits briefly for the existing viewer's loopback `viewer-window.json` endpoint, calls `POST /api/window {"action":"activate"}` through that authenticated endpoint, then exits with code 0. The existing page is not reloaded; its unsent draft and panels stay intact.
 - `activate` shows the main window, unminimizes it and asks Windows to bring it to the foreground (`AllowSetForegroundWindow` is called by the secondary process first, then `ShowWindow`/`SetForegroundWindow`/`SetFocus` in the owner process). Hidden-to-tray and minimized windows are supported. `state` reports the owner `pid` plus `visible`, `focused`, `minimized` and OS `foreground` (inspection is read-only; it does not activate anything).
 - A headless `--serve` core does not take the interactive lock, so a first desktop launch still attaches to it. A second launch while that attached viewer exists reuses the same viewer. An expired `viewer-window.json` / absent viewer falls back to the normal attach path. `--serve` and `--background` process modes keep their previous behavior.
-- Real WebView2 evidence: `tests/single-instance.cjs` covers both the normal core+viewer and the attached-to-headless-core cases (hidden-to-tray return shows the same PID/endpoint/draft, OS foreground/focus observed, second process exit 0, no second window). Browser UI evidence for the composer layout is in `tests/chatbox.cjs`.
+- Real WebView2 evidence: `tests/single-instance.cjs` covers both the normal core+viewer and the attached-to-headless-core cases (hidden-to-tray return shows the same PID/endpoint/draft, OS foreground/focus observed, second process exit 0, no second window). Browser UI evidence for the composer layout is in `tests/chatbox.cjs`; see `docs/reports/v0.3.3.md`.
 
 ## v0.3.4 UI follow-up
 
 - `GET /api/state` / `/api/sdk` / Agent `serverInfo` now report version `0.3.4`; no API shape or job semantics changed in this follow-up (read-only UI/theme corrections).
 - The composer and its telemetry/info cards now resolve their translucent colours from the active theme (`--ch-*` variables generated per `--pN` palette in `ui/desk/palette.cjs`), so 云白/暖砂 render light surfaces instead of fixed dark slate; all six themes were switched through the real settings window and contrast-checked by `tests/theme-chatbox.cjs`.
 - The model selector is back in the session panel toolbar (v0.3.2 placement) beside load/unload/reconnect/connect controls; there is no model selector inside the composer. The composer retains `+`, the mode button with real icon/chevron, send/stop, and telemetry below.
-- The chat-mode 性能测试 entry moved from the composer subtext to the final `.paramsPerf` block of the parameter panel and still opens the real benchmark tool window. Other modes' quick links remain. When no quick link exists the composer omits the subtext and settles lower. See `tests/chatbox.cjs`.
+- The chat-mode 性能测试 entry moved from the composer subtext to the final `.paramsPerf` block of the parameter panel and still opens the real benchmark tool window. Other modes' quick links remain. When no quick link exists the composer omits the subtext and settles lower. See `docs/reports/v0.3.4.md` and `tests/chatbox.cjs`.
 
 ## v0.4.0 Harness
 
@@ -338,7 +344,8 @@ Harness is a persistent, permission-checked tool loop behind the existing chat s
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/harness/runs` | Start a run. Body: `session`, `model` (chat model id), `mode` (`ask`/`plan`/`agent`/`preset`), `prompt` or `messages`, `permission` (see below), optional `preset`, `max_turns`, `max_tool_calls`, `max_tokens_total`, `title`. Returns the persisted run including `id` and initial state. |
+| POST | `/api/harness/runs` | Start a run. Body: `session`, `model` (chat model id), `mode` (`ask`/`plan`/`agent`/`preset`), `prompt` or `messages`, `permission` (see below), optional `preset`, `max_turns`, `max_tool_calls`, `max_tokens_total`, `title`. Returns the persisted run including ID and initial state. Duplicate IDs are rejected. Positive step, tool and cumulative token budgets are opt-in. Three consecutive tool failures or five identical calls with unchanged results pause execution. |
+| GET | `/api/harness/runs/{id}/live` | Poll with seq (eventSeq), state, call (currentModelCall), job (activeJob), reasoning and text UTF-8 byte offsets. A boundary returns run. Otherwise delta includes from, end and add for both fields, and timing in milliseconds. An empty object means no partial yet. |
 | GET | `/api/harness/runs` | List persisted runs (optional `?session=<id>`). |
 | GET | `/api/harness/runs/{id}` | Read run state, steps, messages, partial output, result, error, pending approval, inbox, usage/context metadata. |
 | GET | `/api/harness/runs/{id}/events?after=<seq>` | Ordered events with `seq > after`, plus `lastSeq` and current state; reconnect and dedupe by `seq`. |
@@ -347,7 +354,7 @@ Harness is a persistent, permission-checked tool loop behind the existing chat s
 | POST | `/api/harness/runs/{id}/inbox` | Manage pending inbox: `{action:"edit", itemId, text}`, `{action:"move", itemId, direction:"up"|"down"}`, `{action:"remove", itemId}`. Returns updated run. |
 | POST | `/api/harness/runs/{id}/resume` | Resume a `paused` run after a budget decision; for `interrupted` runs pass `{confirm_unknown:true}` only after the user has verified unknown side effects. Cancelled runs cannot be resumed. |
 
-Run states: `queued`, `running`, `waiting_resource`, `waiting_approval`, `cancelling`, `cancelled`, `done`, `failed`, `paused`, `interrupted`. Steps keep `type` (`model`/`tool`), `name`, `title`, `status`, `args`, `output`/`diff`, `reasoning`, `toolCallId`, `started`/`ended`/`durationMs`. Model tool-call results are appended with matching `role:"tool"` and `tool_call_id`; malformed JSON, denied permissions, unknown tools and rejected approvals become tool error results for the next model turn and never execute.
+Run states: `queued`, `running`, `waiting_resource`, `waiting_approval`, `cancelling`, `cancelled`, `done`, `failed`, `paused`, `interrupted`. Steps keep `type` (`model`/`tool`), `name`, `title`, `status`, `args`, `output`/`diff`, `reasoning`, `toolCallId`, `started`/`ended`/`durationMs`; completed model steps now also include `durationMs` (computed from `started`/`ended`), so the structured trace and raw export show real model-call timing. Model tool-call results are appended with matching `role:"tool"` and `tool_call_id`; malformed JSON, denied permissions, unknown tools and rejected approvals become tool error results for the next model turn and never execute.
 
 ### Permission object
 
@@ -361,12 +368,12 @@ Run states: `queued`, `running`, `waiting_resource`, `waiting_approval`, `cancel
 
 - `read` (default): read-only tools. `directory`: reads/writes only inside canonical explicitly authorized directories (symlink/relative escape and junction targets are checked); terminal and model calls still need approval in this mode. `full`: first-wave tools allowed only after explicit selection. `custom`: per-capability flags; unknown/unset capabilities default off.
 - `ask` and `plan` force `mode:"read"`. A preset can only lower permission (mode rank and custom flags are intersected with the explicitly requested session permission); an omitted permission is read-only, never the preset's grant. Imported presets saved through the UI are additionally forced to the read-only cap.
-- `run_terminal` is not sandboxed by its working directory: it requires approval (`allow_once` / `allow_session` scope `terminal` / `deny`) under directory/custom permission; `transcribe_file` uses approval scope `model:transcribe` unless fully permitted. Workspace/cwd is set to the first authorized directory when present.
+- Directory and enabled custom terminal access use the Windows restricted token. Escalation requires a separate one-time approval. The transcribe_file tool uses model:transcribe unless fully permitted.
 
 ### Approvals
 
 - `GET /api/harness/approvals` (optional `?state=pending`) and `GET /api/harness/approvals/{id}` inspect persisted approvals.
-- `POST /api/harness/approvals/{id}` with `{decision:"allow_once"|"allow_session"|"deny"}`. Only a pending approval whose run is `waiting_approval` can be decided. `allow_session` persists a scope grant for that session; `deny` returns a denial tool result to the model so the conversation can continue.
+- `POST /api/harness/approvals/{id}` with `{decision:"allow_once"|"allow_session"|"deny"}`. Only a pending approval whose run is `waiting_approval` can be decided. `allow_session` persists a grant only for eligible non-terminal scopes, `deny` returns a denial tool result to the model so the conversation can continue.
 - The UI also exposes this inline in the current session; external callers can poll `runs/{id}` for `state:"waiting_approval"` and `pendingApproval`.
 
 ### Presets, tools, config, memory
@@ -433,9 +440,9 @@ Non-success provider responses whose text mentions context window/length now bec
 
 ### Windows terminal sandbox (partial write boundary)
 
-- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"` and (on real denial) `sandboxDenied:true`, `error.code:"SANDBOX_DENIED"`, `error.escalate_to:"full"`.
-- The boundary is **write-only**: reads are not confined and network is not isolated. Do not present it as AppContainer or network approval. Writing outside the session workspace/private sandbox temp is denied by Windows ACL/restricted-token checks and recorded in the run's `sandboxDenials`.
-- To request escalation the model must retry the **same command/cwd** with `escalate_to:"full"` and a non-empty `reason`. The core verifies a real prior sandbox denial for that command before opening `POST /api/harness/approvals/:id` UI/API options `allow_once` / `allow_session` / `deny`. Scope is `terminal:full:<lowercased command prefix>`; `allow_session` only grants that exact scope inside that session (conservative same tool + full target + same first program/command token). Any other prefix or session re-asks; deny performs no write.
+- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"` and (on a typed permission failure) `sandboxDenied:true`, `error.code:"SANDBOX_DENIED"`, `error.escalate_to:"full"`.
+- The restricted terminal protects private Core files and limits writes. Other reads and network access remain possible. Do not present it as AppContainer or network approval. The restricted terminal reports authorizedRoots (app workspace if active, plus sandbox-tmp), read and network as not-isolated, and typed denials in sandboxDenials. USERPROFILE, TMP and TEMP use sandbox-tmp. Direct runs return authorizedRoots as null. GET /api/status, GET /api/state and terminal results report elevationGuard as os-uac-silent, os-uac-disabled, os-uac-policy or unknown. These are host policy observations only. The write boundary cannot guarantee containment of OS-brokered elevation.
+- Escalation requires the same command and canonical working directory, escalate_to set to full, and a reason. A nonzero exit with typed PowerShell permission diagnostics permits asking once. Same-process code could forge that diagnostic. The user must still approve each request. Terminal decisions accept only allow_once or deny. Previous session grants are ignored.
 - When approved for one command, the direct (non-sandbox) retry runs only with the approved scope; it is not reused to silently widen other commands. Job cancellation terminates the process tree.
 
 ### Basalt `max-context` and model state
@@ -443,3 +450,64 @@ Non-success provider responses whose text mentions context window/length now bec
 - Basalt hosted/declarative engines may use `--config <path>` to a `basalt_config.json` with `models:[{alias, model, "max-context", ...}]`. `GET /api/state` models include `basaltContext` (actual config value) and `basaltContextSource:"basalt_config.json max-context"`; when the managed instance is online `contextWindow` comes from its real load `activeOptions.ctx` and drives the context budget. The load UI's “上下文长度” defaults from `basaltContext`.
 - A load/chat request carrying `ctx` (512–262144) applies that value to the matching Basalt config entry (alias first, then normalized model path). First mutation creates `<config>.moduhelm.bak`; other fields are preserved. Changing an already-loaded instance's `ctx` is rejected by the normal compatibility check with “请先卸载再应用新配置”; reload applies it. State `contextWindow` / budget capacity then reflect the reloaded window. Requests outside 512–262144 fail without modifying config.
 - Loading/unloading UI: `loadingJob` active shows “正在加载…” with dot off; terminal job completion triggers immediate state refresh; unload transition shows “正在卸载…” until `/api/unload` returns and state refreshes. Top model button `title` carries `已加载` / `未加载`.
+
+## v0.4.3 context policy, on-demand tools and GPT-2
+
+- `GET /api/context/policy?session=<id>&model=<id>` returns `{policy, scope, ...}` resolved from the layered session/model/global settings without changing it. A `custom` policy includes `custom:{oldImages,toolOutputs,dropTurns,savedSummary}` booleans; `basic` ignores saved summaries, `smart` prefers an active saved summary when dropping turns, and `custom` applies only its enabled rules. Setting `limit`, `reserveOutput` or `imageTokenLimit` to `null` in `POST /api/context/policy` clears that session override (follow the lower layer / engine). When all destructive rules are disabled, an over-budget request reports the normal structured input/output error instead of silently trimming.
+- `GET /api/harness/tools` returns `{tools, builtins, baseTools, toolsets}`. Initial model requests contain only `list_dir`, `search_files`, `read_file`, `preview_write` and the `load_toolset` entry, not every tool in the installation.
+- Tool groups: `write` → `write_file`; `terminal` → `run_terminal`; `moduhelm` → `list_models`, `list_tasks`, `list_instances`; `transcribe` → `transcribe_file`. The model calls `load_toolset` and the following model request includes the group's definitions (filtered by permission and preset ceilings). `POST /api/harness/runs/:id/toolsets {toolset:<id>}` performs the same load while a run is active. `POST /api/harness/runs` also accepts optional `toolsets:[...]` for an explicit preload; desktop sessions omit it. Unknown or disallowed groups are ignored/refused and can never widen permission.
+- An allowed but unloaded tool call is recorded as `TOOL_NOT_LOADED`; a tool that permission would deny still returns `PERMISSION_DENIED` (permission precedence). Every tool call and result stays in the run's `steps`; loaded groups appear in `run.loadedToolsets`.
+- The `run_terminal` schema now describes the real boundary: commands normally run in the restricted-token workspace-write sandbox (ACL writes only); reads and network are **not isolated**. It no longer claims AppContainer/network isolation/no shell escape. Actual output carries `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"`; a local loopback HTTP test is allowed.
+- GPT-2-family models (matched by real model ID/name, not slot index) receive no default system message in ordinary chat or Agent mode. An explicitly supplied system prompt is preserved and sent; an empty explicit value does not fall back to the generic Chinese instruction. Tiny base generation quality is independent of this request-isolation rule.
+- UI additions: Agent/预设 status bar has 轨迹/上下文/工具/记忆; the context panel uses a single in-app budget overlay for limit/reserve/image limit; trace/tools panels are structured and can export raw JSON files (download; open the saved file in the system's default app), and context export refreshes policy/versions first; per-run diff summaries appear at the end of the answer (streaming summary line, completed per-file details). Context version reload/restore works in the new overlay and the legacy dock; memory stays in the existing dialog.
+
+## Cloud providers
+
+ModuHelm 0.4.5 supports OpenAI-compatible Chat Completions through the authenticated loopback core. Use Settings → 云端模型 or `node agent.cjs providers`. The local bearer token authorizes access to the core and can trigger billable requests. Keep it private.
+
+- `GET /api/providers` returns `providers` with `revision`, `hasKey`, models and non-secret configuration, plus the boolean `bailianEnv`. An untested connection is marked configured. State polling never probes cloud addresses.
+- `POST /api/providers` accepts `action` and a stable lowercase `id`. See [provider_request](SDK/schema/agent-api.v1.json). Use `discover` with the base and credential to query `GET {base}/models`. This returns model IDs only. A service without a catalog can use manual model entries.
+- Use `save` with `name`, `base`, `preset` (a compatible ID returned by the catalog or `custom`), credentials and a nonempty `models` array. Each row requires `remote`, the upstream ID. Optional fields include `name`, `contextWindow`, `maxOutput`, `tools`, `vision` and `effort` (empty or a configured profile level). Sizes are integer tokens. Leave unknown limits null. The output limit validates explicit requests and bounds automatic reservation. Omitted request limits stay omitted. Optional `retry:true` permits one retry on connection failure or HTTP 503.
+- Updates replace the model list. Retaining a remote ID preserves the local model ID. Send the current revision for edits and for `action:"delete"`. Active tasks block provider replacement. Use the provider endpoint to remove cloud models.
+- Use HTTPS except on loopback. Set `apiKey` in the request body only, preferably through the desktop password field. Windows DPAPI protects stored keys for the current user. An empty key reuses the previous credential at the unchanged base. For the default Bailian Beijing endpoint only, `useEnv:true` selects `DASHSCOPE_API_KEY`. Check the [Bailian region and plan](https://help.aliyun.com/zh/model-studio/base-url) against the credential. Local loopback clients bypass proxies. Cloud requests can use the Windows static proxy configuration. Redirects are disabled.
+
+Before external calls, obtain consent for the target and data involved. API and CLI callers must handle this themselves. Use a specific `cloud:true` ID from `GET /api/state` in a chat job or Harness run. Cloud models have no load/unload lifecycle and are excluded from the local `/v1` proxy. Cloud summaries additionally require `allowCloud:true`.
+
+### Request accounting
+
+- `context.after.input` sums system, template, tools, toolCalls, toolResults, reasoning, summary, history, current and attachments. Missing categories are zero. `unknownImages` identifies unpriced images. For the budget add `reserveOutput` and `safetyMargin` once. `outputLimit` identifies an explicit generation limit. The session cap cannot expand a known model window. Preview via `POST /api/context/plan` has no summary-write side effects.
+- `result.usage` reports single-request counts. Reasoning is included in completion and cache reads in prompt. Incomplete or inconsistent details can be null. An aggregate across repeated calls includes replayed inputs and does not measure current window occupancy.
+- Model steps in one Harness run share `round` until new queued input follows an answer. Count successful exchange rounds per run and all dispatched model steps, including failed attempts, separately from tool calls. The existing API field `turn` is the internal loop index.
+- `CONTEXT_SAFETY_MARGIN` marks an estimate that would fit only without the safety allowance. `STREAM_INCOMPLETE` preserves received text in `partial`. On `finish_reason:"length"`, inspect `diagnosis` and `blockedToolCalls`. Truncated tools are withheld and the Agent pauses with `OUTPUT_LENGTH`.
+
+### 开发版云端配置
+
+应用数据目录的 cloud.json 是声明来源。结构为 schemaVersion 1 和 providers 数组。每项包含 id、name、preset、protocol、base、useEnv、retry 和 models。协议目前为 openai-completions。GET /api/providers 返回目录、可用状态、环境变量是否存在、有效声明和错误提示。管理端 POST /api/providers 传 action 为 open 或 reload 可打开或校验载入文件。手工更换地址后须用设置重新关联密钥。密钥只通过受信任客户端的 save 操作提交，不写入配置文件。SQLite 保存凭据和模型索引等运行状态。cloud.last-good.json 仅用于恢复。
+
+GET/POST /api/providers 的 models[].reasoningProfile 和 GET /api/state 的云模型使用以下可空配置。
+
+~~~json
+{"field":"reasoning_effort","levels":[{"id":"low","label":"Low","value":"low"},{"id":"high","label":"High","value":"high"}],"fast":{"field":"service_tier","value":"priority"}}
+~~~
+
+按数组顺序显示 label，提交 id，不能用 Object.keys 取数组下标。允许 1–64 个不同 id。旧对象配置按 off、none、low、medium、high、xhigh、max、ultra 归一化，其余按键名排后，旧 label 取 id。field 为 reasoning_effort、thinking.type 或 reasoning.effort 时 value 为字符串，enable_thinking 为布尔，thinking_budget 为 0–1000000 的整数。模型 effort 指定默认 id。POST /api/jobs 和 /api/harness/runs 顶层传 reasoningLevel，省略沿用默认，空字符串使用服务默认。fast 为可选布尔，仅 true 映射，未配置时云端请求失败。映射字段支持 service_tier、priority、fast、fast_mode、enable_fast 和 vendor_ 或 x_ 前缀，值限布尔、非负整数或简单字符串。不同提供商支持范围由模型配置负责，未验证账号能力时请检查上游说明。
+
+### 开发版会话与附件
+
+开发入口目录含 ModuHelm-core.exe 时，同目录 agent.cjs 使用该程序、端口 19892 和独立目录 ModuHelm-CloudDev-Core。环境变量 MODUHELM_PORT 和 MODUHELM_HOME 仍可覆盖默认值。请成对配置。
+
+- GET /api/conversations 返回 sessions 与 deleted。每个会话的 path 是当前选中的路径，tip 是末节点标识。普通聊天 job 和 Harness run 可传 conversation 对象及一条新的 user 消息。使用 expected 传所见 tip，可另传 system、workspace。用 edit 指定当前路径上的节点可从其父节点重建历史。过期时重新取得路径，保留用户输入，由用户决定是否重新提交。
+- POST /api/conversations 需要管理授权。必传 session 与 action。switch 和 fork 携带 node 与 expected，fork 仅从完成节点复制。meta 支持 op 为 pin、unpin、archive、restore、unread、read 或 workspace。probe 返回可用的程序，open 接受 app 为 explorer、code 或 terminal。delete 要求 expected 与明确的 confirm 为 true，删除会话及执行记录，保留工作区文件。
+- POST /api/images 使用 session 和 action。put 传 data 为图片 Data URL，返回 id、url、width、height、bytes。消息内用返回的 mh-image 引用作为 image_url.url。get 携带 id 和 variant，支持 thumb、preview、full，返回 data。会话标识用于检查引用归属，同一客户端的 Bearer 仍能访问其他会话。
+- read_image 传 path，可传 region 对象的 x、y、width、height，以及 max_edge（64 到 2048）和 detail（auto、low、high）。视觉模型收到独立图像内容。工具文本和终端回显均按不可信数据处理。
+- write 工具包的 edit_file 精确替换 UTF-8 文件中的 old_string 为 new_string。多处匹配必须指定 replace_all 为 true。search_files 用 regex 开启 Rust 正则，context 为前后行数，范围 0 到 10。工具仍受当前运行创建时的权限限制。
+
+### Windows 桌面桥接（0.4.5）
+
+下列三个 POST 均需 Authorization Bearer 和 X-ModuHelm-Management。无 Bearer 返回 401，缺管理权限 403，无效参数 400，错误为 {"error":{"code":"…","message":"…"}}。路径限已存在的本机盘符绝对普通文件，拒绝 UNC、网络盘、设备名、数据流、链接、重解析点、目录及工作区外的应用私有文件。
+
+- POST /api/attachments 接收 {"session":"s","mode":"agent","paths":["C:/work/a.md"]}，mode 可为 chat、agent、preset，每批 1–8 项。按输入顺序返回 {"items":[{"kind":"file","path":"C:\\work\\a.md","name":"a.md","bytes":20,"ext":"md","part":{"type":"text","text":"…","localFile":{"kind":"file","path":"C:\\work\\a.md","name":"a.md","bytes":20,"ext":"md"}}}]}。PNG/JPEG/WebP 限 10 MiB，kind 为 image，另有 image 对象（同 /api/images put 响应），part 为 {"type":"image_url","image_url":{"url":"mh-image:…"}}。
+- 将 items[].part 原样放入同会话最后一条 user 消息的 content 数组或 Agent 插话的 attachments 数组。切换模式后按新模式重新准备。聊天会发送 UTF-8 文本快照（每项 ≤512 KiB），无法解析时报错。Agent 和预设只发送含本地路径的 system-reminder 文本，run.events 增加 type 为 attachments_ready 的事件，files 为 localFile 数组，inline 为 false。不会扩大工具授权范围。localFile 本身仅保留在本地消息，云模型仍会看到提醒中的路径或聊天正文。
+- POST /api/local-file 接收 {"action":"open","path":"C:/work/a.md"}，返回 {"ok":true,"action":"open","path":"C:\\work\\a.md","message":""}。action 可为 open、reveal、copy_file。仅在用户主动操作时调用。脚本、可执行和未知类型的 open 返回实际动作 reveal 并附说明。copy_file 写 Windows CF_HDROP。
+- POST /api/notify 接收 {"title":"任务完成","summary":"已生成文档","sessionId":"s"}，三个非空字段分别限 512、4096、256 UTF-8 字节。返回 {"ok":true,"accepted":true,"sessionId":"s"} 表示 Shell 已接收，系统可抑制展示。需要桌面进程。标题与摘要最多展示 63 和 255 个 UTF-16 单元，最多 8 条等待回调，关闭、超时或 180 秒后释放。
+- WebView2 用 window.addEventListener 监听 DOM CustomEvent，读 event.detail。主窗和子窗的 moduhelm-drag-drop 返回 {"phase":"drop","paths":["C:\\work\\a.md"],"position":{"x":21,"y":42},"scaleFactor":1.5}。phase 为 enter、over、leave、drop，只有 enter/drop 有路径，其余为 []。坐标是视图相对物理像素，除以 scaleFactor 得到默认缩放下的逻辑坐标，leave 的 position 为 null。点击通知后主窗恢复并收到 moduhelm-notification-click，detail 为 {"sessionId":"s"}。

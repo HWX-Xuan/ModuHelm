@@ -3,10 +3,10 @@
 let contextVersionCache=null,contextVersionLoading=false,contextVersionError='',insightSig=new Map(),insightCardSession='';
 const nfmt=n=>n==null?'未知':Number(n).toLocaleString('zh-CN');
 const pctOf=(a,b)=>b>0?Math.round(a/b*100):0;
-const insightSession=id=>{const b=S.bindings[id]||'',r=entry(b)||entry(S.owners[id]||'')||panelTarget(id).r||cur();return r?.id||cur()?.id};
+const insightSession=id=>panelTarget(id).r?.id;
 const sessJobs=id=>(jobs||[]).filter(j=>j?.input?.session===id);
 const visibleSessJobs=id=>sessJobs(id).filter(j=>!(j?.input?.internal===true||!!j?.input?.agentRun||(typeof isLegacyHarnessJob==='function'&&isLegacyHarnessJob(j))));
-function latestContext(id){return sessJobs(id).filter(j=>j.context&&j.state!=='failed'||j.context?.over).sort((a,b)=>(b.ended||b.created||0)-(a.ended||a.created||0))[0]||null}
+function latestContext(id){const path=treeMap.get(id)?.path;return sessJobs(id).filter(j=>(!path?.length||path.some(n=>n.source===(j.input?.agentRun?'harness_runs/'+j.input.agentRun:'jobs/'+j.id)))&&j.context&&j.input?.kind==='chat').sort((a,b)=>(b.ended||b.created||0)-(a.ended||a.created||0))[0]||null}
 function aggStats(id){
  if(typeof harnessMode==='function'&&harnessMode(entry(id)||{})!=='chat'){
   const runs=Object.values(typeof harnessRuns==='object'&&harnessRuns?harnessRuns:{}).filter(run=>run.session===id);
@@ -17,58 +17,64 @@ function aggStats(id){
   const tok=steps.reduce((a,s)=>a+(+s.usage?.completion_tokens||+s.tokens||0),0);
   const firsts=steps.map(s=>s.floor).filter(x=>typeof x==='number');
   const toolMs=tools.filter(s=>s.started&&s.ended).reduce((a,s)=>a+Math.max(0,s.ended-s.started),0);
-  return {jobs:runs.length,done:runs.filter(run=>run.state==='done').length,chat:steps.length,modelSteps:steps.length,toolSteps:tools.length,wallMs,firstAvg:firsts.length?firsts.reduce((a,b)=>a+b,0)/firsts.length:null,tok,avgSpeed:wallMs>0?tok/(wallMs/1000):null,elapsed:runs.reduce((a,run)=>a+((run.ended&&run.created)?Math.max(0,(run.ended-run.created)/1000):0),0),toolMs:tools.length?toolMs:null};
+  return {jobs:runs.length,done:runs.filter(run=>run.state==='done').length,chat:runs.reduce((n,run)=>n+harnessRounds(run),0),modelSteps:steps.length,toolSteps:tools.length,wallMs,firstAvg:firsts.length?firsts.reduce((a,b)=>a+b,0)/firsts.length:null,tok,avgSpeed:wallMs>0?tok/(wallMs/1000):null,elapsed:runs.reduce((a,run)=>a+((run.ended&&run.created)?Math.max(0,(run.ended-run.created)/1000):0),0),toolMs:tools.length?toolMs:null};
  }
  const js=visibleSessJobs(id),done=js.filter(j=>j.state==='done'),chat=done.filter(j=>j.input?.kind==='chat');
  const wall=done.reduce((a,j)=>a+(+j.result?.wall_s||0),0);
  const firsts=chat.map(j=>j.result?.first_ms).filter(x=>typeof x==='number');
  const tok=chat.reduce((a,j)=>a+(+j.result?.tokens||0),0);
  const elapsed=js.reduce((a,j)=>a+((j.ended&&j.started)?Math.max(0,(j.ended-j.started)/1000):(+j.result?.wall_s||0)),0);
- return {jobs:js.length,done:done.length,chat:chat.length,wallMs:wall*1000,firstAvg:firsts.length?firsts.reduce((a,b)=>a+b,0)/firsts.length:null,tok,avgSpeed:wall>0?tok/wall:null,elapsed};
+ return {jobs:js.length,done:done.length,chat:chat.length,modelSteps:js.filter(j=>j.input?.kind==='chat'&&(j.modelRequested||j.state==='done')).length,toolSteps:0,wallMs:wall*1000,firstAvg:firsts.length?firsts.reduce((a,b)=>a+b,0)/firsts.length:null,tok,avgSpeed:wall>0?tok/wall:null,elapsed};
 }
 function aggTokens(id){
- if(typeof harnessMode==='function'&&harnessMode(entry(id)||{})!=='chat'){
-  const runs=Object.values(typeof harnessRuns==='object'&&harnessRuns?harnessRuns:{}).filter(run=>run.session===id);
-  const used=runs.flatMap(run=>(run.steps||[]).filter(s=>s.type==='model'&&s.usage));
-  let prompt=0,completion=0,total=0,cached=0,cachedCovered=0,promptCovered=0,jobsWithPrompt=0,jobsWithCache=0,jobsWithCompletion=0;
-  for(const s of used){const u=s.usage;
-   if(typeof u.prompt_tokens==='number'){prompt+=u.prompt_tokens;promptCovered+=u.prompt_tokens;jobsWithPrompt++}
-   if(typeof u.completion_tokens==='number'){completion+=u.completion_tokens;jobsWithCompletion++}
-   if(typeof u.total_tokens==='number')total+=u.total_tokens;else total+=(u.prompt_tokens||0)+(u.completion_tokens||0);
-   if(typeof u.cached_tokens==='number'){cached+=u.cached_tokens;cachedCovered+=u.prompt_tokens||0;jobsWithCache++}
-  }
-  return {jobs:used.length,prompt,completion,total,cached,cachedCovered,promptCovered,jobsWithPrompt,jobsWithCache,jobsWithCompletion};
+ const agent=harnessMode(entry(id)||{})!=='chat'
+ // Agent jobs are also in jobs. Use one source for each mode.
+ const records=agent?Object.values(harnessRuns).filter(run=>run.session===id).flatMap(run=>(run.steps||[]).filter(s=>s.type==='model').map(s=>s.usage)):
+  [...new Map(visibleSessJobs(id).filter(j=>j.input?.kind==='chat'&&(j.modelRequested||j.state==='done')).map(j=>[j.id,j.result?.usage])).values()]
+ const t={jobs:0,prompt:0,completion:0,total:0,cached:0,cachedCovered:0,jobsWithPrompt:0,jobsWithCache:0,jobsWithCompletion:0,partial:false}
+ for(const u of records){
+  const p=u?.prompt_tokens,o=u?.completion_tokens,c=u?.cached_tokens
+  if(p!=null){t.prompt+=p;t.jobsWithPrompt++}
+  if(o!=null){t.completion+=o;t.jobsWithCompletion++}
+  if(c!=null&&p!=null&&c>=0&&c<=p){t.cached+=c;t.cachedCovered+=p;t.jobsWithCache++}
+  if(u?.total_tokens==null&&(p==null||o==null))t.partial=true
+  if(p==null&&o==null&&u?.total_tokens==null)continue
+  t.total+=u.total_tokens??((p||0)+(o||0));t.jobs++
  }
- const used=visibleSessJobs(id).filter(j=>j.state==='done'&&j.result?.usage);
- let prompt=0,completion=0,total=0,cached=0,cachedCovered=0,promptCovered=0,jobsWithPrompt=0,jobsWithCache=0,jobsWithCompletion=0;
- const seen=new Set();
- for(const j of used){if(seen.has(j.id))continue;seen.add(j.id);const u=j.result.usage;
-  if(typeof u.prompt_tokens==='number'){prompt+=u.prompt_tokens;promptCovered+=u.prompt_tokens;jobsWithPrompt++}
-  if(typeof u.completion_tokens==='number'){completion+=u.completion_tokens;jobsWithCompletion++}
-  if(typeof u.total_tokens==='number')total+=u.total_tokens;else total+=(u.prompt_tokens||0)+(u.completion_tokens||0);
-  if(typeof u.cached_tokens==='number'){cached+=u.cached_tokens;cachedCovered+=u.prompt_tokens||0;jobsWithCache++}
- }
- return {jobs:used.length,prompt,completion,total,cached,cachedCovered,promptCovered,jobsWithPrompt,jobsWithCache,jobsWithCompletion};
+ return t
+}
+function contextParts(c){
+ const a=c?.after||c?.before||{}
+ const rows=[['系统提示词',a.system,'system'],['消息模板',a.template,'system'],['历史摘要',a.summary,'messages'],['工具定义',a.tools,'tools'],['工具调用',a.toolCalls,'tools'],['工具结果',a.toolResults,'tools'],['回传推理',a.reasoning,'messages'],['对话消息',(a.current||0)+(a.history||0),'messages'],['图片附件',a.attachments,'images'],['输出预留',c?.reserveOutput,'reserve'],['安全余量',c?.safetyMargin,'reserve']]
+ const used=(c?.reportedInput??c?.afterTokens??0)+(c?.reserveOutput||0)+(c?.safetyMargin||0)
+ const unknown=c?.reportedInput!=null||c?.usageAnchor?.input!=null?0:a.unknownImages??c?.imageBudget?.unknownCount??0
+ return {rows:rows.filter(([k,v])=>v||['系统提示词','工具定义','对话消息'].includes(k)),used,unknown,pct:c?.capacity&&!unknown?pctOf(used,c.capacity):null}
+}
+function contextFacts(j){
+ // Harness can publish the final step before the next jobs poll.
+ const step=j.input?.agentRun&&harnessRuns?.[j.input.agentRun]?.steps?.find(s=>s.type==='model'&&s.jobId===j.id)
+ const u=j.result?.usage??step?.usage,c=j.context
+ const measured=u?.prompt_tokens!=null?'服务上报输入 '+nfmt(u.prompt_tokens)+' · 输出 '+nfmt(u.completion_tokens):c.over?'预算超限，未发送':'服务未上报输入'
+ return measured+(c.usageAnchor?' · 上次实测 '+nfmt(c.usageAnchor.reported)+'，增量估算 '+nfmt(c.usageAnchor.delta):'')+(c.after?.unknownImages?' · 图片分项未知':'')+' · 输出上限 '+(c.outputLimit?nfmt(c.outputLimit):'服务默认')+(j.result?.diagnosis?' · '+esc(j.result.diagnosis):'')
 }
 function insightMetrics(r){
  const s=aggStats(r.id),t=aggTokens(r.id),c=latestContext(r.id)?.context||null;
- const rate=t.jobsWithCache&&t.cachedCovered>0?t.cached/t.cachedCovered*100:null;
- const cap=c?.capacity,used=c?((c.afterTokens||0)+(c.reserveOutput||0)):0;
- const pct=cap?Math.min(100,Math.round(used/Math.max(1,cap)*100)):null;
+ const rate=t.jobsWithCache&&t.cachedCovered>0&&t.cached<=t.cachedCovered?t.cached/t.cachedCovered*100:null;
+ const cap=c?.capacity,{used,pct}=contextParts(c);
  const speed=s.avgSpeed!=null&&isFinite(s.avgSpeed)&&s.avgSpeed>0?fmtSpeed(s.avgSpeed):'';
  return {s,t,c,rate,cap,used,pct,speed};
 }
 function insightEntries(r){
  const m=insightMetrics(r),s=m.s,t=m.t,rate=m.rate,pct=m.pct;
 // Agent/预设的轮、步与 Token 来自真实运行步骤；普通聊天继续用引擎任务记录。
-const stepsCount=s.modelSteps??s.done;
+const stepsCount=s.modelSteps;
 const stats=`<b>${nfmt(s.chat)} 轮 ${nfmt(stepsCount)} 步</b>${m.speed?`<span class="tmSub">· ${m.speed}</span>`:''}`;
- const tokens=`<b>${t.jobsWithPrompt||t.jobsWithCompletion||t.jobs?fmtShort(t.total)+' tok':'Token 未知'}</b><span class="tmSub">${rate==null?'缓存命中未知':`缓存命中 ${rate.toFixed(1).replace(/\.0$/,'')}%`}</span>`;
- const context=`<i class="tmRing${pct==null?' unknown':''}" style="--pct:${pct??0}"></i><span>上下文 ${pct==null?'—':pct+'%'}</span>`;
+ const tokens=`<b>${t.jobsWithPrompt||t.jobsWithCompletion||t.jobs?(t.partial?'≥':'')+fmtShort(t.total)+' tok':'Token 未知'}</b><span class="tmSub">${rate==null?'缓存命中未知':`缓存命中 ${rate.toFixed(1).replace(/\.0$/,'')}%`}</span>`;
+ const context=`<i class="tmRing${pct==null?' unknown':''}" style="--pct:${Math.min(100,pct??0)}"></i><span>上下文 ${pct==null?'—':pct+'%'}</span>`;
  const chips=[];
- if(s.chat>0)chips.push(['stats','会话统计',stats]);
- if(t.jobs>0&&(t.jobsWithPrompt||t.jobsWithCompletion))chips.push(['tokens','Token 用量',tokens]);
- if(m.c&&m.cap&&m.used>0)chips.push(['context','上下文管理',context]);
+ if(s.modelSteps>0)chips.push(['stats','会话统计',stats]);
+ if(t.jobs>0)chips.push(['tokens','Token 用量',tokens]);
+ if(m.c&&m.used>0)chips.push(['context','上下文管理',context]);
  return chips.map(([k,label,body])=>{
   const active=Object.keys(refs).some(id=>kind(id)===k&&(S.owners[id]===r.id||(!S.bindings[id]&&kind(id)===k)));
   return `<button class="insightChip metric${active?' sel':''}" data-a="insight:${k}" title="查看当前会话的${label}" aria-haspopup="dialog">${k==='stats'?I('ChartNoAxesCombined'):k==='tokens'?I('Database'):''}${body}</button>`;
@@ -99,7 +105,7 @@ function fmtShort(n){
 }
 function insightCardHead(k,title,main){
  const ic={stats:'ChartNoAxesCombined',tokens:'Database',context:'BrainCircuit'}[k]||'Info';
- return `<div class="icHead"><div class="icTitle">${I(ic)}<span>${title}</span></div><div class="icHeadRight">${main?`<span class="icMain">${main}</span>`:''}<button class="icOut" data-a="insightOut:${k}" title="移到独立窗口" aria-label="移到独立窗口">${I('ExternalLink')}</button></div></div>`;
+ return `<div class="icHead"><div class="icTitle">${I(ic)}<span>${title}</span></div><div class="icHeadRight">${main?`<span class="icMain">${main}</span>`:''}<button class="icOut" data-a="insightOut:${k}" title="停靠到右侧" aria-label="停靠到右侧">${I('PanelRight')}</button>${ico('close','X','收起预览')}</div></div>`;
 }
 function icRow(label,val,dot=''){
  return `<div class="icRow">${dot?`<span class="icDot" style="background:${dot}"></span>`:''}<span class="icLabel">${label}</span><b class="icVal">${val}</b></div>`;
@@ -107,49 +113,45 @@ function icRow(label,val,dot=''){
 function insightCardHTML(sid,k){
  const r=entry(sid);
  if(!r)return '<div class="insightCardEmpty">选择一个会话查看。</div>';
+ const split=(a,b)=>a+b>0?`<div class="splitMetric"><i style="flex:${a}"></i><i style="flex:${b}"></i></div>`:''
  if(k==='stats'){
-  const s=aggStats(sid);
-  return `${insightCardHead(k,'会话统计',s.avgSpeed>0&&isFinite(s.avgSpeed)?fmtSpeed(s.avgSpeed):'')}
-   <div class="icRule"></div>
-   <div class="icHero"><b>${nfmt(s.chat)} 轮 ${nfmt(s.done)} 步</b><small>${s.done?'本会话已完成的任务与对话请求':'尚无已完成任务'}</small></div>
-   <div class="icRows">
-    ${icRow('模型用时',s.wallMs>0?fmtDurMs(s.wallMs):'未知')}
-    ${icRow('工具调用用时','—')}
-    ${icRow('首 token 平均（TTFT）',fmtLatMs(s.firstAvg))}
+  const s=aggStats(sid),agent=harnessMode(r)!=='chat'
+  return `${insightCardHead(k,'会话统计','')}
+   <div class="icHero"><b>${nfmt(s.chat)} 轮 · ${nfmt(s.modelSteps)} 步</b><small>总用时 ${s.elapsed?fmtDurMs(s.elapsed*1000):'未知'}</small></div>
+   ${split(s.wallMs,s.toolMs||0)}<div class="icRows">
+    ${icRow('模型用时',s.wallMs>0?fmtDurMs(s.wallMs):'未知','var(--accent)')}
+    ${icRow('工具用时',s.toolMs!=null?fmtDurMs(s.toolMs):'无计时','var(--green)')}
+    ${icRow('平均首字延迟（TTFT）',fmtLatMs(s.firstAvg))}
     ${icRow('输出速度（TPS）',fmtSpeed(s.avgSpeed))}
-   </div>
-   <p class="icFoot">轮＝已完成的对话请求 · 步＝本会话已完成的任务${s.done?'':' · 暂无已完成任务'}</p>`;
+   </div><p class="icFoot">${agent?'本会话累计 · '+s.modelSteps+' 次模型调用，'+s.toolSteps+' 次工具调用。':'本会话累计 · 一轮对应一次用户对话，一步对应一次模型调用。'}分布条按已记录用时计算。</p>`
  }
  if(k==='tokens'){
-  const t=aggTokens(sid),has=t.jobsWithPrompt>0||t.jobsWithCompletion>0||t.jobs>0;
-  const rate=t.jobsWithCache&&t.cachedCovered>0?t.cached/t.cachedCovered*100:null;
-  return `${insightCardHead(k,'Token 用量',has?`${nfmt(t.total)} tok`:'未知')}
-   <div class="icRule"></div>
-   <div class="icRows">
-    ${icRow('缓存命中',rate==null?'未知':rate.toFixed(1)+'%')}
-    ${icRow('未缓存输入',t.jobsWithCache>0?nfmt(t.jobsWithCache?t.cachedCovered-t.cached:null):'未知')}
-    ${icRow('缓存读取',t.jobsWithCache>0?nfmt(t.cached):'未知')}
-    ${icRow('输出',t.jobsWithCompletion>0?nfmt(t.completion):'未知')}
-   </div>
-   <p class="icFoot">${t.jobs?'仅汇总引擎实际返回的 usage；缺失显示未知。':'发送一次对话后显示用量。'}</p>`;
+  const t=aggTokens(sid),has=t.jobs>0
+  const rate=t.jobsWithCache&&t.cachedCovered>0?t.cached/t.cachedCovered*100:null
+  return `${insightCardHead(k,'Token 用量','')}
+   <div class="icHero"><b>${has?(t.partial?'≥':'')+nfmt(t.total)+' tok':'未知'}</b><small>累计 · ${t.jobs} 次${t.partial?' · 部分用量未知':''}</small></div>
+   ${split(t.prompt,t.completion)}<div class="icRows">
+    ${icRow('累计输入',t.jobsWithPrompt?nfmt(t.prompt):'未知','var(--accent)')}
+    ${icRow('累计输出',t.jobsWithCompletion?nfmt(t.completion):'未知','var(--green)')}
+    ${icRow('缓存命中率',rate==null?'未知':rate.toFixed(1)+'%')}
+    ${icRow('未缓存输入',t.jobsWithCache?nfmt(t.cachedCovered-t.cached):'未知')}
+    ${icRow('缓存读取',t.jobsWithCache?nfmt(t.cached):'未知')}
+   </div><p class="icFoot">${t.jobsWithCache?'缓存读取计入输入。命中率按 '+nfmt(t.cachedCovered)+' 个有缓存明细的输入 token 计算。':'引擎未上报完整的缓存明细，无法计算命中率。'}</p>`
  }
  const l=latestContext(sid),c=l?.context;
  if(!c)return `${insightCardHead('context','上下文已用','未知')}<div class="icRule"></div><p class="icFoot icNoData">尚无发送记录 · 发送一次消息后显示容量与占用估算。</p>`;
- const after=c.after||c.before||{},cap=c.capacity,reserve=c.reserveOutput||0,used=(c.afterTokens||0)+reserve;
- const pct=cap?Math.min(100,Math.round(used/Math.max(1,cap)*100)):null;
- const right=cap?`~${fmtShort(used)} / ${fmtShort(cap)}`:`约 ~${fmtShort(used)} tok`;
+ const cap=c.capacity,{used,pct,rows,unknown}=contextParts(c);
+ const right=unknown?'另有图片未计入':cap?`~${fmtShort(used)} / ${fmtShort(cap)}`:`约 ~${fmtShort(used)} tok`;
  const cls=pct!=null&&pct>=95?' hot':pct!=null&&pct>=85?' warn':'';
- const rows=[[('系统提示词'),(after.system||0)+(after.template||0),'#c5c9d2'],[('工具定义'),after.tools||0,'#b58cff'],[('对话消息'),(after.history||0)+(after.current||0),'#58a6ff']];
- if((after.attachments||0)>0)rows.push(['图片附件',after.attachments||0,'#64d2a2']);
- if(reserve>0)rows.push(['输出预留',reserve,'#f0b86b']);
- const src=({manual:'手动设置容量','engine-declared':'引擎声明容量',unknown:'容量未知'})[c.capacitySource]||'容量来源未知';
- return `${insightCardHead('context',`上下文已用 <b>${pct==null?'未知':pct+'%'}</b>`,right)}
-  <div class="icBar${cls}"><i style="width:${pct==null?0:Math.max(pct>0?2:0,pct)}%"></i></div>
-  <div class="icRows">${rows.map(([label,v,dot])=>icRow(label,v>0?`~${nfmt(v)}`:'0',dot)).join('')}</div>
-  <p class="icFoot">${c.estimated?'预请求估算（~）· ':''}${src}${c.trimmed?` · 已压缩 ${c.removedTurns} 轮`:''}</p>`;
+ const colors={system:"#c5c9d2",tools:"#b58cff",messages:"#58a6ff",images:"#64d2a2",reserve:"#f0b86b"};
+ const src=({active:'运行实例加载参数',configured:'引擎配置',load:'请求加载参数',provider:'云端模型配置',manual:'手动设置容量','engine-declared':'引擎声明容量',unknown:'容量未知'})[c.capacitySource]||'容量来源未知';
+ return `${insightCardHead('context',`上下文已用预算 <b>${pct==null?'未知':pct+'%'}</b>`,right)}
+  <div class="icBar${cls}"><i style="width:${pct==null?0:Math.min(100,Math.max(pct>0?2:0,pct))}%"></i></div>
+  <div class="icRows">${rows.map(([label,v,dot])=>icRow(label,v>0?`~${nfmt(v)}`:'0',colors[dot])).join('')}</div>
+  <p class="icFoot">${unknown?unknown+" 张图片用量未知，未计入估算。":""}${contextFacts(l)}<br>${c.estimated?'预请求估算（~）· ':''}${src}${c.trimmed?` · 已压缩 ${c.removedTurns} 轮`:''}</p>`;
 }
-function insightShell(id,titleText,sub,body){
- return `<div class="insightPanel"><div class="insightHead between"><div><b>${titleText}</b><small>${esc(sub)}</small></div><button class="mini box" data-a="refreshInsights">${I('RefreshCw')}<span>刷新</span></button></div>${body}</div>`
+function insightShell(id,body){
+ return '<div class="insightPanel">'+inspectorHeader(id,kind(id),insightSession(id))+body+'</div>'
 }
 function renderInsightPanel(id,k){
  const el=refs[id];if(!el)return
@@ -158,52 +160,164 @@ function renderInsightPanel(id,k){
  let html=''
  if(k==='stats'){
   const s=aggStats(sid)
-  html=insightShell(id,'会话统计','跟随 · '+(r.title||'未命名')+' · '+name(r.model),`<div class="statGrid">
+  html=insightShell(id,`<div class="statGrid">
    <div><small>任务总数</small><b>${s.jobs}</b><i>完成 ${s.done}</i></div>
-   <div><small>对话轮次</small><b>${s.chat}</b><i>按已完成请求</i></div>
-   <div><small>模型耗时</small><b>${s.done?s.wallMs.toFixed(0)+' ms':'未知'}</b><i>全部生成累计</i></div>
+   <div><small>对话轮次</small><b>${s.chat}</b><i>${s.modelSteps+' 步 · 工具 '+s.toolSteps+' 次'}</i></div>
+   <div><small>模型耗时</small><b>${s.wallMs>0?fmtDurMs(s.wallMs):'未知'}</b><i>全部生成累计</i></div>
    <div><small>首 token 延迟</small><b>${s.firstAvg==null?'未知':Math.round(s.firstAvg)+' ms'}</b><i>${s.chat?'平均 · 引擎上报':'暂无数据'}</i></div>
    <div><small>输出速度</small><b>${s.avgSpeed==null||!isFinite(s.avgSpeed)?'未知':s.avgSpeed.toFixed(1)+' tok/s'}</b><i>输出 tokens / 生成耗时</i></div>
 <div><small>工具耗时</small><b>${s.toolMs==null?'—':fmtDurMs(s.toolMs)}</b><i>${s.toolMs==null?'暂无工具调用计时':'按工具步骤累计'}</i></div>
-</div><p class="insightNote">${s.modelSteps!=null?'统计来自本会话 Agent 运行的实际模型/工具步骤：轮=模型调用次数，模型耗时为每轮模型步骤开始到结束累计。':'统计来自本会话已返回的任务记录，不会重复计算重试或加载任务。'}</p>`)
+</div><p class="insightNote">一轮对应一次用户对话，一步对应一次模型调用。工具调用单列，发送前被拦截的请求不计步。</p>`)
  } else if(k==='tokens'){
   const t=aggTokens(sid),rate=t.jobsWithCache&&t.cachedCovered>0?t.cached/t.cachedCovered:null
-  html=insightShell(id,'Token 用量','跟随 · '+(r.title||'未命名'),`<div class="tokenMain"><div><small>总 tokens</small><b>${t.jobs?'':''}${t.jobsWithPrompt||t.jobsWithCompletion?nfmt(t.total):'未知'}</b></div>
+  html=insightShell(id,`<div class="tokenMain"><div><small>总 tokens</small><b>${t.jobs?'':''}${t.jobs?(t.partial?'≥':'')+nfmt(t.total):'未知'}</b></div>
    <div class="tokenBar"><i style="width:${t.total?Math.max(2,pctOf(t.prompt,t.total)):0}%"></i><span style="width:${t.total?Math.max(0,pctOf(t.completion,t.total)):0}%"></span></div></div>
-   <div class="statGrid"><div><small>累计输入</small><b>${t.jobsWithPrompt?nfmt(t.prompt):'未知'}</b></div><div><small>累计输出</small><b>${t.jobsWithCompletion?nfmt(t.completion)+(!t.jobsWithCache&&t.jobsWithCompletion?' <i>估算</i>':''):'未知'}</b></div><div><small>缓存读取</small><b>${t.jobsWithCache?nfmt(t.cached):'未知'}</b></div><div><small>未缓存输入</small><b>${t.jobsWithCache?nfmt(t.cachedCovered-t.cached):'未知'}</b></div><div><small>缓存命中率</small><b>${rate==null?'未知':(rate*100).toFixed(1)+'%'}</b></div><div><small>计入请求</small><b>${t.jobs}</b></div></div>
+   <div class="statGrid"><div><small>累计输入</small><b>${t.jobsWithPrompt?nfmt(t.prompt):'未知'}</b></div><div><small>累计输出</small><b>${t.jobsWithCompletion?nfmt(t.completion):'未知'}</b></div><div><small>缓存读取</small><b>${t.jobsWithCache?nfmt(t.cached):'未知'}</b></div><div><small>未缓存输入</small><b>${t.jobsWithCache?nfmt(t.cachedCovered-t.cached):'未知'}</b></div><div><small>缓存命中率</small><b>${rate==null?'未知':(rate*100).toFixed(1)+'%'}</b></div><div><small>计入请求</small><b>${t.jobs}</b></div></div>
    <p class="insightNote">${t.jobsWithCache?'缓存来自引擎 usage 明确字段。':'引擎未提供缓存命中信息，无法判断。'} ${t.jobsWithPrompt>t.jobsWithCache&&t.jobsWithCache?'部分请求缺少缓存明细，命中率仅按已知输入计算。':''}</p>`)
- } else {
-  contextRefreshSoon()
-  const l=latestContext(sid),c=l?.context,versions=(contextVersionCache?.versions||[]).filter(v=>v.session===sid).sort((a,b)=>(b.active?1:0)-(a.active?1:0)||((b.updatedAt||b.createdAt||0)-(a.updatedAt||a.createdAt||0)))
-  const pol=c?.policy||'smart',cap=c?.capacity,used=c?(c.afterTokens||0)+(c.reserveOutput||0):0,rate=cap?Math.min(100,Math.round(used/Math.max(1,cap)*100)):0
-  const after=c?.after||c?.before||{}
-  const ring=cap?`<div class="ctxRing" style="background:conic-gradient(var(--accent) ${Math.min(360,rate*3.6)}deg, var(--line) 0deg)"><div><b>${rate}%</b><small>${nfmt(used)} / ${nfmt(cap)}</small></div></div>`:`<div class="ctxRing unknown"><div><b>未知</b><small>${c?'约 '+nfmt(c.afterTokens)+' tokens':'尚无记录'}</small></div></div>`
-  const cats=[['系统/固定',after.system],['历史对话',after.history],['当前请求',after.current],['附件',after.attachments],['工具/模板',(after.tools||0)+(after.template||0)]]
-  html=insightShell(id,'上下文管理','跟随 · '+(r.title||'未命名'),`<div class="ctxTop">${ring}<div class="ctxMeta"><div><small>策略</small><b>${({off:'关闭裁剪',basic:'基础裁剪',smart:'智能摘要',custom:'自定义'})[pol]||pol}</b></div><div><small>容量来源</small><b>${c?({manual:'手动设置', 'engine-declared':'引擎声明', unknown:'未知'}) [c.capacitySource]||c.capacitySource:'未知'}</b></div><div><small>输出预留</small><b>${c?nfmt(c.reserveOutput):'—'}</b></div></div></div>
-   ${c?`<div class="ctxCats">${cats.map(([k,v])=>`<div><span>${k}</span><b>${nfmt(v||0)}</b></div>`).join('')}</div><p class="insightNote">预请求估算，不是引擎精确 tokenizer。${c.trimmed?`本请求已压缩 ${c.removedTurns} 轮，节省约 ${nfmt(Math.max(0,(c.beforeTokens||0)-(c.afterTokens||0)))} tokens。`:'本请求未压缩。'}${cap?'':'容量未知：不会猜测窗口上限，默认发送原图。'}</p>`:'<p class="insightNote">还没有发送记录，无法展示预算。发送一次消息后将出现容量、占用估算与压缩差异。</p>'}
-   <div class="ctxPolicyRow">${[['off','关闭'],['basic','基础'],['smart','智能'],['custom','自定义']].map(([v,t])=>`<button class="mini box ${pol===v?'sel':''}" data-a="ctxPolicy" data-p="${v}">${t}</button>`).join('')}<button class="mini box" data-a="ctxAutoRules">自动裁剪：${c?.autoRules===false?'关':'开'}</button><button class="mini box" data-a="ctxLimit">设上限${cap?'：'+nfmt(cap):''}</button><button class="mini box" data-a="ctxReserve">输出预留${c?':'+nfmt(c.reserveOutput):''}</button><button class="mini box" data-a="ctxImageLimit">图片上限${c?.imageBudget?.manualLimit?':'+nfmt(c.imageBudget.manualLimit):''}</button><button class="mini box" data-a="ctxAiSummary">AI 摘要</button></div>
-   <div class="ctxSectionHead"><b>历史与摘要</b><small>${versions.length} 个版本 · 可恢复</small><button class="mini box" data-a="ctxReload">重新载入</button></div>
-   ${contextVersionError?`<p class="warn">${esc(contextVersionError)}</p>`:''}
-    ${versions.length?versions.map(v=>`<details class="ctxVersion${v.active?' active':''}" ${v.active?'open':''}><summary><span class="chip ${v.active?'ok':''}">${v.active?'当前':'历史'}</span> <b>${esc(v.source==='manual-edit'?'手动编辑':v.source==='manual'?'手动摘要':v.source==='ai'?'AI 摘要':'规则回退')}</b> <small>${v.removedTurns?('压缩 '+v.removedTurns+' 轮 · '):''}${nfmt(v.beforeTokens||0)}→${nfmt(v.afterTokens||0)} tokens</small></summary><p>${esc((v.text||'').slice(0,600))}</p><div class="row wrap"><button class="mini box" data-a="ctxVerRestore" data-p="${v.id}">设为当前</button><button class="mini box" data-a="ctxVerEdit" data-p="${v.id}">编辑</button><button class="mini box" data-a="ctxVerRegen" data-p="${v.id}">重生成</button></div></details>`).join(''):`<p class="insightNote">${contextVersionLoading?'载入中…':'暂无摘要版本。超出预算时会自动生成规则回退摘要并保留原文。'}</p>`}
-    <p class="insightNote">随预算自动执行 S0 规则裁剪与 S1 工具头尾裁剪；“自动裁剪：关”会改为停下询问。AI 摘要是显式操作：默认用当前会话模型，生成后可编辑/重生成/恢复，并在下次超预算时优先使用；云端模型需要显式确认。原文和原始附件始终保留。</p>`)
  }
  if(el._sig!==html){el._sig=html;el.innerHTML=html}
 }
-function renderInsights(){for(const id of Object.keys(refs)){const k=kind(id);if(k==='stats'||k==='tokens'||k==='context'){try{renderInsightPanel(id,k)}catch(e){console.error(e)}}}}
-function contextRefreshSoon(){if(contextVersionLoading||contextVersionCache)return;contextVersionLoading=true;api('context/versions').then(r=>{contextVersionCache=r;contextVersionError='';contextVersionLoading=false;renderInsights()}).catch(e=>{contextVersionLoading=false;contextVersionError='摘要载入失败 · '+e.message;renderInsights()})}
-async function ctxVersionCall(body,refresh=true){try{await api('context/versions',body);contextVersionCache=null;contextVersionLoading=false;renderInsights();say('已更新摘要/消息管理')}catch(e){say('操作失败 · '+e.message)}}
-function aiSummaryFor(sid){
+function renderInsights(){
+ for(const id of Object.keys(refs))if(isInspector(kind(id)))renderWorkspacePanel(id,kind(id))
+ syncInspectorButtons()
+}
+function contextViewsChanged(){renderInsights()}
+function contextRefreshSoon(){if(contextVersionLoading||contextVersionCache||contextVersionError)return;contextVersionLoading=true;api('context/versions').then(r=>{contextVersionCache=r;contextVersionError='';contextVersionLoading=false;contextViewsChanged()}).catch(e=>{contextVersionLoading=false;contextVersionError='摘要载入失败 · '+e.message;contextViewsChanged()})}
+async function ctxVersionCall(body,refresh=true){try{await api('context/versions',body);contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();say('已更新摘要/消息管理')}catch(e){say('操作失败 · '+e.message)}}
+// v0.4.3: the policy used to be read only from the last request's context, so
+// clicking policy/auto-rules re-rendered the old value. Keep an effective-policy
+// cache from the backend and refresh it after every change; both the classic
+// dock context panel and the Agent status-bar panel render from this cache.
+let contextPolicyCache={},contextPolicyPending={};
+function contextPolicyModelId(sid){const r=entry(sid);return services[r?.model]?.id||services[r?.model]?.modelId||''}
+function ctxActionSid(x){const id=x?.closest('[data-harness-info]')?.dataset.harnessInfo||x?.closest('[data-panel]')?.dataset.panel||'';return entry(id)?id:(typeof insightSession==='function'?insightSession(id):id||cur()?.id)}
+function contextPolicyCurrent(sid){
+ const p=contextPolicyCache[sid]?.policy,c=latestContext(sid)?.context||{}
+ return {
+  policy:p?.policy||c.policy||'smart',
+  autoRules:p?.autoRules!=null?p.autoRules!==false:c.autoRules!==false,
+  limit:p?.limit??null,
+  reserveOutput:p?.reserveOutput??null,
+  imageTokenLimit:p?.imageTokenLimit??null,
+  custom:Object.assign({oldImages:true,toolOutputs:true,dropTurns:true,savedSummary:true},p?.custom||{})
+ }
+}
+function contextPolicyEnsure(sid,force=false){
+ if(!sid)return
+ const mid=contextPolicyModelId(sid),key=mid
+ const hit=contextPolicyCache[sid]
+ if(!force&&hit&&hit.model===key)return
+ if(!force&&contextPolicyPending[sid]===key)return
+ contextPolicyPending[sid]=key
+ api('context/policy?session='+encodeURIComponent(sid)+'&model='+encodeURIComponent(mid)).then(r=>{
+  if(contextPolicyPending[sid]!==key)return
+  contextPolicyPending[sid]=null;contextPolicyCache[sid]={model:key,policy:r.policy||{}}
+  try{renderInsights()}catch(e){console.error(e)}
+ }).catch(()=>{if(contextPolicyPending[sid]===key)contextPolicyPending[sid]=null})
+}
+async function contextPolicyReload(sid){
+ const mid=contextPolicyModelId(sid),r=await api('context/policy?session='+encodeURIComponent(sid)+'&model='+encodeURIComponent(mid))
+ contextPolicyCache[sid]={model:mid,policy:r.policy||{}};contextPolicyPending[sid]=null
+ return contextPolicyCache[sid].policy
+}
+function contextPolicyChanged(sid){
+ try{renderInsights()}catch(e){console.error(e)}
+}
+async function contextSetPolicy(sid,patch,okMessage){
+ if(!sid)return false
+ try{
+  await api('context/policy',{scope:'session',session:sid,...patch})
+  await contextPolicyReload(sid)
+  contextPolicyChanged(sid)
+  if(okMessage)say(okMessage)
+  return true
+ }catch(e){say('策略更新失败 · '+e.message);return false}
+}
+function ctxCustomRulesHTML(sid){
+ const c=contextPolicyCurrent(sid).custom
+ const rows=[['oldImages','旧图片移出本次请求','较早图片改占位文本，原图/原文仍完整保留'],['toolOutputs','裁剪过长工具输出','只缩短较早的工具输出，保留原文与当前轮'],['dropTurns','压缩较早轮次','超预算时移除较早完整轮次并保留规则摘要'],['savedSummary','优先使用已保存摘要','有 AI 摘要或手动摘要时优先使用，否则用规则回退']]
+ return `<div class="ctxCustomBox" data-ctx-custom="${esc(sid)}"><b>自定义规则</b><small class="muted">只影响发送时的副本；读取、网络、原始记录与模型真实窗口不变。</small>${rows.map(([key,title,note])=>`<label class="ctxCustomRow"><input type="checkbox" data-ctx-custom-key="${key}" ${c[key]!==false?'checked':''}><span><b>${title}</b><small>${note}</small></span></label>`).join('')}</div>`
+}
+function contextManageBody(sid,opts={}){
+ const r=entry(sid),l=latestContext(sid),c=l?.context
+ contextPolicyEnsure(sid);contextRefreshSoon()
+ const versions=(contextVersionCache?.versions||[]).filter(v=>v.session===sid).sort((a,b)=>(b.active?1:0)-(a.active?1:0)||((b.updatedAt||b.createdAt||0)-(a.updatedAt||a.createdAt||0)))
+ const pol=contextPolicyCurrent(sid),cap=c?.capacity,reserve=c?.reserveOutput||0,imgLimit=pol.imageTokenLimit!=null?pol.imageTokenLimit:null
+ const after=c?.after||c?.before||{}, {used,unknown,pct:rate,rows:cats}=contextParts(c)
+ const source=({active:'运行实例加载参数',configured:'引擎配置',load:'请求加载参数',provider:'云端模型配置',manual:'手动设置','engine-declared':'引擎声明'})[c?.capacitySource]||'容量来源未知'
+ const over=cap&&used>cap
+ const accounted=cats.reduce((sum,[,v])=>sum+(Number(v)||0),0)
+ // Use the request total for the bar length even if estimates omit some categories.
+ const segments=accounted===used?cats:[['合计',used,'messages']]
+ const meter=rate!=null?`<div class="ctxMeter" role="img" aria-label="占用 ${rate}%"><span style="width:${Math.min(100,used/cap*100)}%">${segments.filter(([,v])=>v>0).map(([label,value,type])=>`<i class="ctxTone-${type}" style="flex:${Number(value)}" title="${label} · ${nfmt(value)}"></i>`).join('')}</span></div>`:''
+ return `<section class="ctxManage">
+  <div class="ctxManageTop${over?' over':''}">
+   <div class="ctxUsageHead"><span>${c?'最近一次请求':'上下文占用'}</span><strong>${unknown?'图片用量未知':cap?rate+'%':'容量未知'}</strong></div>
+   ${meter}
+   ${c?`<div class="ctxUsageLine"><b>${c.estimated?'约 ':''}${nfmt(used)}${cap?' / '+nfmt(cap):''} tok</b><span>${cap&&!unknown?(over?'超出 ':'剩余 ')+nfmt(Math.abs(cap-used)):''}</span></div>
+   <small>容量来源 · ${source}${c.estimated?'　·　发送前估算':''}</small><small>${unknown?unknown+' 张图片未计入估算 · ':''}${contextFacts(l)}</small>`:'<small>还没有请求记录，发送消息后可查看占用明细。</small>'}
+  </div>
+  ${over&&after.system>cap?'<p class="warn">固定内容已超限，请先检查系统提示词。</p>':''}
+  ${c?`<div class="ctxBars">${cats.map(([k,v,type])=>`<div class="ctxBarRow${type==='reserve'?' ctxReserveRow':''}"><span><i class="ctxTone-${type}"></i>${k}</span><b>${nfmt(v||0)}</b></div>`).join('')}${after.attachments||unknown?`<p class="ctxMiniNote">${esc(c.imageBudget?.note||'图片实际 token 以模型声明为准。')}</p>`:''}</div>`:''}
+  <div class="ctxManageSection"><b>发送时的策略 <small>本会话</small></b><div class="ctxPolicyRow">${[['off','关闭'],['basic','基础'],['smart','智能'],['custom','自定义']].map(([v,t])=>`<button class="mini box ${pol.policy===v?'sel':''}" data-a="ctxPolicy" data-p="${v}" aria-pressed="${pol.policy===v}">${t}</button>`).join('')}<button class="mini box ctxAutoBtn ${pol.autoRules?'on':''}" data-a="ctxAutoRules" aria-pressed="${pol.autoRules}">${I('Scissors')}自动裁剪：${pol.autoRules?'开':'关'}</button></div><p class="ctxPolicyDesc">${({off:'不自动裁剪；超出容量就停下，由你决定怎么处理。',basic:'只用规则裁剪旧图片与工具输出、压缩较早轮次（不借用 AI/手动摘要）。',smart:'超预算时自动压缩较早轮次，优先使用你保存的 AI/手动摘要。',custom:'按下方勾选的规则裁剪；全部关闭时等同于不自动裁剪。'})[pol.policy]||''}</p>${pol.policy==='custom'?ctxCustomRulesHTML(sid):''}</div>
+  <div class="ctxBudgetCard"><div class="ctxBudgetFacts"><span>下次上限 <b>${pol.limit!=null?nfmt(pol.limit):'跟随引擎'}</b></span><span>输出预留 <b>${pol.reserveOutput!=null?nfmt(pol.reserveOutput):'自动'}</b></span><span>图片上限 <b>${imgLimit!=null?nfmt(imgLimit):'未设'}</b></span></div><button class="mini box ctxBudgetBtn" data-a="ctxBudget">${I('SlidersHorizontal')}修改预算</button></div>
+  <div class="ctxManageSection ctxHistorySection"><div class="ctxSectionHead"><b>历史与摘要</b><small>${versions.length} 个版本 · 可恢复</small><button class="mini box" data-a="ctxReload">重新载入</button></div><p class="ctxMiniNote">预算只裁剪发送副本；AI 摘要是显式操作，可编辑/恢复，原文与原始附件始终保留。云端摘要模型需要显式确认。</p>
+   ${contextVersionError?`<p class="warn">${esc(contextVersionError)}</p>`:''}
+   ${versions.length?versions.map(v=>`<details class="ctxVersion${v.active?' active':''}" ${v.active?'open':''}><summary><span class="chip ${v.active?'ok':''}">${v.active?'当前':'历史'}</span> <b>${esc(v.source==='manual-edit'?'手动编辑':v.source==='manual'?'手动摘要':v.source==='ai'?'AI 摘要':'规则回退')}</b> <small>${v.removedTurns?('涵盖 '+v.removedTurns+' 轮 · '):''}${nfmt(v.beforeTokens||0)}→${nfmt(v.afterTokens||0)} tokens${v.afterTokens>v.beforeTokens?" · 摘要更长":""}${v.id===c?.versionId?" · 本次已采用":""}</small></summary><p>${esc((v.text||'').slice(0,600))}</p><div class="row wrap"><button class="mini box" data-a="ctxVerRestore" data-p="${v.id}">设为当前</button><button class="mini box" data-a="ctxVerEdit" data-p="${v.id}">编辑</button><button class="mini box" data-a="ctxVerRegen" data-p="${v.id}">重生成</button></div></details>`).join(''):`<p class="ctxMiniNote">${contextVersionLoading?'载入中…':'暂无摘要版本。超出预算时自动生成规则回退摘要并保留原文。'}</p>`}
+   <div class="row wrap ctxHistoryActions"><button class="mini box" data-a="ctxAiSummary">${I('Sparkles')}AI 摘要</button></div>
+  </div>
+  <div class="ctxManageFoot">${c?.trimmed?`本次已压缩 ${c.removedTurns||0} 轮，节省约 ${nfmt(Math.max(0,(c.beforeTokens||0)-(c.afterTokens||0)))} tokens。`:'本次请求未压缩。'}${cap?'':'容量未知：不会猜测模型窗口。'} 原始记录与附件不会删除。</div>
+ </section>`
+}
+function ctxBudgetOpen(sid,anchor){
+ const pol=contextPolicyCurrent(sid),c=latestContext(sid)?.context||{}
+ const cap=pol.limit??(c.capacitySource==='manual'?c.capacity:''),res=pol.reserveOutput??'',img=pol.imageTokenLimit??''
+ const body=`<div class="ctxBudgetHead"><b>修改预算</b><small>只影响本会话的预算提示，不会修改模型真实上下文窗口或最大输出。</small></div>
+  <label class="ctxBudgetField"><span>上下文容量上限 / tokens<small>留空＝跟随引擎或未知；不会放大模型真实窗口</small></span><input id="ctxBudgetCap" type="number" inputmode="numeric" min="1" step="1" value="${esc(cap??'')}" placeholder="跟随引擎 / 未知"></label>
+  <label class="ctxBudgetField"><span>输出预留 / tokens<small>只预留在本会话预算里，不会自行改写最大输出</small></span><input id="ctxBudgetReserve" type="number" inputmode="numeric" min="0" step="1" value="${esc(res??'')}" placeholder="自动按比例"></label>
+  <label class="ctxBudgetField"><span>图片上限 / tokens<small>手填约束/提醒；无可靠视觉公式时不自动缩放，也不保证不超限；留空清除</small></span><input id="ctxBudgetImage" type="number" inputmode="numeric" min="64" step="1" value="${esc(img??'')}" placeholder="未设"></label>
+  <div class="ctxBudgetError" id="ctxBudgetError" role="alert" hidden></div>
+  <div class="row ctxBudgetActions"><button class="box" data-a="ctxBudgetCancel">取消</button><button class="primary" data-a="ctxBudgetSave">保存预算</button></div>`
+ if(!dropdown('ctxBudget',anchor,body,'修改预算'))return
+ const box=layer.querySelector('.quickBox.ctxBudget');if(box)box.dataset.sid=sid
+ box?.querySelector('#ctxBudgetCap')?.focus({preventScroll:true})
+}
+async function ctxBudgetSave(){
+ const box=layer.querySelector('.quickBox.ctxBudget'),sid=box?.dataset.sid;if(!box||!sid)return
+ const err=box.querySelector('#ctxBudgetError'),showErr=t=>{if(err){err.textContent=t;err.hidden=false}}
+ const read=(sel,min,nullable)=>{const text=box.querySelector(sel)?.value?.trim()||'';if(text==='')return nullable?null:NaN;const n=Number(text);return Number.isFinite(n)&&Number.isInteger(n)&&n>=min?n:NaN}
+ const limit=read('#ctxBudgetCap',1,true),reserveOutput=read('#ctxBudgetReserve',0,true),imageTokenLimit=read('#ctxBudgetImage',64,true)
+ if(Number.isNaN(limit)||Number.isNaN(reserveOutput)||Number.isNaN(imageTokenLimit)){showErr('请输入有效整数：上限 ≥ 1、输出预留 ≥ 0、图片上限 ≥ 64；留空表示清除该项。');return}
+ try{
+  await api('context/policy',{scope:'session',session:sid,limit,reserveOutput,imageTokenLimit})
+  await contextPolicyReload(sid);close();contextPolicyChanged(sid);say('预算已保存；下一条请求按新预算执行')
+ }catch(e){showErr('保存失败 · '+e.message)}
+}
+async function ctxCustomToggle(key,checked,box){
+ const sid=box?.dataset.ctxCustom;if(!sid)return
+ const custom=Object.assign({},contextPolicyCurrent(sid).custom,{[key]:checked})
+ await contextSetPolicy(sid,{custom},'自定义规则已更新')
+}
+async function summaryField(sid,x,title,value,models){
+ const host=x?.closest('.module')||refs[sid]
+ const el=document.createElement(models?'select':'textarea')
+ el.setAttribute('aria-label',title)
+ if(models)for(const m of services.filter(m=>m?.id&&m.kind==='chat'))el.add(new Option((m.metadata?.alias||m.name)+' · '+m.id,m.id))
+ else el.rows=10
+ if(!models||[...el.options].some(o=>o.value===value))el.value=value
+ return await paneConfirm(host,title,[models?'只处理较早的历史。云端模型发送前需要确认。':'原文仍在会话记录中。'],models?'下一步':'保存',x,el)?el.value:null
+}
+async function aiSummaryFor(sid,x){
  const r=entry(sid),own=services[r?.model]?.id||'';
- const options=services.filter(m=>m&&m.id).map(m=>m.id+' · '+(m.metadata?.alias||m.name||'')).join('\n');
- const asked=prompt('选择用于生成较早历史摘要的模型 id（可复制下方列表；留空取消）。它可以是本地模型，也可以是你已配置的云端模型；云端需要下一步显式确认。\n\n'+options, S.summaryModel||own);
+ const asked=await summaryField(sid,x,'选择摘要模型',S.summaryModel||own,true)
  if(asked===null)return;
  const mid=asked.trim();if(!mid)return say('未选择摘要模型');
  const mdl=services.find(m=>m&&m.id===mid);
  if(!mdl)return say('找不到摘要模型：'+mid+'；请从已配置模型中选择');
- if(mdl.cloud&&!confirm('该摘要模型标记为云端，会把较早历史文本发送给它。明确允许云端摘要？'))return;
+ if(mdl.cloud&&!await sessionConfirm(sid,'使用云端摘要',[mdl.name+' 将收到较早历史文本，可能产生费用。'],'允许发送'))return;
  S.summaryModel=mid;save();
  say('正在用摘要模型 '+mid+' 生成较早历史摘要…原文仍完整保留');
- api('context/summarize',{session:sid,model:mid,allowCloud:!!mdl.cloud}).then(()=>{contextVersionCache=null;contextVersionLoading=false;say('已生成 AI 摘要并设为当前；下次超预算时优先使用');render()}).catch(e=>say('AI 摘要未执行 · '+e.message));
+ api('context/summarize',{session:sid,model:mid,allowCloud:!!mdl.cloud}).then(()=>{contextVersionCache=null;contextVersionError='';contextVersionLoading=false;say('已生成 AI 摘要并设为当前；下次超预算时优先使用');contextViewsChanged();contextRefreshSoon()}).catch(e=>say('AI 摘要未执行 · '+e.message));
 }
 function insightAct(a,raw,i,x,e){
  const d=x.dataset;
@@ -219,21 +333,24 @@ function insightAct(a,raw,i,x,e){
   return true;
  }
  if(a==='insightOut'){
-  const sid=insightCardSession||cur()?.id;close();
-  if(sid)toggleSessionTool(sid,raw,true);
+  const sid=insightCardSession;
+  if(sid&&revealInspector(sid,raw))close();
   return true;
  }
- if(a==='refreshInsights'){contextVersionCache=null;contextVersionLoading=false;renderInsights();say('已刷新会话数据');return true}
- if(a==='ctxReload'){contextVersionCache=null;contextVersionLoading=false;renderInsights();return true}
- if(a==='ctxPolicy'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');api('context/policy',{scope:'session',session:sid,policy:d.p}).then(()=>{say('上下文策略已更新');render()}).catch(e=>say('策略更新失败 · '+e.message));return true}
-  if(a==='ctxAutoRules'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');const off=latestContext(sid)?.context?.autoRules===false;api('context/policy',{scope:'session',session:sid,autoRules:off}).then(()=>{say(off?'已开启自动规则裁剪（S0/S1）':'已关闭自动规则裁剪；超预算时会停下询问');render()}).catch(e=>say('更新失败 · '+e.message));return true}
-  if(a==='ctxLimit'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');const v=prompt('上下文容量上限（tokens，留空表示跟随引擎/未知）',latestContext(sid)?.context?.capacity||'');if(v===null)return true;api('context/policy',{scope:'session',session:sid,limit:v.trim()===''?null:Math.max(1,+v)}).then(()=>{say('上下文上限已更新');render()}).catch(e=>say('更新失败 · '+e.message));return true}
-  if(a==='ctxReserve'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');const v=prompt('为输出预留的 tokens（仅预算提示，不会擅自设置最大输出）',latestContext(sid)?.context?.reserveOutput||'');if(v===null)return true;api('context/policy',{scope:'session',session:sid,reserveOutput:v.trim()===''?null:Math.max(0,+v)}).then(()=>{say('输出预留已更新');render()}).catch(e=>say('更新失败 · '+e.message));return true}
-  if(a==='ctxImageLimit'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');const v=prompt('手填最大图片 token（仅作提醒/约束；没有可信视觉公式时不会自动缩放，也不保证不超限。留空清除）',latestContext(sid)?.context?.imageBudget?.manualLimit||'');if(v===null)return true;api('context/policy',{scope:'session',session:sid,imageTokenLimit:String(v).trim()===''?null:Math.max(64,+v)}).then(()=>{say('图片 token 上限提示已更新');render()}).catch(e=>say('更新失败 · '+e.message));return true}
-  if(a==='ctxAiSummary'){const sid=insightSession(x.closest('[data-panel]')?.dataset.panel||'');aiSummaryFor(sid);return true}
+ if(a==='refreshInsights'){contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();say('已刷新会话数据');return true}
+ if(a==='ctxReload'){contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();return true}
+  if(a==='ctxPolicy'){const sid=ctxActionSid(x);contextSetPolicy(sid,{policy:d.p},'上下文策略已更新');return true}
+   if(a==='ctxAutoRules'){const sid=ctxActionSid(x),on=!contextPolicyCurrent(sid).autoRules;contextSetPolicy(sid,{autoRules:on},on?'已开启自动裁剪；超预算时按所选策略处理':'已关闭自动裁剪；超预算时会停下询问');return true}
+   if(a==='ctxLimit'||a==='ctxReserve'||a==='ctxImageLimit'||a==='ctxBudget'){const sid=ctxActionSid(x);ctxBudgetOpen(sid,x);return true}
+   if(a==='ctxBudgetCancel'){close();return true}
+   if(a==='ctxBudgetSave'){ctxBudgetSave();return true}
+  if(a==='ctxAiSummary'){const sid=ctxActionSid(x);aiSummaryFor(sid,x);return true}
  if(a==='ctxVerRestore'){ctxVersionCall({action:'restore',id:d.p});return true}
- if(a==='ctxVerEdit'){const v=(contextVersionCache?.versions||[]).find(v=>v.id===d.p);const t=prompt('编辑摘要（原文仍在会话记录中）',v?.text||'');if(t===null)return true;ctxVersionCall({action:'edit',id:d.p,session:v?.session||insightSession(x.closest('[data-panel]')?.dataset.panel||''),text:t});return true}
- if(a==='ctxVerRegen'){const v=(contextVersionCache?.versions||[]).find(v=>v.id===d.p);const t=prompt('重新生成摘要文本（可交给已配置的小模型改写后粘贴）',v?.text||'');if(t===null)return true;ctxVersionCall({action:'regenerate',id:d.p,text:t});return true}
+  if(a==='ctxVerEdit'||a==='ctxVerRegen'){
+   const v=contextVersionCache?.versions?.find(v=>v.id===d.p),sid=v?.session||ctxActionSid(x),editing=a==='ctxVerEdit'
+   summaryField(sid,x,editing?'编辑摘要':'粘贴重新生成的摘要',v?.text||'',false).then(text=>{if(text!==null)ctxVersionCall({action:editing?'edit':'regenerate',id:d.p,session:sid,text})}).catch(reportError)
+   return true
+  }
  return false
 }
 
@@ -307,10 +424,29 @@ if(typeof insightAct==='function'){
  const _recoverPrev=insightAct;
  insightAct=function(a,raw,i,x,e){
   const j=(jobs||[]).find(v=>v.id===raw),run=(typeof harnessRuns==='object'&&harnessRuns?.[raw])||null,sid=j?.input?.session||run?.session||cur()?.id;
-  if(a==='ctxRecoverHistory'){if(sid)toggleSessionTool(sid,'context');return true}
-  if(a==='ctxRecoverOutput'){const val=prompt('把本会话最大输出调整为多少 tokens？留空清除最大输出设置（不会再隐式发送默认值）',S.opts[sid+'_最大输出']||'');if(val===null)return true;if(String(val).trim()==='')delete S.opts[sid+'_最大输出'];else S.opts[sid+'_最大输出']=String(Math.max(1,+val));save();try{api('context/policy',{scope:'session',session:sid,reserveOutput:0}).catch(()=>{})}catch{}say('已调整输出设置，草稿仍保留，可直接重试');render();return true}
+  if(a==='ctxRecoverHistory'){if(sid)revealInspector(sid,'context','.ctxHistorySection');return true}
+  if(a==='ctxRecoverOutput'){
+   const value=esc(S.opts[sid+'_最大输出']||'')
+   const content='<label>本会话最大输出<input type="number" min="1" step="1" placeholder="不指定上限" value="'+value+'"><small>留空清除设置。保存会同时清除预算中的输出预留，草稿保留。</small></label><div class="row actions">'+btn('close','取消','','box')+btn('saveOutput:'+sid,'保存','','primary')+'</div>'
+   if(dropdown('outputLimit',x,content,'调整输出'))layer.querySelector('input').focus()
+   return true
+  }
+  if(a==='saveOutput'){
+   const input=layer.querySelector('.outputLimit input')
+   if(!input||!input.reportValidity()||!entry(raw))return true
+   const value=input.value
+   x.disabled=true
+   api('context/policy',{scope:'session',session:raw,reserveOutput:null}).then(()=>{
+    if(value)S.opts[raw+'_最大输出']=value
+    else delete S.opts[raw+'_最大输出']
+    save();params();contextPolicyEnsure(raw,true)
+    if(layer.contains(x))close()
+    say('已调整输出设置，草稿仍保留')
+   }).catch(reportError).finally(()=>x.disabled=false)
+   return true
+  }
   if(a==='ctxRecoverImages'){say('请移除或重新选择本次图片；只有声明了可信视觉公式的模型才会自动缩放，未知图片不会猜 token 或冒充已适配');return true}
-  if(a==='ctxRecoverAiSummary'){if(sid)aiSummaryFor(sid);return true}
-  if(a==='ctxRecoverContext'){const cap=latestContext(sid)?.context?.capacity||'';const val=prompt('设置本会话上下文容量（tokens；留空跟随引擎/未知）。调整后由你重新发送，不会自动重试。',cap);if(val===null)return true;api('context/policy',{scope:'session',session:sid,limit:String(val).trim()===''?null:Math.max(1,+val)}).then(()=>{say('已更新本会话上下文容量；请按需重新发送');render()}).catch(e=>say('更新失败 · '+e.message));return true}
+  if(a==='ctxRecoverAiSummary'){if(sid)aiSummaryFor(sid,x);return true}
+   if(a==='ctxRecoverContext'){if(sid)revealInspector(sid,'context','.ctxBudgetCard');return true}
   if(a==='ctxRecoverNew'){const text=entry(sid)?.draft||'';openMode(0,true);const nr=cur();if(nr){nr.draft=text;save();render()}say('已开新会话并保留草稿');return true}
   return _recoverPrev(a,raw,i,x,e)}}
