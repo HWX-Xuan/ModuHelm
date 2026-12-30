@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{width:100%;height:100vh;border:0;display:block}</style>
+<iframe sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script>
+const frame=document.querySelector('iframe')
+const send=value=>frame.contentWindow.postMessage(value,'*')
+async function rpc(method,params={}){
+ const res=await fetch('/api/bridge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({schemaVersion:1,instance:'__INSTANCE__',method,params})})
+ return res.json()
+}
+window.prepareReturn=()=>send({type:'mh:prepare-detach'})
+window.notifyPlugin=async msg=>{
+ send(msg)
+ if(msg.type==='mh:statistics-changed'){
+  const result=(await rpc('mh.statistics.get',{view:'session'})).result
+  send({type:'mh:host-env',context:result?.data||null,appearance:(await rpc('__window')).result?.appearance})
+ }
+}
+frame.onload=async()=>{
+ const {result}=await rpc('__window')
+ if(!result)return
+ const context=(await rpc('mh.statistics.get',{view:'session'})).result?.data
+ send({type:'mh:host-env',appearance:result.appearance,context})
+ if(result.state!=null)send({type:'mh:restore-view-state',state:result.state})
+}
+addEventListener('message',async e=>{
+ if(e.source!==frame.contentWindow||e.origin!=='null')return
+ const {id,method,params={},type,state,message}=e.data||{}
+ if(type==='mh:save-view-state')return rpc('__window',{state})
+ if(type==='mh:plugin-error')return rpc('__window',{error:String(message).slice(0,1000)})
+ if(typeof id!=='string'||typeof method!=='string'||!method.startsWith('mh.'))return
+ send({id,...await rpc(method,params)})
+})
+frame.src='/plugin-ui/__ASSET__'
+</script>

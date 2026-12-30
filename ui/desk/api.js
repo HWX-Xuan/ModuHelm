@@ -6,9 +6,16 @@ const recoveredLoad=/[?&]recover=/.test(location.search)
 history.replaceState(null,'',location.pathname)
 async function api(path,body,blob=false){
  if(path==='window'&&body&&nativeChild&&!body.label)body={...body,label:nativeChild.label}
- const management=body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path))&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
+ const needsAdmin=(path==='plugins'||path.startsWith('plugin-dev/')||path==='clients'||path==='sessions/search')||(body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path)))
+ const management=needsAdmin&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
  const res=await fetch('/api/'+path,{headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
- if(!res.ok)throw Error((await res.json()).error?.message||res.statusText)
+ if(!res.ok){
+  const bodyErr=await res.json().catch(()=>({}))
+  const err=Error(bodyErr.error?.message||res.statusText)
+  if(bodyErr.error?.code)err.code=bodyErr.error.code
+  if(Array.isArray(bodyErr.error?.errors))err.errors=bodyErr.error.errors
+  throw err
+ }
  return blob?res.blob():res.json()
 }
 const [initialState,project,initialJobs]=await Promise.all([api('state'),api('timeline'),api('jobs')])
@@ -211,5 +218,11 @@ async function boot(){
  addEventListener('unhandledrejection',e=>{reportError(e.reason);e.preventDefault()})
  node('top').addEventListener('dblclick',e=>{if(window.moduHelmNative&&!e.target.closest('button,input'))api('window',{action:'max'}).catch(reportError)})
  await api('ready',{})
- setInterval(poll,160)
+ if(typeof initPluginsUI==='function')initPluginsUI()
+ const schedulePoll=()=>{
+  const hasActive=tasks.length>0||(typeof harnessRuns==='object'&&Object.values(harnessRuns).some(r=>r&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(r.state)))
+  const delay=hasActive?160:(document.hidden?2000:750)
+  setTimeout(async()=>{await poll();schedulePoll()},delay)
+ }
+ schedulePoll()
 }

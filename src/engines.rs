@@ -683,6 +683,9 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
             body["chat_template_kwargs"] = json!({"enable_thinking":false});
         }
     }
+    if !images::vision(m) {
+        images::strip_unsupported_history(&mut body["messages"], true);
+    }
     images::resolve(a, s(&j["input"], "session"), &mut body["messages"])?;
     ensure!(body["messages"].is_array(), "缺少 messages");
     for k in [

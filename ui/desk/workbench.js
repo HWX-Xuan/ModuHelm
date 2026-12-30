@@ -1,4 +1,4 @@
-const tools022={dock:'模型坞',voices:'音色库与复刻',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情与文件',bench:'性能测试'}
+const tools022={dock:'模型坞',plugins:'扩展中心',voices:'音色库与复刻',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情与文件',bench:'性能测试'}
 const unloadingModels=new Set()
 const toolRoots=new Map()
 function morph7(a,b){
@@ -46,6 +46,7 @@ function openTool(page){
   front7(winMap.get('settings'))
   return
  }
+ if(page==='plugins'&&typeof openExtensionsCenter==='function'){openExtensionsCenter();return}
  if(!Object.hasOwn(tools022,page))return
  const old=winMap.get(page)
  if(old){front7(old);return}

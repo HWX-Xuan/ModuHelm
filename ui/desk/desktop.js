@@ -612,6 +612,7 @@ function chatRequest(r,q){
 async function send(r=cur(),config=null){
  if(uploading.has(r.id))return say('图片正在处理')
  const t=modeOf(r),i=r.model,m=services[i],q=r.draft.trim(),field=(k,d)=>S.opts[r.id+'_'+k]??d
+ if(t===0&&q.startsWith('/')&&typeof tryPluginSlashCommand==='function'&&await tryPluginSlashCommand(r,q))return
  if(!m||!models[i][2].includes(t))return list()
  if(deferred[i])return say('此实例正在等待卸载')
  if(!q&&!r.file)return say('请先输入内容或选择文件')
@@ -728,6 +729,7 @@ function sendToTimeline(j,lane=0,at=seconds){
  close();save()
 }
 function desktopAct(a,raw,i,x,e){
+ if(typeof pluginAct==='function'&&pluginAct(a,raw,i,x,e))return true
  if(typeof insightAct==='function'&&insightAct(a,raw,i,x,e))return true
  const w=x.closest('.win7')
  switch(a){

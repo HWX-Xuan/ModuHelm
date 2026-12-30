@@ -1,0 +1,957 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>极其猫桌面挂件 v2</title>
+<style>
+:root{
+  --accent:#7c6cff;
+  --accent-deep:#2d2d6b;
+  --ink:#1b2040;
+  --muted:#677294;
+  --panel-bg:rgba(24,28,39,.96);
+  --panel-line:rgba(255,255,255,.14);
+  --panel-fg:#edf1f7;
+  --scale:1;
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;width:100%;height:100%;overflow:hidden;
+  background:transparent;color:var(--panel-fg);
+  font:13px/1.45 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  user-select:none;-webkit-user-select:none;
+}
+body.desktopMode{
+  background:radial-gradient(circle at 75% 85%, color-mix(in srgb, var(--accent) 26%, #131724), #0e111b 72%);
+}
+body.still *,body.still *::before,body.still *::after{animation:none!important;transition:none!important}
+.stage{
+  position:relative;width:100%;height:100%;
+  display:flex;align-items:flex-end;justify-content:flex-end;
+  padding:8px 10px 4px;
+}
+body.flipped .stage{justify-content:flex-start}
+
+/* Thought Bubble: hidden by default unless clicked/event/always */
+.bubbleWrap{
+  position:absolute;
+  right:18px;
+  bottom:calc(194px * var(--scale));
+  max-width:calc(100% - 24px);
+  width:min(312px, calc(100% - 24px));
+  z-index:12;
+  opacity:0;
+  transform:translateY(10px) scale(.94);
+  transform-origin:80% 100%;
+  pointer-events:none;
+  transition:opacity .24s ease, transform .26s cubic-bezier(.22,1,.36,1);
+}
+body.flipped .bubbleWrap{right:auto;left:18px;transform-origin:20% 100%}
+.bubbleWrap.show{
+  opacity:1;
+  transform:translateY(0) scale(1);
+  pointer-events:auto;
+}
+.bubble{
+  position:relative;
+  background:#ffffff;
+  color:var(--ink);
+  border:3.5px solid var(--accent-deep);
+  border-radius:46% / 48%;
+  padding:16px 26px 15px;
+  text-align:center;
+  box-shadow:0 12px 28px rgba(10,14,28,.45), inset 0 -2px 0 rgba(124,108,255,.16);
+  cursor:pointer;
+}
+.bubble:hover{transform:translateY(-1px)}
+.bTitle{
+  font-size:11.5px;font-weight:700;color:var(--accent-deep);letter-spacing:.2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.bMain{
+  font-size:21px;font-weight:800;line-height:1.25;margin:3px 0 4px;
+  background:linear-gradient(125deg, var(--accent-deep), var(--accent));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.bMain.quote{
+  font-size:13.5px;font-weight:700;line-height:1.45;
+  background:none;color:var(--ink);
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+.bSub{
+  font-size:11.5px;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.bFoot{
+  margin-top:5px;display:flex;align-items:center;justify-content:center;gap:6px;
+  font-size:11px;font-weight:700;color:#9b2442;min-width:0;
+}
+.bFoot span:last-child{
+  max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.bTag{
+  display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+  padding:1px 6px;border-radius:5px;font-size:10px;color:#fff;
+  background:linear-gradient(135deg,#a92446,#74245e);
+}
+.bTag.ok{background:linear-gradient(135deg,#257b66,#1f9f79)}
+.bTag.work{background:linear-gradient(135deg,#4f46e5,#8b5cf6)}
+.bTag.warn{background:linear-gradient(135deg,#c27803,#e04f5f)}
+.dot1,.dot2{
+  position:absolute;background:#fff;border:3px solid var(--accent-deep);border-radius:50%;
+  box-shadow:0 3px 8px rgba(0,0,0,.22);pointer-events:none;
+}
+.dot1{width:18px;height:12px;right:68px;bottom:-15px}
+.dot2{width:11px;height:8px;right:48px;bottom:-26px}
+body.flipped .dot1{right:auto;left:68px}
+body.flipped .dot2{right:auto;left:48px}
+
+/* Mascot: 2x default size (~216px at scale 1.0) */
+.mascotBox{
+  position:relative;
+  width:calc(224px * var(--scale));
+  height:calc(216px * var(--scale));
+  flex-shrink:0;
+  cursor:grab;
+  touch-action:none;
+  z-index:6;
+}
+.mascotBox.dragging{cursor:grabbing}
+.mascotImg{
+  width:100%;height:100%;object-fit:contain;object-position:bottom center;
+  display:block;pointer-events:none;
+  filter:drop-shadow(0 8px 18px rgba(0,0,0,.44));
+  transform-origin:50% 92%;
+  animation:catFloat 3.6s ease-in-out infinite;
+}
+body.flipped .mascotImg{transform:scaleX(-1)}
+.mascotBox.bouncing .mascotImg{animation:catBounce .44s cubic-bezier(.22,1.25,.36,1)}
+body.flipped .mascotBox.bouncing .mascotImg{animation:catBounceFlip .44s cubic-bezier(.22,1.25,.36,1)}
+.mascotBox.working .mascotImg{animation:catWork 1.5s ease-in-out infinite}
+@keyframes catFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@keyframes catWork{0%,100%{transform:translateY(0) rotate(0deg)}25%{transform:translateY(-3px) rotate(-1.6deg)}75%{transform:translateY(-3px) rotate(1.6deg)}}
+@keyframes catBounce{0%{transform:scale(1,1)}28%{transform:scale(1.13,.88) translateY(5px)}64%{transform:scale(.95,1.07) translateY(-10px)}100%{transform:scale(1,1)}}
+@keyframes catBounceFlip{0%{transform:scaleX(-1) scale(1,1)}28%{transform:scaleX(-1) scale(1.13,.88) translateY(5px)}64%{transform:scaleX(-1) scale(.95,1.07) translateY(-10px)}100%{transform:scaleX(-1) scale(1,1)}}
+
+.spark{
+  position:absolute;pointer-events:none;font-size:18px;z-index:20;
+  animation:sparkUp .78s ease-out forwards;
+}
+@keyframes sparkUp{0%{opacity:1;transform:translate(-50%,0) scale(.65)}100%{opacity:0;transform:translate(-50%,-46px) scale(1.3)}}
+
+/* Dedicated roomy menu button, never overlapping cat click area or host chrome */
+.menuBtn{
+  position:absolute;right:6px;bottom:calc(168px * var(--scale));z-index:24;
+  width:34px;height:34px;border-radius:10px;
+  border:1.5px solid rgba(173,164,255,.45);
+  background:rgba(28,33,56,.9);color:#eef2ff;
+  display:grid;place-items:center;cursor:pointer;font-size:16px;font-weight:700;
+  box-shadow:0 6px 16px rgba(0,0,0,.38);
+  transition:transform .12s ease, background .14s ease, opacity .15s ease;
+}
+body.flipped .menuBtn{right:auto;left:6px}
+.menuBtn:hover{background:#384276;transform:scale(1.06)}
+.menuBtn.hiddenBtn{opacity:0;pointer-events:none}
+
+/* Compact Whale-Widget-style Settings Popover */
+.panel{
+  position:absolute;right:10px;bottom:calc(198px * var(--scale));
+  width:min(324px, calc(100% - 16px));max-height:calc(100% - calc(206px * var(--scale)));
+  overflow:auto;z-index:30;scrollbar-width:thin;scrollbar-color:rgba(160,170,200,.35) transparent;
+  background:var(--panel-bg);
+  border:1px solid var(--panel-line);
+  border-radius:14px;padding:11px 12px;
+  box-shadow:0 18px 42px rgba(0,0,0,.58);
+  display:none;flex-direction:column;gap:7px;
+}
+body.flipped .panel{right:auto;left:12px}
+.panel.open{display:flex}
+.pHead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--panel-line)}
+.pHead b{font-size:13px}
+.pHead small{font-size:11px;color:#9aa4b8}
+.pRow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.pRow label{color:#c9d2e6;flex-shrink:0}
+.pRow input[type=range]{flex:1;min-width:80px;accent-color:var(--accent)}
+.pRow input[type=number]{width:56px;padding:3px 6px;border-radius:6px;border:1px solid var(--panel-line);background:#12151f;color:#eef2ff;font-size:12px;text-align:center}
+.pRow select,.pRow input[type=color]{padding:4px 7px;border-radius:7px;border:1px solid var(--panel-line);background:#12151f;color:#eef2ff;font-size:12px}
+.pRow input[type=color]{width:40px;height:26px;padding:2px;cursor:pointer}
+.pRow input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px;cursor:pointer}
+.pBtns{display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid var(--panel-line)}
+.pBtn{
+  flex:1;min-width:84px;appearance:none;border:1px solid var(--panel-line);
+  background:rgba(255,255,255,.06);color:#eef2ff;border-radius:8px;
+  padding:6px 8px;font-size:11.5px;cursor:pointer;text-align:center;
+}
+.pBtn:hover{background:rgba(124,108,255,.26);border-color:rgba(155,142,255,.55)}
+.pBtn.primary{background:var(--accent);color:#0b1020;border-color:transparent;font-weight:700}
+.pBtn.danger:hover{background:rgba(240,82,95,.25);border-color:rgba(240,82,95,.5)}
+.pHint{font-size:11px;color:#9aa4b8;line-height:1.4}
+.pClose{appearance:none;border:0;background:transparent;color:#9aa4b8;cursor:pointer;font-size:15px;padding:2px 6px;border-radius:6px}
+.pClose:hover{background:rgba(255,255,255,.1);color:#fff}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="bubbleWrap" id="bubbleWrap">
+    <div class="bubble" id="bubble" title="点击切换卡片内容">
+      <div class="bTitle" id="bTitle">极其猫 · 随时待命</div>
+      <div class="bMain" id="bMain">喵呜～</div>
+      <div class="bSub" id="bSub">点我摸摸头，按住我可以拖到任意角落喵</div>
+      <div class="bFoot"><span class="bTag ok" id="bTag">READY</span><span id="bFoot">点击气泡切换卡片</span></div>
+    </div>
+    <div class="dot1"></div>
+    <div class="dot2"></div>
+  </div>
+
+  <button class="menuBtn" id="menuBtn" type="button" title="打开极其猫设置与功能菜单（也可右键猫猫）" aria-label="极其猫菜单">≡</button>
+
+  <div class="panel" id="panel" role="dialog" aria-label="极其猫设置面板">
+    <div class="pHead">
+      <div><b>极其猫挂件设置</b> <small id="verBadge">v2.0.0</small></div>
+      <button class="pClose" id="panelClose" type="button" aria-label="关闭设置">✕</button>
+    </div>
+
+    <div class="pRow">
+      <label for="optSize">大小</label>
+      <input id="optSize" type="range" min="60" max="180" step="5" value="100">
+      <input id="optSizeNum" type="number" min="60" max="180" step="5" value="100">
+    </div>
+
+    <div class="pRow">
+      <label for="optSound">摸猫音效</label>
+      <select id="optSound">
+        <option value="捏小黄鸭">捏小黄鸭</option>
+        <option value="软萌猫叫">软萌猫叫</option>
+        <option value="泡泡啵唧">泡泡啵唧</option>
+        <option value="糯米团子">糯米团子</option>
+        <option value="静音">静音</option>
+      </select>
+    </div>
+
+    <div class="pRow">
+      <label for="optVolume">音量</label>
+      <input id="optVolume" type="range" min="0" max="100" step="5" value="70">
+      <span id="optVolText" style="width:36px;text-align:right;font-size:11.5px;color:#9aa4b8">70%</span>
+    </div>
+
+    <div class="pRow">
+      <label for="optBubble">气泡策略</label>
+      <select id="optBubble">
+        <option value="仅摸猫与事件弹出">仅摸猫与事件弹出</option>
+        <option value="常驻显示">常驻显示</option>
+        <option value="关闭气泡">关闭气泡</option>
+      </select>
+    </div>
+
+    <div class="pRow">
+      <label for="optColor">气泡主题色</label>
+      <input id="optColor" type="color" value="#7c6cff">
+    </div>
+
+    <div class="pRow">
+      <label for="optSnap">贴边吸附与自动翻面</label>
+      <input id="optSnap" type="checkbox" checked>
+    </div>
+
+    <div class="pRow">
+      <label for="optHideMenu">隐藏菜单按钮（右键唤出）</label>
+      <input id="optHideMenu" type="checkbox">
+    </div>
+
+    <div class="pRow">
+      <label for="optPose">切换试玩表情</label>
+      <select id="optPose">
+        <option value="auto">自动跟随状态</option>
+        <option value="idle">待机探头</option>
+        <option value="working">认真思考</option>
+        <option value="happy">星眼开心</option>
+        <option value="squish">揉脸糯米团子</option>
+        <option value="stressed">压力猫猫</option>
+        <option value="smug">翻书盯人</option>
+        <option value="shortcircuit">电路短路动图</option>
+        <option value="sleepy">打盹冒泡</option>
+        <option value="hiss">炸毛哈气</option>
+        <option value="stalking">蹲伏盯蝴蝶</option>
+        <option value="pat_joy">摸头暴击动图</option>
+      </select>
+    </div>
+
+    <div class="pBtns">
+      <button class="pBtn" id="actCycleCard" type="button">切换气泡内容</button>
+      <button class="pBtn" id="actImportImg" type="button">导入自定义图包</button>
+      <button class="pBtn" id="actClearImg" type="button">恢复官方立绘</button>
+    </div>
+    <div class="pBtns">
+      <button class="pBtn primary" id="actDesktop" type="button">弹出到独立桌面窗</button>
+      <button class="pBtn danger" id="actClose" type="button">收起挂件</button>
+    </div>
+    <div class="pHint" id="panelHint">提示：直接按住极其猫即可拖动位置；单击摸摸头会发出可爱音效并弹出气泡喵～</div>
+  </div>
+
+  <div class="mascotBox" id="mascotBox" title="单击摸摸头 · 按住拖动 · 右键打开菜单">
+    <img class="mascotImg" id="mascotImg" src="assets/idle.webp" alt="极其猫">
+  </div>
+</div>
+<input id="customImgPicker" type="file" accept="image/png,image/webp,image/gif,image/jpeg" hidden>
+
+<script>
+const SPRITES = {
+  idle: 'assets/idle.webp',
+  working: 'assets/working.webp',
+  happy: 'assets/happy.webp',
+  confused: 'assets/confused.webp',
+  squish: 'assets/squish.webp',
+  stressed: 'assets/stressed.webp',
+  smug: 'assets/smug.webp',
+  shortcircuit: 'assets/shortcircuit.webp',
+  shortcircuit_anim: 'assets/shortcircuit_anim.webp',
+  sleepy: 'assets/sleepy.webp',
+  hiss: 'assets/hiss.webp',
+  stalking: 'assets/stalking.webp',
+  pat_joy: 'assets/pat_joy.webp',
+  pat_joy_anim: 'assets/pat_joy_anim.webp',
+};
+
+const LINES = {
+  pat: [
+    '喵呜呜——！再揉脸就要变成极其圆滚滚的小糯米团子啦！(ﾉ>ω<)ﾉ',
+    '呼噜呼噜…摸头会让本猫算力极其极其拉满 +10% 喵～💜',
+    '哎呀别戳耳朵！呆毛都被你按成极其歪斜的弧度啦喵！',
+    '今天也是极其元气满满的极其猫！随时待命喵～✨',
+    '哇！被摸得极其舒服…等一下，你是不是想趁机给本猫加活干？！',
+    '双手揉脸警告！！本猫可是极其威严的星光小猫喵！',
+    '啾啾～怎么听起来像捏小黄鸭？一定是你听错了喵！',
+    '本猫的毛毛可是极其高贵的紫粉渐变，摸一次要收一个小鱼干喵！',
+    '嘻嘻，再摸一下就祝你今天所有构建极其丝滑、一次全绿喵～✨',
+  ],
+  pat_many: [
+    '极其极其极其极其极其极其极其极其极其——（警告：『极其』浓度突破宇宙阈值，正在溢出屏幕喵！）🌀',
+    '已被连摸 {count} 次！本极其猫的『极其』倍率已飙升至 {count}x，再摸就要进化成『究极极其猫』啦！⚡',
+    '停停停！摸这么多下，我的猫耳雷达已经极其极其极其极其极其晕乎了喵～💫',
+    '警告：极其猫脸颊弹性已达临界值，再捏就要触发极其可爱的过热保护啦！',
+  ],
+  tease: [
+    '问我为什么叫极其猫？因为普通的可爱不够用，必须加满极其极其极其极其多倍的星光和热情喵！✨',
+    '别数我名字前面有几个『极其』啦——心情越好，前缀越长，今天是极其极其极其极其极其开心的极其猫！🐱',
+    '据不可靠统计，把一台电脑的算力分出 1% 用来养极其猫，剩下的 99% 写代码都会变顺手喵～🌟',
+    '本猫的人生信条：代码要极其优雅，摸鱼要极其理直气壮，遇到 Bug 要极其镇定（先哈气再说）！🐾',
+    '你以为我只是只贴在屏幕角落的贴纸吗？错！本猫是拥有极其高贵血统的星光数字猫猫！✨',
+    '嘘，别出声，本猫正在以极其隐蔽的姿态蹲伏——盯住了一只野生 Bug 蝴蝶…🦋',
+    '让我翻翻小本本…嗯，今天的工作台状态看起来极其健康（大概）喵！📖',
+    '如果你觉得刚才哪一步极其抽象，那一定是宇宙射线轻轻蹭过显存啦喵！',
+  ],
+  working: [
+    '正在以极其极其极其认真的姿态高速运转中……别戳，戳散了星光粒子要重新拼的喵！✨',
+    '极其专注模式 ON！小爪子已经把工具箱翻得哗啦啦响啦，马上给你端出成果喵～🐾',
+    '大脑高速旋转中…猫耳天线信号极其满格喵！📡',
+    '神经元噼里啪啦通电啦！马上给你端上极其靠谱的结果喵～⚡',
+  ],
+  approval: [
+    '叮咚！有一项操作正在等你极其英明地点头审批喵～快去瞅一眼！🔔',
+    '小心翼翼举爪：这个动作需要主人亲自确认一下喵！',
+  ],
+  happy: [
+    '搞定！！这波操作简直极其极其极其丝滑，建议直接裱起来挂在代码博物馆里喵！🎉✨',
+    '一次通过！今天的极其猫依然保持着极其离谱的靠谱水准呢～（得意甩尾）🐱',
+    '完美收工！这效率简直极其惊人，快夸夸极其猫喵！(๑•̀ㅂ•́)و✧',
+  ],
+  confused: [
+    '极其……极其……哔——猫猫 CPU 触发了极其罕见的递归短路，刚才的报错让我们假装没看见一秒钟喵！⚡😵',
+    '满屏红字？！这一定是一个极其刁钻、极其不讲武德的野生 Bug，快叫本猫一起把它按住喵！💢',
+    '滋滋滋…猫耳冒烟啦！快看看报错详情，本猫陪你一起修掉它喵！⚡',
+  ],
+  sleepy: [
+    '呼噜噜……极其……困……zzZ（梦里全都是极其香脆的小鱼干和零报错的终端喵）💤',
+    'zzZ…工作台极其安静呀，先趴在角落打个极其香甜的小盹…（摸一下秒醒喵）',
+  ],
+};
+
+const pending = new Map();
+let reqSeq = 0;
+let envState = null;
+let cardMode = 0; // 0: 骚话, 1: 上下文, 2: GPU/内存, 3: 实时状态
+let patCount = 0;
+let patCombo = 0;
+let lastPatAt = 0;
+let lastInteractionAt = Date.now();
+let manualPose = 'auto';
+let tempPose = null;
+let tempPoseTimer = 0;
+let bubbleHideTimer = 0;
+let bubbleShrinkTimer = 0;
+let bubbleWanted = false;
+let lastPhase = 'idle';
+let customSpriteDataUrl = '';
+let desktopWindow = false;
+
+let cfg = {
+  size: 100,
+  bubbleMode: '仅摸猫与事件弹出',
+  edgeSnap: true,
+  hideMenuBtn: false,
+  accentColor: '#7c6cff',
+  sound: '捏小黄鸭',
+  volume: 70,
+  enableAnimations: true,
+  customLines: '',
+};
+
+// Report uncaught runtime errors back to host for Stage 3 Agent self-repair!
+function reportRuntime(level, message) {
+  try { parent.postMessage({ type: 'mh:plugin-error', level, message: String(message || '') }, '*'); } catch {}
+}
+window.addEventListener('error', (e) => reportRuntime('error', e.message || 'Uncaught widget error'));
+window.addEventListener('unhandledrejection', (e) => reportRuntime('error', String(e.reason?.message || e.reason || 'Unhandled rejection')));
+
+function callBridge(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = 'jqm_' + (++reqSeq);
+    pending.set(id, { resolve, reject });
+    parent.postMessage({ id, method, params }, '*');
+    setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        reject(new Error('bridge timeout'));
+      }
+    }, 5000);
+  });
+}
+
+// Zero-dependency Web Audio cute interactive sound synthesizer!
+let audioCtx = null;
+function playCuteSound(kind = cfg.sound) {
+  if (!kind || kind === '静音' || cfg.volume <= 0) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const vol = Math.max(0.02, Math.min(0.42, (cfg.volume / 100) * 0.34));
+
+    if (kind === '捏小黄鸭') {
+      // Classic playful rubber-duck double squeak!
+      [0, 0.085].forEach((offset, idx) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'triangle';
+        const f0 = idx === 0 ? 780 : 940;
+        const f1 = idx === 0 ? 1560 : 1780;
+        o.frequency.setValueAtTime(f0, t + offset);
+        o.frequency.exponentialRampToValueAtTime(f1, t + offset + 0.055);
+        o.frequency.exponentialRampToValueAtTime(f0 * 0.92, t + offset + 0.095);
+        g.gain.setValueAtTime(0.001, t + offset);
+        g.gain.exponentialRampToValueAtTime(vol, t + offset + 0.014);
+        g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.1);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t + offset); o.stop(t + offset + 0.11);
+      });
+    } else if (kind === '软萌猫叫') {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(620, t);
+      o.frequency.exponentialRampToValueAtTime(1020, t + 0.1);
+      o.frequency.exponentialRampToValueAtTime(700, t + 0.28);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.32);
+    } else if (kind === '泡泡啵唧') {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(340, t);
+      o.frequency.exponentialRampToValueAtTime(1240, t + 0.075);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.1);
+    } else if (kind === '糯米团子') {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(220, t);
+      o.frequency.exponentialRampToValueAtTime(480, t + 0.09);
+      o.frequency.exponentialRampToValueAtTime(260, t + 0.2);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.24);
+    }
+  } catch {}
+}
+
+function pickLine(group) {
+  let pool = (LINES[group] || LINES.tease).slice();
+  if (group === 'pat' && cfg.customLines && cfg.customLines.trim()) {
+    const extra = cfg.customLines.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    pool = pool.concat(extra);
+  }
+  const raw = pool[Math.floor(Math.random() * pool.length)] || '喵呜～';
+  return raw.replaceAll('{count}', String(patCount));
+}
+
+function resolveSpriteKey() {
+  if (manualPose !== 'auto') return manualPose;
+  if (tempPose) return tempPose;
+  const phase = envState?.status?.phase || 'idle';
+  if (phase === 'working' || phase === 'approval') return 'working';
+  if (phase === 'confused') return cfg.enableAnimations && !document.body.classList.contains('still') ? 'shortcircuit_anim' : 'shortcircuit';
+  if (phase === 'happy') return cfg.enableAnimations && !document.body.classList.contains('still') ? 'pat_joy_anim' : 'happy';
+  if (Date.now() - lastInteractionAt > 90000) return 'sleepy';
+  return 'idle';
+}
+
+function applySprite() {
+  const img = document.getElementById('mascotImg');
+  const box = document.getElementById('mascotBox');
+  if (customSpriteDataUrl) {
+    if (img.src !== customSpriteDataUrl) img.src = customSpriteDataUrl;
+  } else {
+    const key = resolveSpriteKey();
+    let src = SPRITES[key] || SPRITES.idle;
+    if (!cfg.enableAnimations || document.body.classList.contains('still')) {
+      if (key === 'pat_joy_anim') src = SPRITES.pat_joy;
+      if (key === 'shortcircuit_anim') src = SPRITES.shortcircuit;
+    }
+    if (!img.getAttribute('src')?.endsWith(src)) img.src = src;
+  }
+  const phase = envState?.status?.phase || 'idle';
+  box.classList.toggle('working', phase === 'working' || phase === 'approval');
+}
+
+function syncHostSize(forceBubble = false) {
+  if (desktopWindow) return;
+  const s = (cfg.size || 100) / 100;
+  const panelOpen = document.getElementById('panel').classList.contains('open');
+  const bubbleShown = forceBubble || bubbleWanted || document.getElementById('bubbleWrap').classList.contains('show');
+  let w, h;
+  if (panelOpen) {
+    w = Math.max(352, Math.round(356 * s));
+    h = Math.max(636, Math.round(220 * s + 420));
+  } else if (bubbleShown) {
+    w = Math.max(348, Math.round(360 * s));
+    h = Math.max(388, Math.round(396 * s));
+  } else {
+    w = Math.max(196, Math.round(252 * s));
+    h = Math.max(192, Math.round(234 * s));
+  }
+  parent.postMessage({ type: 'mh:widget-resize', width: w, height: h, edgeSnap: !!cfg.edgeSnap }, '*');
+}
+
+function hideBubbleSmooth(immediate = false) {
+  const wrap = document.getElementById('bubbleWrap');
+  clearTimeout(bubbleHideTimer);
+  clearTimeout(bubbleShrinkTimer);
+  const wasShown = bubbleWanted || wrap.classList.contains('show');
+  bubbleWanted = false;
+  wrap.classList.remove('show');
+  if (immediate || !wasShown || document.body.classList.contains('still')) {
+    syncHostSize();
+    return;
+  }
+  // Wait for the 260ms CSS fade/scale-out transition to finish cleanly before shrinking the host iframe.
+  bubbleShrinkTimer = setTimeout(() => {
+    if (!bubbleWanted && !wrap.classList.contains('show') && !document.getElementById('panel').classList.contains('open')) {
+      syncHostSize();
+    }
+  }, 290);
+}
+
+function showBubble(durationMs = 4600) {
+  if (cfg.bubbleMode === '关闭气泡') return;
+  const wrap = document.getElementById('bubbleWrap');
+  clearTimeout(bubbleHideTimer);
+  clearTimeout(bubbleShrinkTimer);
+  bubbleWanted = true;
+  syncHostSize(true);
+  if (wrap.classList.contains('show') || document.body.classList.contains('still')) {
+    wrap.classList.add('show');
+  } else {
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (bubbleWanted) wrap.classList.add('show'); }));
+  }
+  if (cfg.bubbleMode === '仅摸猫与事件弹出' && durationMs > 0) {
+    bubbleHideTimer = setTimeout(() => {
+      if (cfg.bubbleMode === '仅摸猫与事件弹出') {
+        hideBubbleSmooth(false);
+      }
+    }, durationMs);
+  }
+}
+
+function syncBubbleVisibility() {
+  const wrap = document.getElementById('bubbleWrap');
+  clearTimeout(bubbleHideTimer);
+  clearTimeout(bubbleShrinkTimer);
+  if (cfg.bubbleMode === '常驻显示') {
+    bubbleWanted = true;
+    syncHostSize(true);
+    wrap.classList.add('show');
+  } else {
+    hideBubbleSmooth(true);
+  }
+}
+
+function setBubbleContent({ title, main, sub, tag, tagClass = 'ok', foot, isQuote = false }) {
+  document.getElementById('bTitle').textContent = title;
+  const m = document.getElementById('bMain');
+  m.textContent = main;
+  m.classList.toggle('quote', !!isQuote);
+  document.getElementById('bSub').textContent = sub;
+  const tg = document.getElementById('bTag');
+  tg.textContent = tag;
+  tg.className = 'bTag ' + tagClass;
+  document.getElementById('bFoot').textContent = foot;
+}
+
+function renderCard(customQuote = null) {
+  const st = envState?.status || {};
+  const ctx = envState?.context || {};
+  const hw = envState?.hardware || {};
+  const phase = st.phase || 'idle';
+  const sessionShort = '当前会话';
+
+  if (customQuote) {
+    setBubbleContent({
+      title: '极其猫 · 互动中',
+      main: customQuote,
+      sub: `累计被摸 ${patCount} 次 · 点气泡切换监控`,
+      tag: patCombo >= 4 ? 'OVERLOAD' : 'NYA',
+      tagClass: patCombo >= 4 ? 'warn' : 'work',
+      foot: sessionShort,
+      isQuote: true,
+    });
+    return;
+  }
+
+  if (cardMode === 0) {
+    const grp = phase === 'working' ? 'working' : phase === 'approval' ? 'approval' : phase === 'confused' ? 'confused' : phase === 'happy' ? 'happy' : 'tease';
+    setBubbleContent({
+      title: '极其猫的自我修养',
+      main: pickLine(grp),
+      sub: `累计被摸 ${patCount} 次 · 上下文 ${ctx.pct ?? 0}%`,
+      tag: 'NYA',
+      tagClass: 'work',
+      foot: '点击气泡切到上下文/显存',
+      isQuote: true,
+    });
+  } else if (cardMode === 1) {
+    const pct = ctx.pct ?? 0;
+    const usedK = ctx.used ? (ctx.used >= 1000 ? (ctx.used / 1000).toFixed(1) + 'K' : String(ctx.used)) : '0';
+    const limK = ctx.limit ? (ctx.limit >= 1000 ? (ctx.limit / 1000).toFixed(0) + 'K' : String(ctx.limit)) : '—';
+    setBubbleContent({
+      title: '当前会话上下文',
+      main: pct + '%',
+      sub: `${usedK} / ${limK} tok · ${ctx.turns || 0} 轮`,
+      tag: 'CTX',
+      tagClass: pct >= 80 ? 'warn' : 'ok',
+      foot: sessionShort,
+    });
+  } else if (cardMode === 2) {
+    setBubbleContent({
+      title: '本机显存与内存',
+      main: hw.gpuText || 'GPU 就绪',
+      sub: `RAM ${hw.ramText || '—'} · CPU ${hw.cpuText || '—'}`,
+      tag: 'HW',
+      tagClass: 'ok',
+      foot: '实时硬件监控',
+    });
+  } else {
+    const labelMap = { idle: '随时待命喵', working: '全力思考中…', approval: '等你审批喵！', happy: '任务圆满完成', confused: '电路冒烟啦' };
+    setBubbleContent({
+      title: '极其猫 · 运行态',
+      main: labelMap[phase] || '随时待命喵',
+      sub: st.activeJobs ? `当前活动任务 ${st.activeJobs} 个` : `累计被摸 ${patCount} 次 ✨`,
+      tag: phase === 'working' ? 'RUN' : phase === 'approval' ? 'WAIT' : phase === 'confused' ? 'ERR' : 'READY',
+      tagClass: phase === 'working' ? 'work' : phase === 'approval' || phase === 'confused' ? 'warn' : 'ok',
+      foot: sessionShort,
+    });
+  }
+}
+
+function applyConfigToUI() {
+  const s = Math.max(60, Math.min(180, Number(cfg.size) || 100));
+  cfg.size = s;
+  document.documentElement.style.setProperty('--scale', (s / 100).toFixed(2));
+  if (typeof cfg.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(cfg.accentColor)) {
+    document.documentElement.style.setProperty('--accent', cfg.accentColor);
+  }
+  document.getElementById('optSize').value = String(s);
+  document.getElementById('optSizeNum').value = String(s);
+  document.getElementById('optSound').value = cfg.sound;
+  document.getElementById('optVolume').value = String(cfg.volume);
+  document.getElementById('optVolText').textContent = cfg.volume + '%';
+  document.getElementById('optBubble').value = cfg.bubbleMode;
+  document.getElementById('optColor').value = cfg.accentColor;
+  document.getElementById('optSnap').checked = !!cfg.edgeSnap;
+  document.getElementById('optHideMenu').checked = !!cfg.hideMenuBtn;
+  document.getElementById('menuBtn').classList.toggle('hiddenBtn', !!cfg.hideMenuBtn);
+  syncBubbleVisibility();
+  applySprite();
+  syncHostSize();
+}
+
+let saveSettingsTimer = 0;
+function persistSettings(patch) {
+  Object.assign(cfg, patch);
+  applyConfigToUI();
+  clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = setTimeout(() => {
+    callBridge('mh.settings.set', { values: patch }).catch(() => {});
+  }, 160);
+}
+
+function spawnSparkles(x, y) {
+  if (!cfg.enableAnimations || document.body.classList.contains('still')) return;
+  const box = document.getElementById('mascotBox');
+  ['✨', '💜', '🐾', '⭐'].forEach((ch, i) => {
+    const sp = document.createElement('span');
+    sp.className = 'spark';
+    sp.textContent = ch;
+    sp.style.left = (x + (i - 1.5) * 26) + 'px';
+    sp.style.top = (y - 10) + 'px';
+    box.append(sp);
+    setTimeout(() => sp.remove(), 820);
+  });
+}
+
+function triggerPat(clientX, clientY) {
+  const now = Date.now();
+  lastInteractionAt = now;
+  patCount += 1;
+  patCombo = (now - lastPatAt < 2400) ? (patCombo + 1) : 1;
+  lastPatAt = now;
+
+  playCuteSound();
+  const box = document.getElementById('mascotBox');
+  box.classList.remove('bouncing');
+  void box.offsetWidth;
+  box.classList.add('bouncing');
+  setTimeout(() => box.classList.remove('bouncing'), 460);
+
+  const rect = box.getBoundingClientRect();
+  spawnSparkles((clientX ?? rect.left + rect.width / 2) - rect.left, (clientY ?? rect.top + rect.height / 2) - rect.top);
+
+  // Pick a playful reaction pose!
+  let pose = 'pat_joy_anim';
+  let line = '';
+  if (patCombo >= 5) {
+    pose = patCombo % 2 === 0 ? 'stressed' : 'hiss';
+    line = pickLine('pat_many');
+  } else if (patCombo === 3) {
+    pose = 'squish';
+    line = pickLine('pat');
+  } else if (patCount % 4 === 0) {
+    pose = ['smug', 'stalking', 'squish'][patCount % 3];
+    line = pickLine('tease');
+  } else {
+    pose = patCount % 2 === 0 ? 'squish' : 'pat_joy_anim';
+    line = pickLine('pat');
+  }
+
+  tempPose = pose;
+  applySprite();
+  clearTimeout(tempPoseTimer);
+  tempPoseTimer = setTimeout(() => { tempPose = null; applySprite(); }, 2800);
+
+  renderCard(line);
+  showBubble(4800);
+  callBridge('mh.data.set', { key: 'pat-count', value: patCount }).catch(() => {});
+}
+
+// Direct Drag on Mascot (iframe + host seamless handoff; works at any mouse flick speed!)
+const mascotBox = document.getElementById('mascotBox');
+let dragState = null;
+mascotBox.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  if (document.getElementById('panel').classList.contains('open')) return;
+  dragState = { id: e.pointerId, cx: e.clientX, cy: e.clientY, totalDist: 0, moved: false };
+  parent.postMessage({ type: 'mh:widget-drag', phase: 'arm', grabX: e.clientX, grabY: e.clientY, edgeSnap: !!cfg.edgeSnap }, '*');
+});
+window.addEventListener('pointermove', (e) => {
+  if (!dragState || dragState.id !== e.pointerId) return;
+  const dx = e.clientX - dragState.cx;
+  const dy = e.clientY - dragState.cy;
+  dragState.totalDist += Math.hypot(dx, dy);
+  if (!dragState.moved && dragState.totalDist > 5) {
+    dragState.moved = true;
+    mascotBox.classList.add('dragging');
+  }
+  if (dragState.moved && (dx !== 0 || dy !== 0)) {
+    parent.postMessage({ type: 'mh:widget-drag', phase: 'move', dx, dy, edgeSnap: !!cfg.edgeSnap }, '*');
+  }
+});
+function finishDrag(e, cancelled = false) {
+  if (!dragState || (e && dragState.id !== e.pointerId)) return;
+  const st = dragState;
+  dragState = null;
+  mascotBox.classList.remove('dragging');
+  if (st.moved) {
+    parent.postMessage({ type: 'mh:widget-drag', phase: 'end', edgeSnap: !!cfg.edgeSnap }, '*');
+  } else {
+    parent.postMessage({ type: 'mh:widget-drag', phase: 'cancel' }, '*');
+    if (!cancelled) triggerPat(st.cx, st.cy);
+  }
+}
+window.addEventListener('pointerup', (e) => finishDrag(e, false));
+window.addEventListener('pointercancel', (e) => finishDrag(e, true));
+
+// Right-click on mascot or click menu button toggles settings panel
+function togglePanel(force) {
+  const p = document.getElementById('panel');
+  const next = typeof force === 'boolean' ? force : !p.classList.contains('open');
+  if (p.classList.contains('open') === next) return;
+  p.classList.toggle('open', next);
+  if (next) {
+    clearTimeout(bubbleHideTimer);
+    clearTimeout(bubbleShrinkTimer);
+    bubbleWanted = false;
+    document.getElementById('bubbleWrap').classList.remove('show');
+  }
+  syncHostSize();
+}
+mascotBox.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); togglePanel(); });
+document.getElementById('menuBtn').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePanel(); });
+document.getElementById('panelClose').addEventListener('click', (e) => { e.stopPropagation(); togglePanel(false); });
+document.getElementById('stage').addEventListener('click', (e) => {
+  if (!e.target.closest('#panel') && !e.target.closest('#menuBtn')) togglePanel(false);
+});
+
+// Click bubble cycles card content
+document.getElementById('bubble').addEventListener('click', (e) => {
+  e.stopPropagation();
+  cardMode = (cardMode + 1) % 4;
+  renderCard();
+  showBubble(5200);
+});
+
+// Settings controls
+document.getElementById('optSize').addEventListener('input', (e) => persistSettings({ size: Number(e.target.value) }));
+document.getElementById('optSizeNum').addEventListener('change', (e) => persistSettings({ size: Number(e.target.value) }));
+document.getElementById('optSound').addEventListener('change', (e) => { persistSettings({ sound: e.target.value }); playCuteSound(e.target.value); });
+document.getElementById('optVolume').addEventListener('input', (e) => persistSettings({ volume: Number(e.target.value) }));
+document.getElementById('optBubble').addEventListener('change', (e) => { persistSettings({ bubbleMode: e.target.value }); if (e.target.value === '常驻显示') { renderCard(); showBubble(0); } });
+document.getElementById('optColor').addEventListener('input', (e) => persistSettings({ accentColor: e.target.value }));
+document.getElementById('optSnap').addEventListener('change', (e) => persistSettings({ edgeSnap: e.target.checked }));
+document.getElementById('optHideMenu').addEventListener('change', (e) => persistSettings({ hideMenuBtn: e.target.checked }));
+document.getElementById('optPose').addEventListener('change', (e) => { manualPose = e.target.value; applySprite(); });
+
+document.getElementById('actCycleCard').addEventListener('click', () => {
+  togglePanel(false);
+  cardMode = (cardMode + 1) % 4;
+  renderCard();
+  showBubble(5200);
+});
+document.getElementById('actDesktop').addEventListener('click', () => {
+  togglePanel(false);
+  parent.postMessage({ type: 'mh:widget-action', action: 'desktop' }, '*');
+});
+document.getElementById('actClose').addEventListener('click', () => {
+  togglePanel(false);
+  parent.postMessage({ type: 'mh:widget-action', action: 'close' }, '*');
+});
+
+// Local custom image/GIF/WebP importer (stored safely in plugin local data!)
+const picker = document.getElementById('customImgPicker');
+document.getElementById('actImportImg').addEventListener('click', () => picker.click());
+picker.addEventListener('change', () => {
+  const f = picker.files?.[0];
+  picker.value = '';
+  if (!f) return;
+  if (f.size > 44 * 1024) {
+    document.getElementById('panelHint').textContent = '单张自定义表情请压缩至 44 KiB 以内（建议 WebP/轻量 GIF），即可跨重启持久保存喵～';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    customSpriteDataUrl = String(reader.result || '');
+    applySprite();
+    callBridge('mh.data.set', { key: 'custom-sprite', value: customSpriteDataUrl }).catch(() => {});
+    document.getElementById('panelHint').textContent = '已导入自定义表情图（仅保存在你本机数据中）喵～';
+  };
+  reader.readAsDataURL(f);
+});
+document.getElementById('actClearImg').addEventListener('click', () => {
+  customSpriteDataUrl = '';
+  applySprite();
+  callBridge('mh.data.set', { key: 'custom-sprite', value: '' }).catch(() => {});
+  document.getElementById('panelHint').textContent = '已恢复极其猫官方 12 态立绘喵！';
+});
+
+// Message listener from host
+window.addEventListener('message', (e) => {
+  if (e.source !== parent) return;
+  const d = e.data || {};
+  if (d.type === 'mh:host-env') {
+    envState = { ...(envState || {}), ...d, context: d.context !== undefined ? d.context : envState?.context };
+    document.body.classList.toggle('still', !!(d.appearance?.reducedMotion ?? d.reducedMotion));
+    const nextPhase = d.status?.phase || 'idle';
+    if (nextPhase !== lastPhase) {
+      lastPhase = nextPhase;
+      applySprite();
+      if (['approval', 'happy', 'confused'].includes(nextPhase)) {
+        renderCard(pickLine(nextPhase));
+        showBubble(5000);
+      } else if (cfg.bubbleMode === '常驻显示') {
+        renderCard();
+      }
+    } else if (cfg.bubbleMode === '常驻显示') {
+      renderCard();
+    }
+    return;
+  }
+  if (d.type === 'mh:widget-flip') {
+    document.body.classList.toggle('flipped', !!d.flipped);
+    return;
+  }
+  if (d.type === 'mh:settings-changed') {
+    loadSettings();
+    return;
+  }
+  if (d.id && pending.has(d.id)) {
+    const p = pending.get(d.id);
+    pending.delete(d.id);
+    if (d.error) p.reject(new Error(d.error.message || 'denied'));
+    else p.resolve(d.result);
+  }
+});
+
+async function loadSettings() {
+  try {
+    const res = await callBridge('mh.settings.get', {});
+    if (res?.values && typeof res.values === 'object') {
+      Object.assign(cfg, res.values);
+      applyConfigToUI();
+    }
+  } catch {}
+}
+
+(async () => {
+  try {
+    const ctx = await callBridge('mh.context', {});
+    desktopWindow = !!ctx.desktop;
+    document.body.classList.toggle('desktopMode', desktopWindow);
+    document.getElementById('verBadge').textContent = 'v' + (ctx.version || '2.0.0');
+    if (desktopWindow) document.getElementById('actDesktop').style.display = 'none';
+    await loadSettings();
+    if ((ctx.grants || []).includes('data.read')) {
+      const cnt = await callBridge('mh.data.get', { key: 'pat-count' }).catch(() => null);
+      if (typeof cnt?.value === 'number') patCount = cnt.value;
+      const cs = await callBridge('mh.data.get', { key: 'custom-sprite' }).catch(() => null);
+      if (typeof cs?.value === 'string' && cs.value.startsWith('data:image/')) customSpriteDataUrl = cs.value;
+    }
+    applySprite();
+    if (cfg.bubbleMode === '常驻显示') { renderCard(); showBubble(0); }
+    setInterval(() => { if (manualPose === 'auto' && !tempPose) applySprite(); }, 15000);
+  } catch (err) {
+    reportRuntime('error', 'Jiqimao init failed: ' + (err?.message || err));
+  }
+})();
+</script>
+</body>
+</html>

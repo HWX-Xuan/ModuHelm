@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 2,
+  "id": "context-insights",
+  "name": "上下文洞察",
+  "version": "2.1.0",
+  "permissions": [
+    "statistics.workspace.read",
+    "sessions.metadata.read"
+  ],
+  "contributions": {
+    "panel": {
+      "title": "上下文洞察",
+      "text": "分析当前会话的上下文组成、请求步进趋势与工具耗时，并在授权后提供工作区 7 天用量、活跃度热力图与跨会话概览卡片"
+    },
+    "web": "index.html",
+    "widget": true,
+    "uiKit": {
+      "name": "moduhelm",
+      "version": 1
+    },
+    "slots": [
+      {
+        "id": "session-insights",
+        "location": "session-toolbar",
+        "title": "洞察",
+        "tooltip": "打开当前会话专属的上下文洞察面板",
+        "icon": "ChartNoAxesCombined",
+        "action": "open-dock",
+        "binding": "session",
+        "replaces": "session.context"
+      },
+      {
+        "id": "overview",
+        "location": "new-menu",
+        "title": "上下文洞察",
+        "tooltip": "新建一个跟随当前焦点的上下文洞察面板",
+        "icon": "Gauge",
+        "action": "open-dock",
+        "binding": "follow"
+      },
+      {
+        "id": "insights-cmd",
+        "location": "command",
+        "title": "打开上下文洞察",
+        "tooltip": "通过命令面板或 /insights 快捷打开上下文洞察",
+        "icon": "ChartNoAxesCombined",
+        "action": "open-dock",
+        "binding": "session",
+        "alias": "insights"
+      }
+    ]
+  },
+  "settingsSchema": {
+    "groups": [
+      {
+        "title": "阈值与默认视图",
+        "description": "警戒线全局共享，视图与强调色按面板实例独立保存。",
+        "fields": [
+          {
+            "key": "warnThreshold",
+            "title": "上下文警戒阈值 (%)",
+            "description": "上下文占用超过此比例时高亮提示建议压缩历史或开启新分支。",
+            "scope": "plugin",
+            "type": "slider",
+            "default": 75,
+            "min": 40,
+            "max": 95
+          },
+          {
+            "key": "defaultTab",
+            "title": "默认打开视图",
+            "scope": "instance",
+            "type": "select",
+            "default": "overview",
+            "options": [
+              "overview",
+              "timeline",
+              "workspace",
+              "sessions"
+            ]
+          },
+          {
+            "key": "timelineMode",
+            "title": "步进趋势默认模式",
+            "scope": "instance",
+            "type": "select",
+            "default": "total",
+            "options": [
+              "total",
+              "delta"
+            ]
+          },
+          {
+            "key": "usageDays",
+            "title": "工作区用量窗口（天）",
+            "scope": "instance",
+            "type": "select",
+            "default": "7",
+            "options": [
+              "7",
+              "14",
+              "28"
+            ]
+          },
+          {
+            "key": "accentColor",
+            "title": "图表强调色",
+            "scope": "instance",
+            "type": "color",
+            "default": "#83b0ff"
+          }
+        ]
+      }
+    ]
+  }
+}

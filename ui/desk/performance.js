@@ -58,7 +58,8 @@ const percent=m=>100*m.val/m.limit
 function buildStrip(){
  if(buffer.length)buffer[buffer.length-1]=sample(Date.now())
  else restartSamples()
- node('foot').innerHTML=`<div class="footLeft row"><div class="row">${ico('settings','Settings2','设置')+btn('guide','使用指南','CircleHelp','mini desktop')}</div><span id="pins7" class="row"></span><div id="tray7" hidden></div></div><button class="strip" data-a="hardware" draggable="true" title="打开性能管理器 · 也可拖入会话区">${I('GripVertical')}${machines().map(d=>`<span data-strip="${d.id}" class="ministat" style="--tone:${d.tone}"><b>${d.label}</b><em></em><i></i></span>`).join('')}</button><div class="row footRight">${btn('tasks','任务 '+tasks.length+(wait.length?' · 等待 '+wait.length:''),'ListChecks','mini')+ico('news','Bell','通知与事件')}</div>`
+ const plugFoot=typeof pluginStatusbarSlotsHTML==='function'?pluginStatusbarSlotsHTML():''
+ node('foot').innerHTML=`<div class="footLeft row"><div class="row">${ico('settings','Settings2','设置')+btn('guide','使用指南','CircleHelp','mini desktop')}</div><span id="pins7" class="row"></span><div id="tray7" hidden></div></div><button class="strip" data-a="hardware" draggable="true" title="打开性能管理器 · 也可拖入会话区">${I('GripVertical')}${machines().map(d=>`<span data-strip="${d.id}" class="ministat" style="--tone:${d.tone}"><b>${d.label}</b><em></em><i></i></span>`).join('')}</button><div class="row footRight">${plugFoot}${btn('tasks','任务 '+tasks.length+(wait.length?' · 等待 '+wait.length:''),'ListChecks','mini')+ico('news','Bell','通知与事件')}</div>`
  tray7();drawPins7();if(popup==='hardware'){quickAnchor=node('foot').querySelector('.strip');requestAnimationFrame(locateQuick)}
  updateStrip()
 }

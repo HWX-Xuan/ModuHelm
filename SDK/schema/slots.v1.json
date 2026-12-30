@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/slots.v1.json",
+  "type": "array",
+  "maxItems": 7,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "location",
+      "title",
+      "action"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+      },
+      "title": {
+        "type": "string",
+        "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+        "maxLength": 24
+      },
+      "tooltip": {
+        "type": "string",
+        "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+        "maxLength": 100
+      },
+      "icon": {
+        "enum": [
+          "Puzzle",
+          "Gauge",
+          "ChartNoAxesCombined",
+          "Activity",
+          "Database",
+          "BookOpen",
+          "ListTree",
+          "Wrench",
+          "Settings2",
+          "FileText",
+          "Folder",
+          "Search",
+          "Clock",
+          "Star",
+          "Code",
+          "Image",
+          "Terminal",
+          "Boxes",
+          "Layers",
+          "CircleHelp",
+          "Eye",
+          "MessageSquare",
+          "Bell",
+          "Zap"
+        ]
+      },
+      "location": {
+        "enum": [
+          "new-menu",
+          "session-toolbar",
+          "topbar",
+          "statusbar",
+          "command"
+        ]
+      },
+      "action": {
+        "enum": [
+          "open-dock",
+          "open-widget"
+        ]
+      },
+      "binding": {
+        "enum": [
+          "session",
+          "follow"
+        ]
+      },
+      "replaces": {
+        "const": "session.context"
+      },
+      "alias": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,23}$"
+      }
+    }
+  }
+}

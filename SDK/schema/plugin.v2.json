@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/plugin.v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,39}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "maxLength": 32
+    },
+    "permissions": {
+      "$ref": "permissions.v1.json"
+    },
+    "contributions": {
+      "$ref": "contributions.v2.json"
+    },
+    "settingsSchema": {
+      "$ref": "settings.v2.json"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "permissions",
+    "contributions"
+  ],
+  "if": {
+    "properties": {
+      "contributions": {
+        "required": [
+          "tool"
+        ]
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "permissions": {
+        "contains": {
+          "const": "tools.execute"
+        }
+      }
+    }
+  }
+}

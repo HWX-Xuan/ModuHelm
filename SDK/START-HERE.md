@@ -1,6 +1,6 @@
 # ModuHelm SDK · START HERE
 
-This directory is the entry point for external Agents and adapters. Everything is **loopback HTTP + a per-home Bearer token**; no cloud service and no LAN listener.
+This directory is the entry point for external Agents and adapters. The legacy local API uses loopback HTTP and a per-home Bearer token. For plugins start with [Plugin API v1](docs/PLUGIN-API.md) and [UI Bridge](docs/UI-BRIDGE.md). Keep host credentials out of plugins.
 
 ## 1. Start / discover
 

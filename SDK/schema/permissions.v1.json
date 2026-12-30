@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/permissions.v1.json",
+  "type": "array",
+  "uniqueItems": true,
+  "maxItems": 32,
+  "items": {
+    "oneOf": [
+      {
+        "enum": [
+          "data.read",
+          "data.write",
+          "widget.desktop",
+          "tools.execute",
+          "statistics.workspace.read",
+          "sessions.metadata.read"
+        ]
+      },
+      {
+        "type": "string",
+        "pattern": "^credentials\\.probe@mh://local/default/provider/[a-zA-Z0-9-]{1,128}$"
+      }
+    ]
+  }
+}

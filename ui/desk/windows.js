@@ -1,8 +1,8 @@
-const winMap=new Map(),prefSizes={sessionMemory:[504,570],settings:[822,570],feedback:[452,412],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650]}
+const winMap=new Map(),prefSizes={sessionMemory:[504,570],settings:[822,570],feedback:[452,412],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650],plugins:[1040,680],extPreview:[540,510],extPreviewErr:[560,420],extProposal:[540,460],extCreator:[580,500],extLocalDir:[540,260],extJsonImport:[580,440]}
 S.windows??={};S.metadata??={}
 S.pins7??={}
-const pinNames7={settings:'设置',guide:'使用指南',feedback:'反馈',dock:'模型坞',voices:'音色库',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情',bench:'性能测试'}
-const pinIcons7={settings:'Settings2',guide:'CircleHelp',feedback:'MessageSquareText',dock:'Boxes',voices:'MicVocal',synth:'AudioLines',asr:'FileAudio',jobs:'ListChecks',bench:'Activity'}
+const pinNames7={settings:'设置',guide:'使用指南',feedback:'反馈',dock:'模型坞',plugins:'扩展中心',voices:'音色库',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情',bench:'性能测试'}
+const pinIcons7={settings:'Settings2',guide:'CircleHelp',feedback:'MessageSquareText',dock:'Boxes',plugins:'Puzzle',voices:'MicVocal',synth:'AudioLines',asr:'FileAudio',jobs:'ListChecks',bench:'Activity'}
 const pinOk7=id=>Object.hasOwn(pinNames7,id)
 function togglePin7(id){if(!pinOk7(id))return;S.pins7[id]=!S.pins7[id];if(!S.pins7[id])delete S.pins7[id];save();drawPins7();say(S.pins7[id]?'已固定到任务栏 · '+pinNames7[id]:'已取消固定 · '+pinNames7[id])}
 function openPin7(id){if(id==='settings')settings();else if(id==='guide')guide();else if(id==='feedback')feedback();else if(Object.hasOwn(tools022,id))openTool(id)}

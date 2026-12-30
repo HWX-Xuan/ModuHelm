@@ -16,7 +16,7 @@ const server = http.createServer((req, res) => {
     const last = String(tools.at(-1).content || '');
     if (last.includes('SANDBOX_DENIED') && !last.includes('PERMISSION_DENIED'))
       return emitCall(tools.length === 3 ? cmd2 : cmd1, true, 'esc' + tools.length);
-    if (tools.length === 2 && scenario === 'session') return emitCall(cmd2);
+    if (tools.length === 1 && scenario === 'session') return emitCall(cmd2,false,'c2');
     return final(res, send);
   });
 });
@@ -51,7 +51,12 @@ server.listen(0, '127.0.0.1', async () => {
       await call('/api/harness/approvals/'+r.pendingApproval,{decision:'allow_once'});
       r = await waitState(call, id, ['done', 'failed']);
       assert.equal(r.state, 'done', JSON.stringify(r.error)); assert(fs.existsSync(out1)); assert(fs.existsSync(out2), 'separate approval');
-      assert.equal((r.steps || []).filter(s => s.type === 'tool').length, 4);
+      const attempts = r.steps.filter(s => s.type === 'tool')
+      assert.equal(attempts.length,2)
+      for(const s of attempts){
+        assert.equal(s.firstAttempt.sandboxDenied,true)
+        assert.equal(s.output.sandboxEnforced,false)
+      }
       // 2) same session, different command prefix -> must wait for a NEW approval.
       const out3 = path.join(dir, 'session-out-3.txt');
       id = await startRun('approve-session', 'mismatch', `Add-Content -Path '${out3}' -Value THREE -Encoding utf8`, `Add-Content -Path '${out3}' -Value THREE -Encoding utf8`, 'mismatch');

@@ -112,7 +112,7 @@ function startServer() {
       const catalog = await call('/api/harness/tools');
       const desc = catalog.tools.find(t => t.function.name === 'run_terminal').function.description;
       assert.match(desc, /网络未隔离/); assert.doesNotMatch(desc, /无网络|AppContainer/);
-      assert.ok(catalog.builtins.includes('load_toolset')); assert.equal(catalog.toolsets.length, 4);
+      assert.ok(catalog.builtins.includes('load_toolset')); assert.deepEqual(catalog.toolsets.map(x=>x.id).sort(), ['creator','history','moduhelm','terminal','transcribe','write']);
       let run1 = await run({ session: 'v043-unloaded', model: model.id, mode: 'agent', permission: { mode: 'directory', directories: [work] }, messages: [{ role: 'user', content: 'V043_DIRECT_UNLOADED' }] }, 'direct unloaded');
       assert.equal(run1.state, 'done', JSON.stringify(run1.error));
       assert.equal(run1.steps.find(s => s.type === 'tool').status, 'denied');

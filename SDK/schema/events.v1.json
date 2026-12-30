@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/events.v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "enum": [
+        "job.state",
+        "run.state",
+        "plugin.changed",
+        "stream.gap",
+        "plugin.settings.changed",
+        "plugin.install.requested",
+        "plugin.panel.changed"
+      ]
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "hostId": {
+      "const": "local"
+    },
+    "workspaceId": {
+      "const": "default"
+    },
+    "sessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "id",
+    "seq",
+    "type",
+    "timestamp",
+    "hostId",
+    "workspaceId",
+    "sessionId",
+    "runId",
+    "source",
+    "data"
+  ]
+}

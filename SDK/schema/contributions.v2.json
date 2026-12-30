@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/contributions.v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "title",
+        "text"
+      ]
+    },
+    "web": {
+      "const": "index.html"
+    },
+    "widget": {
+      "const": true
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "description": {
+          "type": "string",
+          "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S).+$",
+          "maxLength": 240
+        },
+        "entry": {
+          "const": "tool.ps1"
+        },
+        "protocol": {
+          "enum": [
+            "jsonrpc",
+            "mcp"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "entry",
+        "protocol"
+      ]
+    },
+    "slots": {
+      "$ref": "slots.v1.json"
+    },
+    "uiKit": {
+      "$ref": "ui-kit.v1.json"
+    }
+  },
+  "required": [],
+  "anyOf": [
+    {
+      "required": [
+        "panel"
+      ]
+    },
+    {
+      "required": [
+        "web"
+      ]
+    },
+    {
+      "required": [
+        "tool"
+      ]
+    }
+  ],
+  "if": {
+    "required": [
+      "widget"
+    ]
+  },
+  "then": {
+    "anyOf": [
+      {
+        "required": [
+          "web"
+        ]
+      },
+      {
+        "required": [
+          "panel"
+        ]
+      }
+    ]
+  }
+}

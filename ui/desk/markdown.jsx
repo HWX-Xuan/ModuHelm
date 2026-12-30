@@ -108,6 +108,23 @@ export function trimIncompleteMath(text){
   }
   return open?text.slice(0,open.at):text
 }
+const docComponents={
+  img:({src,alt})=>{
+    const s=typeof src==='string'?src.trim():''
+    if(!s||/^(https?:|data:|javascript:|mailto:|\/\/)/i.test(s))return <span>{alt||''}</span>
+    return <img className="extReadmeImgPending" data-doc-src={s} alt={alt||''}/>
+  },
+  a:({href,children})=><span title={href}>{children}</span>,
+}
+function docUrlTransform(url){
+  if(typeof url!=='string')return ''
+  const s=url.trim()
+  if(/^(https?:|data:|javascript:|mailto:|\/\/)/i.test(s))return ''
+  return s
+}
+export function renderPluginDoc(text){
+  return renderToStaticMarkup(<Markdown urlTransform={docUrlTransform} remarkPlugins={[gfm]} components={docComponents} skipHtml>{String(text||'')}</Markdown>)
+}
 export function render(text,streaming=false){
   const source=streaming?remend(trimIncompleteMath(normalizeTex(text))):normalizeTex(text)
   const key=streaming?'s:'+text:'f:'+text

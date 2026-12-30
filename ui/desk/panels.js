@@ -1,4 +1,37 @@
-const queries={},tabNames=['推理参数','工具','信息']
+const queries={},ftsCache={},ftsTimers={},ftsSeq={},tabNames=['推理参数','工具','信息']
+function scheduleFtsSearch(k){
+ const q=String(queries[k]||'').trim()
+ clearTimeout(ftsTimers[k])
+ if(!q){delete ftsCache[k];return}
+ const seq=(ftsSeq[k]||0)+1;ftsSeq[k]=seq
+ ftsTimers[k]=setTimeout(async()=>{
+  try{
+   const res=await api('sessions/search',{query:q,limit:12})
+   if(ftsSeq[k]!==seq)return
+   ftsCache[k]={q,results:res.results||[]}
+   if(refs[k])records(k)
+  }catch{}
+ },180)
+}
+async function jumpToFtsHit(raw,k){
+ const [sid,branchId,nodeId]=String(raw||'').split('|')
+ if(!sid)return
+ go(sid,k,'auto')
+ try{
+  const t=treeMap.get(sid)
+  const target=branchId||nodeId
+  if(target&&(!t?.path?.some(n=>n.id===target||n.id===nodeId))){
+   const r=entry(sid),model=r?services[r.model]:null
+   const out=await api('conversations',{action:'switch',session:sid,node:target,expected:t?.tip||'',title:r?.title||'',options:r?{...conversationOptions(r),model:model?.id}:undefined})
+   invalidateTrees();applyTree(out);reconcile(jobs);render()
+  }
+  setTimeout(()=>{
+   const host=refs[sid]
+   const el=nodeId&&host?.querySelector(`[data-node="${CSS.escape(nodeId)}"]`)
+   el?.scrollIntoView({block:'center',behavior:'smooth'})
+  },60)
+ }catch(e){reportError(e)}
+}
 function binding(k,hist=false){
 const id=S.bindings[k]||'',open=sessions().some(p=>p.id===id)
 const missing=id&&id!=='new'&&!open
@@ -26,7 +59,15 @@ const show=r=>{let open=dock.getPanel(r.id),run=tasks.some(t=>t.row===r.id),queu
 const meta=treeMap.get(r.id)||{}
 return `<div class="record ${meta.pinnedAt?"pinned":""} ${isUnread(meta)?"unread":""} ${open?'opened':''} ${r.id===focusId?'current':''}" draggable="true" data-id="${r.id}"><button data-a="record:${r.id}" title="${types[modeOf(r)]} · ${name(r.model)} · ${open?'定位到已打开的会话':'打开会话'}"><span class="${live[r.model]?'lit':''}">${I(mi[modeOf(r)])}</span><span class="ellipsis">${esc(r.title)}<small class="recDetail">${types[modeOf(r)]} · ${name(r.model)}${r.draft?" · 草稿":""}</small></span>${run||queued?'<i class="run" title="'+(run?'任务运行中':'等待资源')+'"></i>':''}</button>${ico('rowmenu:'+r.id,'Ellipsis','更多')}${ico('meta:'+(meta.archivedAt?'restore':'archive')+'|'+r.id,meta.archivedAt?'ArchiveRestore':'Archive',meta.archivedAt?'恢复':'归档')}${ico('meta:'+(meta.pinnedAt?'unpin':'pin')+'|'+r.id,'Pin',meta.pinnedAt?'取消置顶':'置顶')}</div>`}
 const part=(label,rows)=>rows.length?`<div class="eyebrow">${label}　${rows.length}</div>${rows.map(show).join('')}`:''
-refs[k].querySelector('.records').innerHTML=part('已置顶',all.filter(r=>treeMap.get(r.id)?.pinnedAt))+part('已打开',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&dock.getPanel(r.id)))+part('会话记录',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&!dock.getPanel(r.id)))||'<p class="muted">未找到会话</p>'
+const qTrim=String(queries[k]||'').trim()
+const fts=qTrim&&ftsCache[k]?.q===qTrim?ftsCache[k].results:[]
+const ftsHTML=fts.length?`<div class="eyebrow">全文命中 (FTS5)　${fts.length}</div><div class="ftsHits">${fts.map(h=>{
+ const row=entry(h.sessionId)
+ const title=row?.title||'历史会话'
+ const roleLabel=h.role==='user'?'提问':'回复'
+ return `<button type="button" class="ftsHit" data-a="ftsJump:${esc(h.sessionId)}|${esc(h.branchId||'')}|${esc(h.nodeId||'')}" title="定位到此会话分支"><div class="ftsHitHead"><b>${esc(title)}</b><span class="chip">${roleLabel}</span></div><div class="ftsHitSnip">${esc(h.snippet||'')}</div></button>`
+}).join('')}</div>`:''
+refs[k].querySelector('.records').innerHTML=(part('已置顶',all.filter(r=>treeMap.get(r.id)?.pinnedAt))+part('已打开',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&dock.getPanel(r.id)))+part('会话记录',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&!dock.getPanel(r.id)))+ftsHTML)||'<p class="muted">未找到会话</p>'
 }
 function go(id,k,how='auto',target){
 markOpened(id)

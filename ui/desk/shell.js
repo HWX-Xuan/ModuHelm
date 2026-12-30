@@ -15,7 +15,8 @@ const bound=k=>panelTarget(k).r, modeOf=r=>S.history.findIndex(l=>l.includes(r))
 const device=i=>live[i]?.managed?'受管实例':services[i]?.kind==='chat'?'外部服务':'批处理'
 const modelTools=()=>`<div class="row pick"><button class="modelbtn box" data-a="models" data-model="${mid()}" title="模型选择器 · Ctrl+L">${dot(live[mid()]||services[mid()]?.stateless)}<b class="ellipsis">${name(mid())}</b><span class="loadState"></span>${I('ChevronDown')}</button>${loadButton(mid())}</div>`
 function topbar(){
-node('top').innerHTML=`<div class="brand"><img src="${node('sails').href}" alt="万象坞" width="33"><b>ModuHelm</b><span class="divider"></span>${btn('newpane','新建','Plus','mini')+commandButton()}</div><div class="row tools">${btn('views',esc(S.viewName)+' '+I('ChevronDown'),'PanelsTopLeft','viewName','切换视图')+ico('saveView','Save','保存布局')+ico('lock',S.lock?'LockKeyhole':'LockKeyholeOpen',S.lock?'解锁布局':'锁定布局')}</div><div class="row right">${btn('tool:dock','模型坞','Boxes','mini')+btn('loaded','已加载 '+ids().length,'Layers','mini','查看模型与实例')+ico('feedback','MessageSquarePlus','记录反馈')+ico('zen',zen?'Minimize':'Maximize',zen?'退出专注':'专注模式')+ico('full','Fullscreen','全屏 / 退出全屏')}${nativeTools()}</div>`
+const plugTop=typeof pluginTopbarSlotsHTML==='function'?pluginTopbarSlotsHTML():''
+node('top').innerHTML=`<div class="brand"><img src="${node('sails').href}" alt="万象坞" width="33"><b>ModuHelm</b><span class="divider"></span>${btn('newpane','新建','Plus','mini')+commandButton()}</div><div class="row tools">${btn('views',esc(S.viewName)+' '+I('ChevronDown'),'PanelsTopLeft','viewName','切换视图')+ico('saveView','Save','保存布局')+ico('lock',S.lock?'LockKeyhole':'LockKeyholeOpen',S.lock?'解锁布局':'锁定布局')}</div><div class="row right">${plugTop}${btn('tool:plugins','扩展','Puzzle','mini','扩展中心 · 插件与挂件')+btn('tool:dock','模型坞','Boxes','mini')+btn('loaded','已加载 '+ids().length,'Layers','mini','查看模型与实例')+ico('feedback','MessageSquarePlus','记录反馈')+ico('zen',zen?'Minimize':'Maximize',zen?'退出专注':'专注模式')+ico('full','Fullscreen','全屏 / 退出全屏')}${nativeTools()}</div>`
 buildStrip()
 for(const k of panels('monitor'))renderPerformance(k)
 if(refs.instances)refs.instances.innerHTML=runtime()
@@ -45,8 +46,10 @@ document.documentElement.style.zoom=S.scale/100
 document.documentElement.style.setProperty('--height',10000/S.scale+'dvh')
 if(quickAnchor)requestAnimationFrame(locateQuick)
 if(i!==undefined)winMap.forEach(layout7);const b=winMap.get('settings')?.querySelector('[data-a="scale:0"]');if(b)b.textContent=S.scale+'%';if(i!==undefined&&!b)say('界面缩放 '+S.scale+'%')
+if(typeof syncPluginAppearance==='function')syncPluginAppearance()
 }
 function commands(){
-const items=[['models','选择模型 · Ctrl L','Boxes'],['newpane','新建窗口','Plus'],['views','切换视图','PanelsTopLeft'],['loaded','运行实例','Layers'],['hardware','性能管理器','Activity'],['tasks','任务队列','ListChecks'],['settings','设置','Settings2'],['full','全屏','Fullscreen'],['zen','专注模式','Maximize'],['scale:0','重置缩放 · Ctrl 0','RotateCcw'],['guide','使用指南','CircleHelp']]
+const plugCmds=typeof pluginCommandItems==='function'?pluginCommandItems():[]
+const items=[['models','选择模型 · Ctrl L','Boxes'],['tool:plugins','扩展中心 · 插件与挂件','Puzzle'],['newpane','新建窗口','Plus'],['views','切换视图','PanelsTopLeft'],['loaded','运行实例','Layers'],['hardware','性能管理器','Activity'],['tasks','任务队列','ListChecks'],['settings','设置','Settings2'],['full','全屏','Fullscreen'],['zen','专注模式','Maximize'],['scale:0','重置缩放 · Ctrl 0','RotateCcw'],['guide','使用指南','CircleHelp'],...plugCmds]
 openCommands(items)
 }

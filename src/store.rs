@@ -1,10 +1,12 @@
 use super::*;
-use crate::managed::Managed;
+use crate::platform::process::Managed;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Mutex;
 
 pub type App = Arc<Core>;
 pub struct Core {
+    pub plugins: plugins::Registry,
+    pub events: events::Bus,
     pub root: PathBuf,
     pub token: String,
     pub management: String,
@@ -18,7 +20,7 @@ pub struct Core {
     pub scheduler: scheduler::Scheduler,
     pub gpu: Mutex<Value>,
     pub system: Mutex<Value>,
-    pub window: Mutex<Option<tauri::WebviewWindow>>,
+    pub window: platform::WindowSlot,
     pub show: std::sync::atomic::AtomicBool,
     pub ui_ready: std::sync::atomic::AtomicBool,
     pub operations: tokio::sync::Mutex<()>,
@@ -114,6 +116,8 @@ impl Core {
         let token = std::fs::read_to_string(root.join("token"))?;
         let db = Connection::open(root.join("console.sqlite"))?;
         Ok(Arc::new(Core {
+            plugins: plugins::Registry::new(),
+            events: Default::default(),
             db: Mutex::new(db),
             root,
             token,
@@ -139,21 +143,28 @@ impl Core {
     }
     pub fn open(root: PathBuf, base: String) -> Result<App> {
         security::setup(&root)?;
-        wsandbox::prepare(&root)?;
+        platform::sandbox::prepare(&root)?;
         let existed = root.join("console.sqlite").exists();
         let db = Connection::open(root.join("console.sqlite"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(bucket TEXT,id TEXT,value TEXT,PRIMARY KEY(bucket,id));")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-16384; CREATE TABLE IF NOT EXISTS records(bucket TEXT,id TEXT,value TEXT,PRIMARY KEY(bucket,id));")?;
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_active_jobs ON records(bucket)
+ WHERE bucket='jobs' AND json_extract(value, '$.state') IN ('queued','waiting','running');",
+        )?;
         crate::images::init(&db)?;
         crate::conversations::init(&db)?;
+        search::init(&db)?;
         for file in ["console.sqlite", "console.sqlite-wal", "console.sqlite-shm"] {
             let path = root.join(file);
             if path.try_exists()? {
                 security::secure_file(&path)?;
             }
         }
-        let token = security::token(&root)?;
+        let token = platform::credentials::token(&root)?;
         ensure!(token.len() >= 32, "token 文件无效");
         let app = Arc::new(Core {
+            plugins: plugins::Registry::new(),
+            events: Default::default(),
             db: Mutex::new(db),
             root,
             token,
@@ -176,7 +187,7 @@ impl Core {
             ui_ready: Default::default(),
             operations: Default::default(),
         });
-        for mut j in app.list("jobs")? {
+        for mut j in app.active_jobs()? {
             if matches!(s(&j, "state"), "queued" | "running" | "waiting") {
                 j["state"] = json!("interrupted");
                 app.save("jobs", &j)?;
@@ -221,9 +232,9 @@ impl Core {
         ensure!(inserted == 1, "运行 ID 已存在，请使用新的 ID");
         tx.execute("INSERT INTO records VALUES('harness_sessions',?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![session,cfg.to_string()])?;
         tx.commit()?;
+        self.events.record("harness_runs", run);
         Ok(())
     }
-
     pub fn save_records(&self, records: &[(&str, &Value)]) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -233,6 +244,18 @@ impl Core {
             tx.execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value", params![bucket,s(v,"id"),v.to_string()])?;
         }
         tx.commit()?;
+        drop(db);
+        for (b, v) in records {
+            let session = if *b == "jobs" {
+                s(&v["input"], "session")
+            } else {
+                s(v, "session")
+            };
+            if !session.is_empty() && !matches!(s(v, "state"), "running" | "queued" | "waiting") {
+                bridge::changed(self, session);
+            }
+            self.events.record(b, v);
+        }
         Ok(())
     }
     pub fn revision(&self) -> u64 {
@@ -543,81 +566,5 @@ impl Core {
     }
     pub fn jobdir(&self, id: &str) -> PathBuf {
         self.root.join("jobs").join(id)
-    }
-}
-pub async fn refresh_gpu(app: &App) {
-    let sampled = now();
-    let mut g = json!({"devices":[]});
-    // Isolated deterministic scheduler tests can supply a JSON snapshot file. Never used
-    // unless explicitly set in the test process environment.
-    if let Ok(path) = std::env::var("MODUHELM_TEST_GPU_FILE") {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(rows) = serde_json::from_str::<Value>(&text) {
-                let devices = rows["devices"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_else(|| rows.as_array().cloned().unwrap_or_default());
-                g = json!({"devices":devices,"sampled":sampled});
-                let mut last = app.gpu.lock().unwrap();
-                if last["sampled"].as_u64().unwrap_or(0) <= sampled {
-                    *last = g;
-                }
-                return;
-            }
-        }
-    }
-    if let Ok(Ok(out)) = tokio::time::timeout(
-        Duration::from_secs(4),
-        command("nvidia-smi")
-            .args([
-                "--query-gpu=name,memory.total,memory.free,utilization.gpu,temperature.gpu,power.draw",
-                "--format=csv,noheader,nounits",
-            ])
-            .output(),
-    )
-    .await
-    {
-        let txt = String::from_utf8_lossy(&out.stdout);
-        let mut rows = vec![];
-        for line in txt.lines() {
-            let fields: Vec<_> = line.split(',').map(str::trim).collect();
-            if fields.len() != 6 {
-                continue;
-            }
-            let num = |i: usize| fields[i].parse::<u64>().ok();
-            rows.push(
-                json!({"name":fields[0],"total":num(1),"free":num(2),"usage":num(3),"temp":fields[4].parse::<f64>().ok(),"power":fields[5].parse::<f64>().ok()}),
-            );
-        }
-        g = rows.first().cloned().unwrap_or_else(|| json!({}));
-        g["devices"] = json!(rows);
-    }
-    g["sampled"] = json!(sampled);
-    let mut last = app.gpu.lock().unwrap();
-    if last["sampled"].as_u64().unwrap_or(0) <= sampled {
-        *last = g;
-    }
-}
-pub async fn monitor(app: App) {
-    loop {
-        refresh_gpu(&app).await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
-}
-pub fn recommend(m: &mut Value, g: &Value, c: &Value) {
-    let need = m["need"].as_u64().unwrap_or(0);
-    let free = g["free"].as_u64();
-    let budget = free
-        .unwrap_or(0)
-        .saturating_sub(c["reserve"].as_u64().unwrap_or(384));
-    m["low"] = json!(free.is_some() && need > budget);
-    if m["port"].is_number() {
-        m["suggested"] = if free.is_none() {
-            json!({"ctx":4096,"layers":"auto"})
-        } else if budget < need {
-            json!({"ctx":2048,"layers":"auto"})
-        } else {
-            json!({"ctx":if budget>need+2048 {8192}else{4096},"layers":"all"})
-        };
     }
 }

@@ -57,7 +57,11 @@ try{await start(async({dir,call,wait,pause})=>{
   const command="Set-Content -LiteralPath '"+path.join(dir,'denied.txt')+"' -Value blocked"
   const escalation={command,escalate_to:'full',reason:'验证目录'}
   const check=await run('cwd',[terminal({command,cwd:'sub'}),terminal(escalation),terminal({...escalation,cwd:'./sub/.'})])
-  const pending=await until(check.id,r=>r.state==='waiting_approval'||r.state==='paused')
+  const retry=await until(check.id,r=>r.state==='waiting_approval')
+  const ap=(await call('/api/harness/approvals/'+retry.pendingApproval)).approval
+  assert.equal(ap.partialEffectsPossible,true)
+  await call('/api/harness/approvals/'+retry.pendingApproval,{decision:'deny'})
+  const pending=await until(check.id,r=>(r.state==='waiting_approval'&&r.pendingApproval!==retry.pendingApproval)||r.state==='paused')
   assert.equal(tools(pending)[1].status,'denied')
   assert.equal(pending.state,'waiting_approval')
   await call(runs+'/'+check.id+'/cancel',{});await end(check)
@@ -66,8 +70,11 @@ try{await start(async({dir,call,wait,pause})=>{
   for(const cancel of [true,false]){
     const p=path.join(work,'pid'+cancel)
     const job=await run('tree'+cancel,[terminal({command:"$p=Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 60' -WindowStyle Hidden -PassThru; Set-Content -Path '"+p+"' -Value $p.Id; Start-Sleep 50",timeout_ms:cancel?15000:3500})],true)
-    await until(job.id,()=>fs.existsSync(p)&&Number(fs.readFileSync(p,'utf8')))
-    const pid=Number(fs.readFileSync(p,'utf8'))
+    let pid
+    await until(job.id,()=>{
+      try{pid=Number(fs.readFileSync(p,'utf8'));return pid>0}
+      catch(e){if(['ENOENT','EBUSY'].includes(e.code))return false;throw e}
+    })
     process.kill(pid,0)
     if(cancel)await call(runs+'/'+job.id+'/cancel',{})
     const stopped=await end(job)

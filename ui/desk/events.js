@@ -22,6 +22,7 @@ case 'news':dialog('news','通知与事件',S.memo.slice().reverse().map(t=>'<p 
 case 'duplicate':duplicate(raw);break
 case 'out':pop(raw);break
 case 'record':go(raw,k,e.shiftKey?'right':e.ctrlKey?'within':'auto');break
+case 'ftsJump':jumpToFtsHit(raw,k);break
 case 'rowmenu':rowmenu(raw,k,x);break
 case 'filterRows':rowFilters(k,x);break
 case 'meta':{const [op,id]=raw.split('|');close();setRowMeta(id,op).catch(reportError);break}
@@ -105,7 +106,7 @@ endDrag()
 doc.addEventListener('input',e=>{
  if(e.target.matches('.traceFind input')){filterTrace(e.target);return}
 const x=e.target,z=x.dataset,d=draftLoad
-if(z.query){queries[z.query]=x.value;records(z.query)}
+if(z.query){queries[z.query]=x.value;records(z.query);scheduleFtsSearch(z.query)}
 if(x.id==='find'){selected=0;paintChoices()}
 
 if(x.id==='cmd')layer.querySelectorAll('.cmd').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(x.value.toLowerCase()))

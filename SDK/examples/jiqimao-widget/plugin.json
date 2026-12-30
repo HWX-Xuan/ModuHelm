@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 2,
+  "id": "jiqimao-widget",
+  "name": "极其猫桌面挂件",
+  "version": "2.1.0",
+  "permissions": [
+    "data.read",
+    "data.write",
+    "widget.desktop"
+  ],
+  "contributions": {
+    "web": "index.html",
+    "widget": true,
+    "slots": [
+      {
+        "id": "open-pet",
+        "location": "new-menu",
+        "title": "极其猫桌面挂件",
+        "tooltip": "打开或唤起极其猫桌面挂件",
+        "icon": "Star",
+        "action": "open-widget"
+      }
+    ]
+  },
+  "settingsSchema": {
+    "groups": [
+      {
+        "title": "外观与布局",
+        "description": "支持多实例独立配置，调整挂件大小、气泡策略与贴边翻转。",
+        "fields": [
+          {
+            "key": "size",
+            "title": "挂件大小 (%)",
+            "description": "默认 100% 为高清放大尺寸，可在 60%–180% 之间自由调节。",
+            "scope": "instance",
+            "type": "slider",
+            "default": 100,
+            "min": 60,
+            "max": 180
+          },
+          {
+            "key": "bubbleMode",
+            "title": "气泡显示策略",
+            "description": "默认仅在摸猫或发生任务提醒时弹出，不遮挡工作台内容。",
+            "scope": "instance",
+            "type": "select",
+            "default": "仅摸猫与事件弹出",
+            "options": [
+              "仅摸猫与事件弹出",
+              "常驻显示",
+              "关闭气泡"
+            ]
+          },
+          {
+            "key": "edgeSnap",
+            "title": "贴边吸附与自动翻面",
+            "description": "拖动挂件靠近左右边界时自动吸附，贴左边缘时自动镜像朝向。",
+            "scope": "instance",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "key": "hideMenuBtn",
+            "title": "隐藏菜单按钮",
+            "description": "隐藏角落的 ≡ 按钮，开启后仍可右键极其猫打开设置菜单。",
+            "scope": "instance",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "key": "accentColor",
+            "title": "气泡主题色",
+            "description": "自定义漫画思考气泡描边与数字高亮色。",
+            "scope": "instance",
+            "type": "color",
+            "default": "#7c6cff"
+          }
+        ]
+      },
+      {
+        "title": "音效与互动",
+        "description": "零依赖 Web Audio 合成可爱互动音效，所有实例共享。",
+        "fields": [
+          {
+            "key": "sound",
+            "title": "摸猫音效",
+            "description": "点击极其猫时播放的互动音效。",
+            "scope": "plugin",
+            "type": "select",
+            "default": "捏小黄鸭",
+            "options": [
+              "捏小黄鸭",
+              "软萌猫叫",
+              "泡泡啵唧",
+              "糯米团子",
+              "静音"
+            ]
+          },
+          {
+            "key": "volume",
+            "title": "音效音量 (%)",
+            "scope": "plugin",
+            "type": "slider",
+            "default": 70,
+            "min": 0,
+            "max": 100
+          },
+          {
+            "key": "enableAnimations",
+            "title": "启用动图与弹性动效",
+            "description": "自动遵循系统的减少动态效果设置。",
+            "scope": "plugin",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "key": "customLines",
+            "title": "自定义摸猫台词",
+            "description": "每行一条，摸猫时会与内置「极其猫自我修养」词库一起随机触发。",
+            "scope": "plugin",
+            "type": "textarea",
+            "default": ""
+          }
+        ]
+      }
+    ]
+  }
+}

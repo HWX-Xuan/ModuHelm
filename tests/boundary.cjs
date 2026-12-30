@@ -66,10 +66,11 @@ server.listen(0,'127.0.0.1',async()=>{
  assert.match(out(read).stdout,/fixture/)
  for(const cwd of [undefined,'.']){
   const file=sid()+'.txt',command='Set-Content '+file+' APPROVED'
-  const pending=await run(ext,{command,cwd},{command,cwd,escalate_to:'full',reason:'fixture'})
+  const pending=await run(ext,{command,cwd})
   assert.equal(pending.state,'waiting_approval',JSON.stringify(out(pending)))
   assert(!fs.existsSync(path.join(ext,file)))
   const endpoint='approvals/'+pending.pendingApproval
+  assert.equal((await call('/api/harness/'+endpoint)).approval.partialEffectsPossible,true)
   assert.equal((await bearer(endpoint,{decision:'allow_once'})).status,403)
   await call('/api/harness/'+endpoint,{decision:'allow_once'})
   const complete=await wait(pending.id,true)
@@ -81,7 +82,7 @@ server.listen(0,'127.0.0.1',async()=>{
  console.log('PASS external unchanged, read, explicit single use for omitted and dot cwd')
  const child=path.join(ext,'replace');fs.mkdirSync(child)
  const cmd='Set-Content stale.txt REJECT'
- const pending=await run(child,{command:cmd},{command:cmd,escalate_to:'full',reason:'replace'})
+ const pending=await run(child,{command:cmd})
  assert.equal(pending.state,'waiting_approval')
  fs.renameSync(child,child+'-old');fs.mkdirSync(child)
  await call('/api/harness/approvals/'+pending.pendingApproval,{decision:'allow_once'})

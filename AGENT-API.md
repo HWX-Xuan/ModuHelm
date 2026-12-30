@@ -2,6 +2,10 @@
 
 > 外部 Agent 请从 [SDK/START-HERE.md](SDK/START-HERE.md) 开始：版本化 Schema、最小示例、校验命令与适配器登记/回滚。实例化接口 `GET/POST /api/instances`、参数 Schema `GET /api/params/schema`、`POST /api/params/validate`、适配器 `GET/POST /api/adapters` 自 v0.3.1 起可用。
 
+## 开放扩展开发接口
+
+[Plugin API v1](SDK/docs/PLUGIN-API.md) 包含插件管理、创造模式、受限客户端、授权、生命周期与进程外工具。GET /api/events 提供[事件续订](SDK/docs/EVENTS.md)。[UI Bridge](SDK/docs/UI-BRIDGE.md) 使用插件实例授权。不要向插件传递本机 Bearer 或管理令牌。联调从 [第二棒交接](docs/PLUGIN-HANDOFF.md) 开始。
+
 ## 开发分支的本机管理授权
 
 首次启动新版 Core 会迁移应用专用数据目录的 Windows 权限并轮换旧 Bearer。请只把独立应用数据目录传给 MODUHELM_HOME。切勿指定其他程序目录或项目根目录。受限终端以 Low IL 运行，外部工作区保留原有 Windows 权限，写入受阻后只能通过单次人工审批升级。普通文件读取及网络仍未全面隔离。
@@ -92,7 +96,7 @@ node agent.cjs exit
 ```json
 {
   "version": "0.3.0",
-  "root": "C:\\Users\\me\\AppData\\Local\\ModuHelm",
+  "root": "%LOCALAPPDATA%\\ModuHelm",
   "config": {"id": "paths", "reserve": 384, "policy": "ask"},
   "models": [{
     "id": "a41e428611f546f3af0aaa86c1271c74",
@@ -440,8 +444,8 @@ Non-success provider responses whose text mentions context window/length now bec
 
 ### Windows terminal sandbox (partial write boundary)
 
-- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"` and (on a typed permission failure) `sandboxDenied:true`, `error.code:"SANDBOX_DENIED"`, `error.escalate_to:"full"`.
-- The restricted terminal protects private Core files and limits writes. Other reads and network access remain possible. Do not present it as AppContainer or network approval. The restricted terminal reports authorizedRoots (app workspace if active, plus sandbox-tmp), read and network as not-isolated, and typed denials in sandboxDenials. USERPROFILE, TMP and TEMP use sandbox-tmp. Direct runs return authorizedRoots as null. GET /api/status, GET /api/state and terminal results report elevationGuard as os-uac-silent, os-uac-disabled, os-uac-policy or unknown. These are host policy observations only. The write boundary cannot guarantee containment of OS-brokered elevation.
+- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"` and on typed access failure, a one-time approval to rerun the full command. The prompt warns about possible partial effects. Denial returns DENIED.
+- The restricted terminal protects private Core files and limits writes. Other reads and network access remain possible. Do not present it as AppContainer or network approval. The restricted terminal reports authorizedRoots (ordered workspace roots plus sandbox-tmp), read and network as not-isolated, and typed denials in sandboxDenials. USERPROFILE, TMP and TEMP use sandbox-tmp. Direct runs return authorizedRoots as null. GET /api/status, GET /api/state and terminal results report elevationGuard as os-uac-silent, os-uac-disabled, os-uac-policy or unknown. These are host policy observations only. The write boundary cannot guarantee containment of OS-brokered elevation.
 - Escalation requires the same command and canonical working directory, escalate_to set to full, and a reason. A nonzero exit with typed PowerShell permission diagnostics permits asking once. Same-process code could forge that diagnostic. The user must still approve each request. Terminal decisions accept only allow_once or deny. Previous session grants are ignored.
 - When approved for one command, the direct (non-sandbox) retry runs only with the approved scope; it is not reused to silently widen other commands. Job cancellation terminates the process tree.
 
@@ -511,3 +515,16 @@ GET/POST /api/providers 的 models[].reasoningProfile 和 GET /api/state 的云�
 - POST /api/local-file 接收 {"action":"open","path":"C:/work/a.md"}，返回 {"ok":true,"action":"open","path":"C:\\work\\a.md","message":""}。action 可为 open、reveal、copy_file。仅在用户主动操作时调用。脚本、可执行和未知类型的 open 返回实际动作 reveal 并附说明。copy_file 写 Windows CF_HDROP。
 - POST /api/notify 接收 {"title":"任务完成","summary":"已生成文档","sessionId":"s"}，三个非空字段分别限 512、4096、256 UTF-8 字节。返回 {"ok":true,"accepted":true,"sessionId":"s"} 表示 Shell 已接收，系统可抑制展示。需要桌面进程。标题与摘要最多展示 63 和 255 个 UTF-16 单元，最多 8 条等待回调，关闭、超时或 180 秒后释放。
 - WebView2 用 window.addEventListener 监听 DOM CustomEvent，读 event.detail。主窗和子窗的 moduhelm-drag-drop 返回 {"phase":"drop","paths":["C:\\work\\a.md"],"position":{"x":21,"y":42},"scaleFactor":1.5}。phase 为 enter、over、leave、drop，只有 enter/drop 有路径，其余为 []。坐标是视图相对物理像素，除以 scaleFactor 得到默认缩放下的逻辑坐标，leave 的 position 为 null。点击通知后主窗恢复并收到 moduhelm-notification-click，detail 为 {"sessionId":"s"}。
+
+插件 v2 与引擎新增接口见 [后端接力契约](SDK/docs/BACKEND-V2.md)。
+
+## 插件集成协议补充
+
+只读工具 plugin_get_schema({}) 保持原返回值。可选 topic 为 ui-design、ui-basic、ui-recommended、ui-kit、slots、host-env、bridge。插件安装与授权仍按照运行身份区分，full 可直接调用原有 plugin_install，directory/custom 使用 plugin_install_preview 交给用户确认。Agent 权限不替代插件工作区授权。插件 iframe 只能通过宿主代理调用 Bridge，不传管理凭据、会话原始标识或任意宿主命令。
+
+管理端 POST /api/plugins 新增以下动作，均需 Bearer 与 X-ModuHelm-Management。具体请求、返回、事件和错误见对应规范。
+
+- [slots.list、slots.set、slots.takeover、binding.set、panel.detach、panel.focus、panel.close、panel.list、panel.attach](SDK/docs/UI-SLOTS.md)。SSE plugin.panel.changed 返回 label 与 phase，主窗接管变化沿用 plugin.changed。
+- [appearance.set](SDK/docs/UI-KIT.md) 和 [env.get、workspace.permissions、workspace.grant、workspace.revoke、Bridge mh.statistics.get](SDK/docs/HOST-ENV.md)。两项隐私权限绑定授权时的主工作区。
+- [catalog.sources、catalog.set、catalog.list、remote.preview、remote.install、remote.cancel](SDK/docs/PLUGIN-CATALOG.md)。下载后使用单次预览标识与摘要确认，来源和插件信任分开。
+- [完整交接与隔离回归命令](SDK/docs/BACKEND-V2.md)。

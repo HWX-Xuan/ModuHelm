@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "demo",
+  "name": "Hello ModuHelm",
+  "version": "1.0.0",
+  "permissions": [
+    "data.read",
+    "data.write",
+    "widget.desktop"
+  ],
+  "contributions": {
+    "panel": {
+      "title": "Hello",
+      "text": "Hello from ModuHelm"
+    },
+    "web": "index.html",
+    "widget": true
+  }
+}

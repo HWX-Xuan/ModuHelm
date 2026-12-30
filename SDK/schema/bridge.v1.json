@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moduhelm.invalid/schema/bridge.v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "instance": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "method": {
+      "enum": [
+        "mh.context",
+        "mh.data.get",
+        "mh.data.set",
+        "mh.credentials.probe",
+        "mh.settings.get",
+        "mh.settings.set",
+        "mh.statistics.get"
+      ]
+    },
+    "params": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "instance",
+    "method",
+    "params"
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "method": {
+          "const": "mh.context"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.data.get"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,39}$"
+            }
+          },
+          "required": [
+            "key"
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.data.set"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,39}$"
+            },
+            "value": {}
+          },
+          "required": [
+            "key",
+            "value"
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.credentials.probe"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^mh://local/default/provider/[a-zA-Z0-9-]{1,128}$"
+            }
+          },
+          "required": [
+            "ref"
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.settings.get"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.settings.set"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "values": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "values"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "mh.statistics.get"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "view"
+          ],
+          "properties": {
+            "view": {
+              "enum": [
+                "session",
+                "timeline",
+                "timing",
+                "sessions",
+                "activity",
+                "usage"
+              ]
+            },
+            "scope": {
+              "enum": [
+                "session",
+                "workspace"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 28
+            }
+          }
+        }
+      }
+    }
+  ]
+}

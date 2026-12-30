@@ -169,6 +169,7 @@ markOpened(id)
 if(!entry(id)||!refs[id]||id===focusId)return
 if(quickAnchor&&popup==='models')close()
 point(id);search='';sidebar();params();renderInsights();save()
+if(typeof onHostFocusSessionChanged==='function')onHostFocusSessionChanged(id)
 }
 function route(e){eventDoc=e.target.ownerDocument||document;
 const el=e.target.closest?.('[data-panel]')
@@ -180,7 +181,7 @@ holder.className='holder';holder.append(el);let id
 return {element:holder,init(p){id=p.api.id;el.className='module '+(utilities[id]?kind(id):'session');el.dataset.panel=id;refs[id]=el
 if(id==='library')el.innerHTML='<div id="libtop"></div><div id="history"></div>'
 if(utilities[id])el.id=id
-},dispose(){if(refs[id]===el){barObserver.unobserve(el);watchChart.unobserve(el);freeze.delete(id);hoverPerf.delete(id);editPerf.delete(id);back(id);delete refs[id]}}}
+},dispose(){if(refs[id]===el){if(typeof disposePluginDockPanel==='function')disposePluginDockPanel(id);barObserver.unobserve(el);watchChart.unobserve(el);freeze.delete(id);hoverPerf.delete(id);editPerf.delete(id);back(id);delete refs[id]}}}
 }
 function headerTools(group){
 const el=document.createElement('div');el.className='panelbuttons'
@@ -207,7 +208,10 @@ close();if(!p||!dock.getPanel(p.id))return
 if(op==='zoom')return p.api.isMaximized()?p.api.exitMaximized():p.api.maximize()
 if(S.lock)return say('请先解锁布局')
 if(op==='dismiss')return p.api.close()
-if(op==='out')return pop(p.id)
+if(op==='out'){
+ if(typeof isPluginDockPanel==='function'&&isPluginDockPanel(p.id))return detachPluginDockPanel(p.id)
+ return pop(p.id)
+}
 if(op==='float'){if(p.group.api.location.type==='floating')return say('已在浮动窗口中');return dock.addFloatingGroup(p,{width:Math.min(550,innerWidth*.7),height:Math.min(420,innerHeight*.7),x:90,y:60})}
 const ref=[...sessions(),...dock.panels].find(v=>v.group!==p.group&&v.group.api.location.type==='grid')
 if(!ref&&op==='join')return say('没有其他可合并的窗口组')
@@ -505,7 +509,8 @@ function menu(anchor=quickAnchor||topAction('newpane')){
 const html=`<div class="between"><b>会话</b><small>新建后可以直接拖动标签停靠</small></div>
 <div class="segment">${['within','right','below','float'].map((k,n)=>btn('place:'+k,['标签页','右侧','下方','浮动'][n],'',k===placement?'sel':'')).join('')}</div>
 <div class="cols">${types.map((t,i)=>btn('newmode:'+i,t,mi[i],'box')).join('')}</div>
-<b>工具面板</b><div class="cols">${Object.entries(utilities).filter(([id])=>!S.extra[id]).map(([id,[t,ic]])=>btn('utility:'+id,t+(panels(id).length?(['library','params','monitor'].includes(id)?' · 再开一个':' · 已打开'):''),ic,'box')).join('')}</div>
+<b>工具面板</b><div class="cols">${Object.entries(utilities).filter(([id])=>!S.extra[id]&&!String(id).startsWith('plug_')).map(([id,[t,ic]])=>btn('utility:'+id,t+(panels(id).length?(['library','params','monitor'].includes(id)?' · 再开一个':' · 已打开'):''),ic,'box')).join('')}</div>
+${typeof pluginNewMenuSlotsHTML==='function'?pluginNewMenuSlotsHTML():''}
 <p>会话记录、参数和性能管理器支持多开。要独立到另一个屏幕，请点标题栏的「···」。</p>`
 dropdown('newpane',anchor?.isConnected?anchor:topAction('newpane'),html,'新建窗口')
 }

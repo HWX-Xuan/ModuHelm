@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上下文洞察</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="ciRoot col" id="app">
+  <header class="ciHead spread">
+    <div class="row ciTitleWrap">
+      <h2 class="ciTitle">上下文洞察</h2>
+      <span class="tag accent" id="bindingTag">当前会话</span>
+      <span class="tag muted" id="qualityTag" hidden>估算</span>
+    </div>
+    <div class="row ciHeadRight">
+      <span class="muted ciMeta" id="verMeta">v2.1.0</span>
+      <button type="button" class="btn sm" id="refreshBtn" title="手动刷新统计数据">刷新</button>
+    </div>
+  </header>
+
+  <nav class="strip ciTabs" role="tablist" aria-label="洞察视图">
+    <button type="button" class="btn" role="tab" data-tab="overview" aria-pressed="true">当前会话</button>
+    <button type="button" class="btn" role="tab" data-tab="timeline" aria-pressed="false">步进趋势</button>
+    <button type="button" class="btn" role="tab" data-tab="workspace" aria-pressed="false">工作区趋势</button>
+    <button type="button" class="btn" role="tab" data-tab="sessions" aria-pressed="false">跨会话卡片</button>
+  </nav>
+
+  <!-- View 1: Current Session Overview (adaptive 1-col dock / 2-col panorama) -->
+  <section class="ciPane col" id="pane-overview">
+    <div class="ciKpiGrid">
+      <article class="box ciGaugeCard">
+        <div class="row ciGaugeRow">
+          <div class="ring ciRing" id="ctxRing" style="--pct:0%;color:var(--ci-accent)">
+            <b id="ctxPct">—</b>
+          </div>
+          <div class="col ciGaugeMeta grow">
+            <div class="spread">
+              <span class="muted">当前上下文占用</span>
+              <span class="tag" id="ctxHealthTag">待机</span>
+            </div>
+            <strong class="ciHeroNum mono" id="ctxUsedLimit">未知</strong>
+            <div class="bar ciThreshBar"><i id="ctxBarFill" style="width:0%"></i><span class="ciThreshMark" id="ctxThreshMark" style="left:75%"></span></div>
+            <small class="muted" id="ctxAdvice">等待发送消息后显示实时上下文构成与压缩建议。</small>
+          </div>
+        </div>
+      </article>
+
+      <article class="box ciStatCard">
+        <span class="muted">累计 Token</span>
+        <strong class="ciBigNum mono" id="kpiTotalTok">未知</strong>
+        <div class="spread ciSubRow"><small class="muted">输入 / 输出</small><span class="mono" id="kpiInOut">—</span></div>
+        <div class="spread ciSubRow"><small class="muted">轮次 / 请求</small><span class="mono" id="kpiTurnsReqs">—</span></div>
+      </article>
+
+      <article class="box ciStatCard">
+        <span class="muted">缓存命中率</span>
+        <strong class="ciBigNum mono" id="kpiCacheRate">未知</strong>
+        <div class="spread ciSubRow"><small class="muted">命中读取</small><span class="mono" id="kpiCachedTok">—</span></div>
+        <div class="spread ciSubRow"><small class="muted">生成速度</small><span class="mono" id="kpiTps">—</span></div>
+      </article>
+
+      <article class="box ciStatCard">
+        <span class="muted">运行效率</span>
+        <strong class="ciBigNum mono" id="kpiElapsed">未知</strong>
+        <div class="spread ciSubRow"><small class="muted">首字延迟 p50 / p95</small><span class="mono" id="kpiTtft">—</span></div>
+        <div class="spread ciSubRow"><small class="muted">模型 / 工具步数</small><span class="mono" id="kpiSteps">—</span></div>
+      </article>
+    </div>
+
+    <div class="ciTwoCol">
+      <article class="box col ciSection">
+        <div class="spread">
+          <b>上下文组成明细</b>
+          <small class="muted" id="breakdownTotal">—</small>
+        </div>
+        <div class="ciStackBar" id="breakdownBar" aria-label="上下文分类占比"></div>
+        <div class="ciLegendGrid" id="breakdownLegend"></div>
+      </article>
+
+      <article class="box col ciSection">
+        <div class="spread">
+          <b>耗时与工具效率</b>
+          <small class="muted" id="timingSummary">—</small>
+        </div>
+        <div class="ciTimingGrid" id="timingGrid"></div>
+        <div class="rule"></div>
+        <div class="col ciToolList" id="toolList"></div>
+      </article>
+    </div>
+
+    <article class="box col ciSection">
+      <div class="spread">
+        <div class="row"><b>警戒阈值设置</b><small class="muted" id="threshValLabel">75%</small></div>
+        <button type="button" class="btn sm" id="saveThreshBtn">保存阈值</button>
+      </div>
+      <div class="row">
+        <input type="range" id="threshSlider" min="40" max="95" step="1" value="75" class="grow" aria-label="上下文警戒阈值">
+      </div>
+      <small class="muted" id="threshHint">通过插件声明式设置持久化；超过警戒线时将高亮提醒压缩或分支。</small>
+    </article>
+  </section>
+
+  <!-- View 2: Step-by-Step Context Timeline -->
+  <section class="ciPane col" id="pane-timeline" hidden>
+    <article class="box col ciSection">
+      <div class="spread">
+        <div class="row">
+          <b>请求步进趋势</b>
+          <small class="muted" id="tlCountMeta">最近 0 步</small>
+        </div>
+        <div class="segment" role="group" aria-label="趋势显示模式">
+          <button type="button" class="btn" id="tlModeTotal" aria-pressed="true">总量</button>
+          <button type="button" class="btn" id="tlModeDelta" aria-pressed="false">单步增量</button>
+        </div>
+      </div>
+      <div class="ciChartWrap" id="tlChartWrap"></div>
+      <div class="ciInspectBox" id="tlInspect" hidden></div>
+    </article>
+  </section>
+
+  <!-- View 3: Workspace 7-Day Usage & 28-Day Activity Heatmap (statistics.workspace.read) -->
+  <section class="ciPane col" id="pane-workspace" hidden>
+    <div class="box col ciAuthGate" id="wsAuthGate" hidden>
+      <div class="notice warn row">
+        <div class="col grow">
+          <b>需要当前工作区聚合统计授权（statistics.workspace.read）</b>
+          <p class="muted">此视图仅读取当前绑定工作区的 7 天 Token 用量与近 4 周活跃度热力图（纯聚合数值，不含聊天正文、文件路径或命令原文）。授权按工作区单独生效，不会扩大到其他目录。</p>
+          <div class="row">
+            <button type="button" class="btn primary sm" data-open-perms>前往扩展中心授权当前工作区</button>
+            <button type="button" class="btn sm" id="retryWsBtn">我已授权，重试</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col" id="wsContent" hidden>
+      <article class="box col ciSection">
+        <div class="spread">
+          <div class="row">
+            <b>工作区近期用量趋势</b>
+            <span class="tag muted">UTC 日桶</span>
+          </div>
+          <div class="segment" role="group" aria-label="统计天数">
+            <button type="button" class="btn" data-days="7" aria-pressed="true">近 7 天</button>
+            <button type="button" class="btn" data-days="14" aria-pressed="false">近 14 天</button>
+            <button type="button" class="btn" data-days="28" aria-pressed="false">近 28 天</button>
+          </div>
+        </div>
+        <div class="ciUsageSummary row" id="usageSummary"></div>
+        <div class="ciChartWrap" id="usageChartWrap"></div>
+      </article>
+
+      <article class="box col ciSection">
+        <div class="spread">
+          <b>近 4 周活跃度热力图</b>
+          <small class="muted" id="activitySummary">—</small>
+        </div>
+        <div class="ciHeatmapWrap" id="heatmapWrap"></div>
+        <div class="spread ciHeatLegend">
+          <small class="muted">每个格代表 1 天请求热度，悬停查看日期与高峰小时（UTC）</small>
+          <div class="row ciHeatScale"><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- View 4: Cross-Session Overview Cards (sessions.metadata.read) -->
+  <section class="ciPane col" id="pane-sessions" hidden>
+    <div class="box col ciAuthGate" id="sessAuthGate" hidden>
+      <div class="notice warn row">
+        <div class="col grow">
+          <b>需要当前工作区跨会话概览授权（sessions.metadata.read）</b>
+          <p class="muted">授权后可浏览当前工作区全部会话的受限概览卡片（经掩码的标题、模型展示名、轮次、Token 与上下文占用，绝不包含聊天正文或工具参数）。</p>
+          <div class="row">
+            <button type="button" class="btn primary sm" data-open-perms>前往扩展中心授权当前工作区</button>
+            <button type="button" class="btn sm" id="retrySessBtn">我已授权，重试</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col" id="sessContent" hidden>
+      <div class="spread ciSessBar">
+        <input type="search" class="field grow" id="sessSearch" placeholder="按标题或模型筛选当前工作区会话…">
+        <div class="row">
+          <select class="field ciSelect" id="sessModeFilter" aria-label="按模式筛选">
+            <option value="all">全部模式</option>
+            <option value="agent">Agent</option>
+            <option value="preset">预设</option>
+            <option value="chat">聊天</option>
+          </select>
+          <select class="field ciSelect" id="sessSort" aria-label="排序方式">
+            <option value="updated">最近活动</option>
+            <option value="tokens">Token 总量</option>
+            <option value="pct">上下文占用</option>
+          </select>
+          <label class="row ciArchLabel"><input type="checkbox" id="sessShowArchived" checked><small>含归档</small></label>
+        </div>
+      </div>
+      <small class="muted" id="sessCountMeta">—</small>
+      <div class="ciSessGrid" id="sessGrid"></div>
+    </div>
+  </section>
+
+  <footer class="spread ciFoot">
+    <small class="muted" id="footPerm">只读数值投影 · 不接触密钥与正文</small>
+    <small class="muted" id="footHw">硬件 —</small>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

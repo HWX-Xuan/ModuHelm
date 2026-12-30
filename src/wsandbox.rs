@@ -2,7 +2,7 @@
 //!
 //! Commands run under a WRITE_RESTRICTED token whose restricting SID list is
 //! [logon SID, Everyone, workspace capability SID, private temp SID]. The
-//! capability SIDs carry inheritable ACEs only on the app-owned workspace and
+//! capability SIDs carry inheritable ACEs on authorized roots and
 //! the private sandbox temp directory, so writes outside are really denied by
 //! Windows. Low IL protects explicitly labelled secrets. Other reads and network are
 //! NOT isolated (the output metadata says `network: not-isolated`); no claim
@@ -126,6 +126,19 @@ fn lower(token: *mut c_void) -> Result<()> {
         ) == 0
         {
             bail!("无法降低进程完整性 {}", GetLastError())
+        }
+        let mut container = 0u32;
+        let mut size = 0u32;
+        if GetTokenInformation(
+            token,
+            windows_sys::Win32::Security::TokenIsAppContainer,
+            (&mut container as *mut u32).cast(),
+            4,
+            &mut size,
+        ) == 0
+            || container != 0
+        {
+            bail!("无法确认受限进程的 AppContainer 状态")
         }
         let mut info = [0usize; 64];
         let mut n = 0;
@@ -328,6 +341,7 @@ pub struct SandboxProcess {
     stdout_path: PathBuf,
     stderr_path: PathBuf,
     _files: LaunchFiles,
+    _roots: Vec<RootGrant>,
     marker: String,
     restricted: bool,
     exited: Option<u32>,
@@ -447,6 +461,35 @@ pub fn spawn(
     cwd: &Path,
     root: &Path,
     restricted: bool,
+    roots: &[PathBuf],
+) -> Result<SandboxProcess> {
+    launch(command_text, cwd, root, restricted, None, roots)
+}
+type Pipes = (std::io::PipeWriter, std::io::PipeReader);
+pub fn stdio(script: &str, root: &Path) -> Result<(SandboxProcess, Pipes)> {
+    use std::os::windows::io::OwnedHandle;
+    let (cin, input) = std::io::pipe()?;
+    let (output, cout) = std::io::pipe()?;
+    let child = launch(
+        script,
+        &root.join("sandbox-tmp"),
+        root,
+        true,
+        Some((
+            fs::File::from(OwnedHandle::from(cin)),
+            fs::File::from(OwnedHandle::from(cout)),
+        )),
+        &[],
+    )?;
+    Ok((child, (input, output)))
+}
+fn launch(
+    command_text: &str,
+    cwd: &Path,
+    root: &Path,
+    restricted: bool,
+    pipes: Option<(fs::File, fs::File)>,
+    roots: &[PathBuf],
 ) -> Result<SandboxProcess> {
     if !cwd.is_dir() {
         bail!("工作目录不存在");
@@ -459,7 +502,30 @@ pub fn spawn(
     let _tmp_guard = crate::security::pin_directory(&sandbox_tmp)?;
     let _direct_guard = crate::security::pin_directory(&root.join("direct-tmp"))?;
     let own = root.join("workspace");
-    let local = cwd.canonicalize()?.starts_with(own.canonicalize()?);
+    let mut grants = Vec::new();
+    let mut local = false;
+    if restricted {
+        let own_c = own.canonicalize()?;
+        let root_c = root.canonicalize()?;
+        for dir in roots {
+            let Ok(dir_c) = dir.canonicalize() else {
+                continue;
+            };
+            if dir_c == own_c {
+                local = true;
+                continue;
+            }
+            // Never grant write ACLs to ModuHelm's own data root or its ancestor directories
+            // (e.g. C:\Users\<name>), and never fail launching a workspace terminal simply
+            // because an extra read-only / system-protected root lacks WRITE_DAC.
+            if dir_c == root_c || root_c.starts_with(&dir_c) {
+                continue;
+            }
+            if let Ok(grant) = RootGrant::new(dir) {
+                grants.push(grant);
+            }
+        }
+    }
     let ws_sid_text = derive_write_sid(&own.to_string_lossy(), false);
     let tmp_sid_text = derive_write_sid(&sandbox_tmp.to_string_lossy(), true);
     let ws_sid = parse_sid(&ws_sid_text)?;
@@ -468,28 +534,30 @@ pub fn spawn(
     let script_path = sandbox_tmp.join(format!(".moduhelm-sandbox-{id}.ps1"));
     let marker = format!("MODUHELM:PERMISSION_DENIED:{id}");
     let mut files = LaunchFiles(vec![script_path.clone()]);
-    // CreateProcessW with a container startup sometimes leaves PowerShell's
-    // provider location at C:\. Set it explicitly inside the script, and force
-    // UTF-8 redirected output so Chinese paths/errors are not lossy ANSI text.
-    let cwd_literal = cwd.to_string_lossy().replace('\'', "''");
-    let tmp_literal = sandbox_tmp.to_string_lossy().replace('\'', "''");
-    let preamble = format!(
+    if pipes.is_none() {
+        // CreateProcessW with a container startup sometimes leaves PowerShell's
+        // provider location at C:\. Set it explicitly inside the script, and force
+        // UTF-8 redirected output so Chinese paths/errors are not lossy ANSI text.
+        let cwd_literal = cwd.to_string_lossy().replace('\'', "''");
+        let tmp_literal = sandbox_tmp.to_string_lossy().replace('\'', "''");
+        let preamble = format!(
         "try {{ [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }} catch {{}}\n$env:TEMP = '{}'\n$env:TMP = $env:TEMP\nSet-Location -LiteralPath '{}'\n",
         tmp_literal, cwd_literal
     );
-    use std::io::Write;
-    let mut script = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&script_path)?;
-    write!(
-        script,
-        "\u{feff}{}{}",
-        preamble,
-        script_body(command_text, &marker)
-    )
-    .context("无法写沙箱脚本")?;
-    drop(script);
+        use std::io::Write;
+        let mut script = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&script_path)?;
+        write!(
+            script,
+            "\u{feff}{}{}",
+            preamble,
+            script_body(command_text, &marker)
+        )
+        .context("无法写沙箱脚本")?;
+        drop(script);
+    }
     let exe = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
@@ -504,23 +572,56 @@ pub fn spawn(
     let stdout_path = temp.join(format!("moduhelm-sbx-{id}.out"));
     let stderr_path = temp.join(format!("moduhelm-sbx-{id}.err"));
     files.0.extend([stdout_path.clone(), stderr_path.clone()]);
-    let stdout_f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&stdout_path)
-        .context("无法创建沙箱 stdout")?;
-    let stderr_f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&stderr_path)
-        .context("无法创建沙箱 stderr")?;
-    let stdin_f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("NUL")
-        .context("无法打开 NUL")?;
+    let (stdin_f, stdout_f, stderr_f, cmdline) = if let Some((input, output)) = pipes {
+        use base64::Engine;
+        let code = base64::engine::general_purpose::STANDARD.encode(
+            command_text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let line = format!(
+            "\"{}\" -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+            exe.display(),
+            code
+        );
+        if line.len() > 32000 {
+            bail!("工具入口过长")
+        }
+        (
+            input,
+            output,
+            OpenOptions::new().write(true).open("NUL")?,
+            line,
+        )
+    } else {
+        let stdout_f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&stdout_path)
+            .context("无法创建沙箱 stdout")?;
+        let stderr_f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&stderr_path)
+            .context("无法创建沙箱 stderr")?;
+        let stdin_f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("NUL")
+            .context("无法打开 NUL")?;
+        // Quote the script path for PowerShell -File. Paths produced above live in
+        // cwd and may contain spaces; Windows argv quoting uses \" escapes.
+        let script_arg = script_path.to_string_lossy().replace('"', "\\\"");
+        let cmdline = format!(
+            "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+            exe.display(),
+            script_arg
+        );
+        (stdin_f, stdout_f, stderr_f, cmdline)
+    };
     for f in [&stdout_f, &stderr_f, &stdin_f] {
         unsafe {
             SetHandleInformation(
@@ -530,14 +631,6 @@ pub fn spawn(
             );
         }
     }
-    // Quote the script path for PowerShell -File. Paths produced above live in
-    // cwd and may contain spaces; Windows argv quoting uses \" escapes.
-    let script_arg = script_path.to_string_lossy().replace('"', "\\\"");
-    let cmdline = format!(
-        "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
-        exe.display(),
-        script_arg
-    );
     let mut cmd_w = wide(&cmdline);
     let exe_w = wide(&exe.to_string_lossy());
     let cwd_w = wide(&cwd.to_string_lossy());
@@ -626,7 +719,7 @@ pub fn spawn(
                 GetLastError()
             });
         }
-        let restricted_sids = [
+        let mut restricted_sids = vec![
             SID_AND_ATTRIBUTES {
                 Sid: logon_ptr,
                 Attributes: 0,
@@ -644,6 +737,10 @@ pub fn spawn(
                 Attributes: 0,
             },
         ];
+        restricted_sids.extend(grants.iter().map(|g| SID_AND_ATTRIBUTES {
+            Sid: g.sid.ptr,
+            Attributes: 0,
+        }));
         let mut restricted_token = null_mut();
         let ok = unsafe {
             CreateRestrictedToken(
@@ -813,8 +910,102 @@ pub fn spawn(
         stdout_path,
         stderr_path,
         _files: files,
+        _roots: grants,
         marker,
         restricted,
         exited: None,
     })
+}
+
+// Never replace a user's DACL or lower a project's mandatory integrity label.
+// Each process gets fresh SIDs. Revoke just those ACEs, even during unwind.
+struct RootGrant {
+    file: fs::File,
+    sid: AppSid,
+}
+impl RootGrant {
+    fn new(path: &Path) -> Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        if path.parent().is_none() {
+            bail!("不支持为卷根添加沙箱权限")
+        }
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let m = file.metadata()?;
+        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            bail!("工作区目录身份变化")
+        }
+        let sid = parse_sid(&derive_write_sid(&uuid::Uuid::new_v4().to_string(), false))?;
+        let grant = Self { file, sid };
+        grant.change(true)?;
+        Ok(grant)
+    }
+    fn change(&self, add: bool) -> Result<()> {
+        use windows_sys::Win32::Security::{
+            Authorization::{GetSecurityInfo, SetSecurityInfo, REVOKE_ACCESS, SE_FILE_OBJECT},
+            DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        };
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap();
+        unsafe {
+            let h = self.file.as_raw_handle();
+            let mut sd = null_mut();
+            let mut acl = null_mut();
+            let rc = GetSecurityInfo(
+                h,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut sd,
+            );
+            if rc != 0 {
+                bail!("读取工作区权限失败 {rc}")
+            }
+            if acl.is_null() {
+                LocalFree(sd);
+                bail!("不支持空 DACL")
+            }
+            let mut entry: EXPLICIT_ACCESS_W = zeroed();
+            entry.grfAccessPermissions = 0x1301bf;
+            entry.grfAccessMode = if add { GRANT_ACCESS } else { REVOKE_ACCESS };
+            entry.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+            entry.Trustee.ptstrName = self.sid.ptr.cast();
+            let mut new_acl = null_mut();
+            let rc = SetEntriesInAclW(1, &entry, acl, &mut new_acl);
+            LocalFree(sd);
+            if rc != 0 {
+                bail!("合并能力权限失败 {rc}")
+            }
+            let rc = SetSecurityInfo(
+                h,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                new_acl,
+                null_mut(),
+            );
+            LocalFree(new_acl.cast());
+            if rc != 0 {
+                bail!("写入能力权限失败 {rc}")
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for RootGrant {
+    fn drop(&mut self) {
+        if let Err(e) = self.change(false) {
+            eprintln!("revoke sandbox capability: {e}")
+        }
+    }
 }

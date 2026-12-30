@@ -42,6 +42,7 @@ function applyLook(doc=document){
  if(doc===document)for(const {w} of detached.values())if(!w.closed)applyLook(w.document)
  doc.body.classList.toggle('dense6',!!S.ui.dense)
  doc.body.classList.toggle('noHints',S.ui.shortcuts===false)
+ if(doc===document&&typeof syncPluginAppearance==='function')syncPluginAppearance()
 }
 function suggested(file){
  const n=file.toLowerCase()

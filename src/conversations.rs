@@ -235,8 +235,11 @@ pub fn project(db: &Connection, b: &str, v: &Value, migrating: bool) -> Result<(
     if opts.is_object() {
         meta["managed"] = json!(true);
         meta["system"] = opts["system"].clone();
-        meta["workspace"] = opts["workspace"].clone();
+        bind(&mut meta, &opts["workspace"]);
         meta["reviewDisk"] = json!(false)
+    }
+    if s(&meta, "workspace").is_empty() && input["permission"]["directories"].is_array() {
+        bind(&mut meta, &input["permission"]["directories"]);
     }
     let list = rounds(v, agent);
     for (index, (user, answer)) in list.iter().enumerate() {
@@ -262,8 +265,15 @@ pub fn project(db: &Connection, b: &str, v: &Value, migrating: bool) -> Result<(
         } else {
             json!([v["result"]["usage"]])
         };
-        let node = json!({"id":id,"parent":parent,"source":source,"index":index,"mode":mode,"state":status,"model":input["model"],"content":user,"answer":answer,"created":v["created"],"ended":v["ended"]});
+        let workspace = input["permission"]["directories"][0]
+            .as_str()
+            .or_else(|| opts["workspace"].as_str())
+            .unwrap_or_else(|| s(&meta, "workspace"));
+        let node = json!({"searchWorkspace":workspace,"id":id,"parent":parent,"source":source,"index":index,"mode":mode,"state":status,"model":input["model"],"content":user,"answer":answer,"created":v["created"],"ended":v["ended"]});
         db.execute("INSERT INTO conversation_nodes VALUES(?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET value=excluded.value",params![sid,id,parent,source,node.to_string()])?;
+        if !migrating {
+            search::index(db, sid, &node)?
+        }
         db.execute(
             "INSERT OR REPLACE INTO conversation_usage VALUES(?,?,?)",
             params![sid, id, usage.to_string()],
@@ -319,8 +329,13 @@ pub fn rebuild(a: &App, req: &mut Value, mode: &str) -> Result<()> {
         .context("缺少用户输入")?;
     ensure!(current["role"] == "user", "最后一条须为用户消息");
     messages.push(current.clone());
+    let binding = opts
+        .get("workspaces")
+        .or_else(|| opts.get("workspace"))
+        .or_else(|| meta.get("workspaces"))
+        .unwrap_or(&meta["workspace"]);
     req["conversation"] =
-        json!({"expected":tip,"parent":parent,"system":system,"workspace":opts["workspace"]});
+        json!({"expected":tip,"parent":parent,"system":system,"workspace":binding});
     req["messages"] = json!(messages);
     Ok(())
 }
@@ -410,7 +425,7 @@ pub fn api(a: &App, r: &Value, post: bool) -> Result<Value> {
                 m["lastActivityAt"] = m["createdAt"].clone();
                 m["lastReadAt"] = m["createdAt"].clone();
                 m["title"] = r["title"].clone();
-                m["workspace"] = r["workspace"].clone()
+                bind(&mut m, &r["workspace"])
             }
             match s(r, "op") {
                 "pin" => m["pinnedAt"] = json!(now()),
@@ -422,7 +437,7 @@ pub fn api(a: &App, r: &Value, post: bool) -> Result<Value> {
                     m["manualUnread"] = json!(false);
                     m["lastReadAt"] = json!(now());
                 }
-                "workspace" => m["workspace"] = r["workspace"].clone(),
+                "workspace" => bind(&mut m, &r["workspace"]),
                 _ => bail!("未知会话属性"),
             }
         }
@@ -464,6 +479,7 @@ pub fn api(a: &App, r: &Value, post: bool) -> Result<Value> {
                 "reasoningLevel",
                 "fast",
                 "system",
+                "workspaces",
                 "workspace",
                 "preset",
                 "mode",
@@ -507,6 +523,7 @@ pub fn api(a: &App, r: &Value, post: bool) -> Result<Value> {
                     "INSERT INTO conversation_nodes VALUES(?,?,?,'',?)",
                     params![id, nid, parent, copy.to_string()],
                 )?;
+                search::index(&tx, &id, &copy)?;
                 fork["selected"][&parent] = json!(nid);
                 parent = nid;
             }
@@ -590,4 +607,23 @@ fn open_workspace(a: &App, m: &Value, r: &Value) -> Result<Value> {
     };
     cmd.arg(&path).spawn()?;
     Ok(json!({"fallback":default,"path":path}))
+}
+
+pub fn workspaces(v: &Value) -> Vec<String> {
+    let mut out = vec![];
+    for raw in v
+        .as_str()
+        .into_iter()
+        .chain(v.as_array().into_iter().flatten().filter_map(Value::as_str))
+    {
+        if !raw.trim().is_empty() && !out.iter().any(|p: &String| p.eq_ignore_ascii_case(raw)) {
+            out.push(raw.to_string())
+        }
+    }
+    out
+}
+fn bind(m: &mut Value, v: &Value) {
+    let dirs = workspaces(v);
+    m["workspace"] = json!(dirs.first().cloned().unwrap_or_default());
+    m["workspaces"] = json!(dirs);
 }

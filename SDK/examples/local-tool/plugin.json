@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "stats",
+  "name": "Local text statistics",
+  "version": "1.0.0",
+  "permissions": [
+    "tools.execute"
+  ],
+  "contributions": {
+    "tool": {
+      "name": "stats",
+      "description": "Count lines and characters of the supplied text without opening files.",
+      "protocol": "mcp",
+      "entry": "tool.ps1"
+    }
+  }
+}

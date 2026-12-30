@@ -109,6 +109,21 @@ fn client(a: &App, base: &str) -> Result<reqwest::Client> {
         return Ok(a.http.clone());
     }
     ensure!(url.scheme() == "https", "云端必须使用 HTTPS");
+    Ok(https_builder(host)?.build()?)
+}
+pub fn has_system_proxy(host: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let (settings, bypass) = system_proxy();
+        proxy_for(host, &settings, &bypass).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = host;
+        false
+    }
+}
+pub fn https_builder(host: &str) -> Result<reqwest::ClientBuilder> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .https_only(true)
@@ -129,7 +144,7 @@ fn client(a: &App, base: &str) -> Result<reqwest::Client> {
             );
         }
     }
-    Ok(builder.build()?)
+    Ok(builder)
 }
 #[test]
 fn select_proxy() {
@@ -458,4 +473,16 @@ pub async fn send(a: &App, m: &Value, req: &Value, job: &mut Value) -> Result<re
         }
         return Ok(r);
     }
+}
+/// Fixed, non-generative provider call. No plugin URL, headers or upstream body.
+pub async fn credential_probe(a: &App, id: &str) -> Result<Value> {
+    let p = catalog::provider(a, id)?;
+    let base = address(&p)?;
+    let res = client(a, &base)?
+        .get(format!("{base}/models"))
+        .bearer_auth(key(&p)?)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?;
+    Ok(json!({"available":res.status().is_success()}))
 }

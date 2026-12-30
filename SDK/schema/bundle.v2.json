@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "manifest",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "manifest": {
+      "$ref": "plugin.v2.json"
+    },
+    "files": {
+      "type": "object",
+      "maxProperties": 256,
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "base64"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "base64": {
+                "type": "string",
+                "contentEncoding": "base64"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

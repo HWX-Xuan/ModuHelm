@@ -68,11 +68,11 @@ function mockModel() {
         res.end('data: [DONE]\n\n');
         return;
       }
-      if (scenario.includes('SCENARIO_DENY_WRITE')) {
+      if (scenario.includes('SCENARIO_DENY_WRITE') || scenario.includes('SCENARIO_NOT_LOADED')) {
         if (!tools.length) {
           send({ tool_calls: [call('call_deny', 'write_file', JSON.stringify({ path: 'denied.txt', content: 'must-not-write' }))] }, 'tool_calls');
         } else {
-          assert.match(toolText(tools.at(-1)), /PERMISSION_DENIED|PERMISSION_DENIED|denied/i);
+          assert.equal(JSON.parse(tools.at(-1).content).error.code, scenario.includes('SCENARIO_NOT_LOADED') ? 'TOOL_NOT_LOADED' : 'PERMISSION_DENIED');
           send({ content: '写入被权限拒绝，原文件未改变。' }); finishSse();
         }
         res.end('data: [DONE]\n\n'); return;
@@ -92,7 +92,7 @@ function mockModel() {
         if (!tools.length) {
           send({ tool_calls: [call('call_escape', 'write_file', JSON.stringify({ path: '../outside/escape.txt', content: 'bad' }))] }, 'tool_calls');
         } else {
-          assert.match(toolText(tools.at(-1)), /PATH_DENIED|PERMISSION_DENIED/);
+          assert.equal(JSON.parse(tools.at(-1).content).error.code, 'DENIED');
           send({ content: '越界路径被拒绝。' }); finishSse();
         }
         res.end('data: [DONE]\n\n'); return;
@@ -270,7 +270,10 @@ async function main() {
       session: 's-escape', model: model.id, mode: 'agent',
       permission: { mode: 'directory', directories: [work] },
       messages: [{ role: 'user', content: 'SCENARIO_ESCAPE' }]
-    }, 'deny directory escape');
+    }, 'directory escape requests approval', x=>x.state==='waiting_approval');
+    assert(!fs.existsSync(path.join(outside,'escape.txt')));
+    await call('/api/harness/approvals/'+r.pendingApproval,{decision:'deny'});
+    r=await wait(r.id,x=>x.state==='done','deny directory escape');
     assert.equal(r.state, 'done');
     assert.equal(r.steps.find(s => s.type === 'tool').status, 'denied');
     assert(!fs.existsSync(path.join(outside, 'escape.txt')), 'path escape must not create a file outside the root');
@@ -366,11 +369,19 @@ async function main() {
     assert.equal(r.state, 'done'); assert.equal(r.permission.mode, 'read');
     assert.equal(r.steps.find(s => s.type === 'tool').status, 'denied');
     r = await run({
+      session: 's-preset-directory', model: model.id, mode: 'preset', preset: 'builtin-survey',
+      permission: { mode: 'directory', directories: [work] },
+      messages: [{ role: 'user', content: 'SCENARIO_DENY_WRITE' }]
+    }, 'builtin read preset caps directory request');
+    assert.equal(r.state, 'done'); assert.equal(r.permission.mode, 'read');
+    assert.equal(r.steps.find(s => s.type === 'tool').status, 'denied');
+    r = await run({
       session: 's-preset-builtin', model: model.id, mode: 'preset', preset: 'builtin-survey',
       permission: { mode: 'full', directories: [work] },
-      messages: [{ role: 'user', content: 'SCENARIO_DENY_WRITE' }]
-    }, 'builtin read preset caps full request');
-    assert.equal(r.state, 'done'); assert.equal(r.permission.mode, 'read');
+      messages: [{ role: 'user', content: 'SCENARIO_NOT_LOADED' }]
+    }, 'full preserves permission but respects preset tool inventory');
+    assert.equal(r.state, 'done'); assert.equal(r.permission.mode, 'full');
+    assert(!fs.existsSync(path.join(work,'denied.txt')));
     assert.equal(r.steps.find(s => s.type === 'tool').status, 'denied');
     // 6c) Memory: manual CRUD, enabled toggle, edit/delete and strict per-session/per-directory scope.
     const memA = path.join(dir, 'mem-a'), memB = path.join(dir, 'mem-b');
@@ -445,8 +456,9 @@ async function main() {
         const pairs=mock.log.at(-1).messages.filter(m=>m.role==='tool')
         assert.deepEqual(pairs.map(m=>m.tool_call_id),['call_sleep','never_replay'])
         assert(pairs.every(m=>m.content.includes('UNKNOWN_AFTER_RESTART')))
-        assert.equal(resumed.steps.filter(s=>s.type==='tool').length,1)
-        assert.equal(resumed.steps.find(s=>s.type==='tool').status,'unknown')
+        // The executor prepares the full batch before the first side effect.
+        assert.deepEqual(resumed.steps.filter(s=>s.type==='tool').map(s=>[s.name,s.status]),
+          [['run_terminal','unknown'],['write_file','cancelled']])
         assert(!fs.existsSync(path.join(work,'replayed.txt')))
       }
     } finally { try { await core2.call('/api/exit', {}); } catch {} await pause(250); if (core2.proc.exitCode === null) core2.proc.kill(); }
