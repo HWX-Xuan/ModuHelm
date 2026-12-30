@@ -23,6 +23,13 @@ ModuHelm 把本机推理引擎、第三方云端模型、多轮 Agent、分支�
 
 <sub>由极其猫、龙娘、大肥鱼和能工智人一起开发。希望你能喜欢！目前优先支持 Windows，长期目标是跨平台。</sub>
 
+<p align="center">
+  <img src="docs/screenshots/workbench-overview.png" alt="ModuHelm 万象坞全景工作台与上下文管理" width="100%">
+</p>
+<p align="center">
+  <sub>全景工作台：左侧会话与置顶管理、中间对话分支与本地文件链接、右侧上下文 Token 分布及底部硬件监视器。<br>注：以下所有界面截图中的模型名称与示例内容均为展示效果，非真实模型或内置权重。</sub>
+</p>
+
 ## 快速开始
 
 1. 在 [GitHub Releases](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.4.5) 下载 `ModuHelm-0.4.5-Windows-x64.zip` 和 `ModuHelm-0.4.5-SHA256.txt`。在下载目录运行下面的 PowerShell 命令，将结果与清单中同名文件的 SHA-256 对照。
@@ -78,6 +85,20 @@ ModuHelm 把本机推理引擎、第三方云端模型、多轮 Agent、分支�
 | 后台系统通知 | 窗口未聚焦或停留在其他会话时，模型回复完成或请求工具授权会发送 Windows 系统通知，点击通知直接切回对应会话（可在 **设置 → 常规** 独立开关）。 |
 | 比较模型与停靠布局 | 切换到 **双模型对比**，左右会话分别选模型、调参数、保留草稿。轨迹、上下文、工具、统计与记忆面板均可绑定、拖动、停靠或弹出为原生独立子窗口。 |
 | 管理资源与音频制作 | 底部性能监视器实时追踪 CPU、内存、GPU 与显存；内置多角色配音、音色库、ASR 转写及音频时间线（支持波形定位、剪辑、标记与混音/分轨/SRT 导出）。 |
+
+### 界面一览
+
+<p align="center">
+  <img src="docs/screenshots/dual-compare.png" alt="双模型并排对比视图" width="100%">
+  <br>
+  <sub>双模型并排对比：本机推理与云端模型同屏对照输出，支持独立参数、思考耗时与 Token 统计</sub>
+</p>
+
+| 模型坞 · 本机与云端统一管理 | 音频制作工作台 · 配音与多轨时间线 |
+| :---: | :---: |
+| ![模型坞](docs/screenshots/model-dock.png) | ![音频制作工作台](docs/screenshots/audio-studio.png) |
+
+<sub>注：截图中的模型名称、参数与示例内容均为界面展示效果，非真实模型。</sub>
 
 音频功能需要另行准备兼容的 `voice-studio` Python 推理环境、相应权重及 FFmpeg。导入 SRT 配音时只取文字，按生成时长重算时间。单独转写的字幕为粗分段，精确同步前请人工核对。
 
