@@ -21,7 +21,7 @@ ModuHelm 把本机推理引擎、第三方云端模型、多轮 Agent、分支�
 
 桌面、CLI 与外部 Agent 共用一个本地核心。即使外部工具先启动了后台服务，你也可以随时打开桌面查看任务、调整参数和管理在线模型。
 
-<sub>由极其猫、龙娘、大肥鱼和能工智人一起开发。希望你能喜欢！目前优先支持 Windows，长期目标是跨平台。</sub>
+<sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，2-3个GPT Plus周额度，30% AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>
 
 <p align="center">
   <img src="docs/screenshots/workbench-overview.png" alt="ModuHelm 万象坞全景工作台与上下文管理" width="100%">
