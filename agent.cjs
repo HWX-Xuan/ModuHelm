@@ -54,13 +54,13 @@ async function management(port) {
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('无效的本机管理授权')
   return key
 }
-async function call(route, body) {
+async function call(route, body, managed = false) {
   if (!/^\/(api|v1)\/[a-zA-Z0-9/_-]+(?:\?[^#\s]*)?$/.test(route))
     throw Error('请输入 /api/ 或 /v1/ 路径')
   const r = await fetch(address + route, {
     redirect: 'error',
     headers: {
-      ...(body&&(route.startsWith('/api/harness/')||route==='/api/providers'||route==='/api/conversations')?{'X-ModuHelm-Management':await management(new URL(address).port)}:{}),
+      ...(managed ?{'X-ModuHelm-Management':await management(new URL(address).port)}:{}),
       Authorization: 'Bearer ' + token(),
       'Content-Type': 'application/json',
     },
@@ -72,7 +72,22 @@ async function call(route, body) {
   if (!r.ok) throw Error(JSON.stringify(value))
   return value
 }
+// Only named operations can acquire a pipe credential. No caller-supplied URL.
+const pluginTools = {
+  plugin_schema: ['schema', 'Read plugin schemas or a design topic.', {topic:{type:'string'}}, []],
+  plugin_validate: ['validate','Validate a static plugin bundle.',{bundle:{type:'object'}},['bundle']],
+  plugin_preview: ['preview','Inspect permissions and review the package digest.',{bundle:{type:'object'}},['bundle']],
+  plugin_propose: ['propose','Queue reviewed bytes for a human decision in the desktop. Does not install.',{bundle:{type:'object'},digest:{type:'string'}},['bundle','digest']],
+}
+async function pluginAction(name,args) {
+  if (!Object.hasOwn(pluginTools,name)) throw Error('未知插件操作')
+  const [op,,fields,required]=pluginTools[name]
+  if (!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).some(k=>!Object.hasOwn(fields,k)) ||
+      required.some(k=>!Object.hasOwn(args,k))) throw Error('需要 '+Object.keys(fields).join(', '))
+  return call('/api/plugin-dev/'+op,args,true)
+}
 const tools = [
+  ...Object.entries(pluginTools).map(([name,[,description,fields,required]])=>[name,description,fields,required]),
   [
     'state',
     'List registered models, voices, configuration and free GPU memory. Models with cloud=true send data to a provider and may incur charges. Choose one only with user approval.',
@@ -132,8 +147,8 @@ const tools = [
   ],
   [
     'harness_start',
-    'Start a persistent Harness run. body: {session, model, mode:ask|plan|agent|preset, prompt|messages, permission, preset, ...}. Returns run.id; poll harness_get or harness_events.',
-    { body: { type: 'object', additionalProperties: true } },
+    'Start a persistent Harness run. body: {session, model, mode:agent|preset, prompt|messages, permission:{mode:read|directory|custom|full}, preset, ...}. Returns run.id; poll harness_get or harness_events.',
+    { body: { type: 'object', properties:{mode:{enum:['agent','preset']},permission:{type:'object',properties:{mode:{enum:['read','directory','custom','full']}}}}, additionalProperties: true } },
     ['body'],
   ],
   [
@@ -162,8 +177,8 @@ const tools = [
   ],
   [
     'harness_approve',
-    'Resolve a pending Harness approval. Terminal escalation accepts allow_once or deny only. Other scopes also support allow_session.',
-    { id: { type: 'string' }, decision: { enum: ['allow_once', 'allow_session', 'deny'] } },
+    'Resolve a pending Harness approval. Terminal escalation, external tools and cross-workspace history accept allow_once or deny only. Use allow_session only for eligible file or directory scopes. A denial can include a note.',
+    { id: { type: 'string' }, decision: { enum: ['allow_once', 'allow_session', 'deny'] }, note: {type:'string'} },
     ['id', 'decision'],
   ],
   [
@@ -189,6 +204,7 @@ const tools = [
   },
 }))
 async function invoke(name, args) {
+  if (Object.hasOwn(pluginTools,name)) return pluginAction(name,args)
   const { id, job, policy } = args
   if (!['state', 'submit', 'harness_start'].includes(name) && !/^[a-z0-9-]+$/i.test(id || ''))
     throw Error('无效 ID')
@@ -205,21 +221,21 @@ async function invoke(name, args) {
     case 'unload':
       return call('/api/unload', { id })
     case 'harness_start':
-      return call('/api/harness/runs', args.body || {})
+      return call('/api/harness/runs', args.body || {}, true)
     case 'harness_get':
       return call('/api/harness/runs/' + id)
     case 'harness_events':
       return call('/api/harness/runs/' + id + '/events' + (args.after != null ? '?after=' + Number(args.after) : ''))
     case 'harness_stop':
-      return call('/api/harness/runs/' + id + '/cancel', {})
+      return call('/api/harness/runs/' + id + '/cancel', {}, true)
     case 'harness_resume':
-      return call('/api/harness/runs/' + id + '/resume', { confirm_unknown: args.confirm_unknown === true })
+      return call('/api/harness/runs/' + id + '/resume', { confirm_unknown: args.confirm_unknown === true }, true)
     case 'harness_approve':
-      return call('/api/harness/approvals/' + id, { decision: args.decision })
+      return call('/api/harness/approvals/' + id, { decision: args.decision, ...(args.decision==='deny'&&args.note?{note:args.note}:{}) }, true)
     case 'harness_inbox':
       if (args.action === 'queue' || args.action === 'steer')
-        return call('/api/harness/runs/' + id + '/messages', { kind: args.action, text: args.text || '' })
-      return call('/api/harness/runs/' + id + '/inbox', { action: args.action, itemId: args.itemId, text: args.text, direction: args.direction })
+        return call('/api/harness/runs/' + id + '/messages', { kind: args.action, text: args.text || '' }, true)
+      return call('/api/harness/runs/' + id + '/inbox', { action: args.action, itemId: args.itemId, text: args.text, direction: args.direction }, true)
     default:
       throw Error('未知工具')
   }
@@ -238,7 +254,7 @@ async function serve() {
         result = {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-  serverInfo: { name: 'moduhelm', version: '0.4.5' },
+          serverInfo: { name: 'moduhelm', version: '0.5.1' },
         }
       else if (method === 'ping') result = {}
       else if (method === 'tools/list') result = { tools }
@@ -280,13 +296,16 @@ async function main() {
   if (verb === 'mcp') return serve()
   if (verb === 'help')
     return console.log(
-      'node agent.cjs state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
+      'node agent.cjs state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
     )
   const read = (f) =>
     JSON.parse(
       fs.readFileSync(f === '-' ? 0 : f, 'utf8').replace(/^\uFEFF/, ''),
     )
   await ensure()
+  if (Object.hasOwn(pluginTools,verb))
+    return console.log(JSON.stringify(await pluginAction(verb,arg ? read(arg) : {}),null,2))
+  if (verb === 'harness_start') return console.log(JSON.stringify(await invoke(verb,{body:read(arg)}),null,2))
   if (verb === 'providers')
     return console.log(JSON.stringify(await call('/api/providers'), null, 2))
   if (verb === 'engines')
@@ -304,7 +323,8 @@ async function main() {
         )
   console.log(JSON.stringify(v, null, 2))
 }
-main().catch((err) => {
+module.exports = { pluginAction }
+if (require.main === module) main().catch((err) => {
   console.error(JSON.stringify({ error: err.message }))
   process.exitCode = 1
 })

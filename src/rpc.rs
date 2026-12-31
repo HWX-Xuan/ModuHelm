@@ -151,7 +151,7 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
         0
     });
     if res.is_none() && p["pendingActivation"] == true && p["previous"].is_object() {
-        plugins::save(a, &p["previous"], "autoRollback", &mut map)?;
+        plugins::save(a, &updates::rollback(&p)?, "autoRollback", &mut map)?;
         bail!("新版本工具激活失败，已回滚")
     }
     if res.is_some() {

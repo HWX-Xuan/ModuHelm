@@ -1,5 +1,7 @@
 # ModuHelm v0.5.0 security boundaries
 
+> Stage A candidate for 0.5.1. The executable still reports 0.5.0. These changes do not apply to earlier 0.5.0 binaries.
+
 [简体中文](SECURITY.md) · [Architecture](ARCHITECTURE.en.md) · [Runtime flows](RUNTIME.en.md) · [Plugin permissions](../SDK/docs/PLUGIN-API.en.md) · [Future trust policy](VISION.en.md)
 
 This guide describes Windows x64 behavior based on source review. It makes no claim of independent penetration testing.
@@ -22,11 +24,11 @@ This guide describes Windows x64 behavior based on source review. It makes no cl
 | Scoped client | Issued `Bearer <id>.<secret>` | Own identity, scoped events and allowed plugin, job or run summaries. Session scopes constrain events |
 | Plugin page | Random instance held by its host page | Bridge methods checked against the current instance, digest, status and grants |
 
-[Routes](../src/routes.rs) check Origin when supplied. Management checks depend on the route and action. Provider open and reload require the extra header. Harness cancellation and memory operations do not share that same check.
+[Routes](../src/routes.rs) check Origin when supplied. Management checks depend on the route and action. Provider open and reload require the extra header. All Harness POST requests require the management header, including cancellation, approvals and memory or preset writes and deletions. Missing management authority returns 403.
 
 A trusted local client under the same user and meeting integrity requirements can obtain the Core's management credential from `\\.\pipe\ModuHelm-admin-<port>`. The pipe rejects remote clients. Possession of a management credential does not prove that a person approved an action.
 
-The host initializes trusted windows. After the initial `__mhAuthorize` function is removed, the page still retains management capability through `__mhAdmin`. The bearer may remain in sessionStorage. Keep secrets out of plugin frames, model prompts, shell arguments, logs and screenshots. The standard JSON success helper uses `no-store`. Some error paths lack that header.
+The host initializes trusted windows. After the initial `__mhAuthorize` function is removed, the page still retains management capability through `__mhAdmin`. The bearer may remain in sessionStorage. Keep secrets out of plugin frames, model prompts, shell arguments, logs and screenshots. Standard JSON success and error responses carry `Cache-Control: no-store`.
 
 ## 3. Storage and networking
 
@@ -42,9 +44,9 @@ Installation validates static files without npm installation scripts. A network 
 | Operation | Current behavior |
 | --- | --- |
 | New install or direct `update` | Creates a disabled record. Review trust and grants again |
-| `update.check` and `update.apply` | Checks the feed, versions and digests. An untrusted source or added permissions require confirmation. Carries forward enablement and applicable grants, can add confirmed ordinary grants, and transfers existing execution trust to the new digest. Check workspace grants separately |
+| `update.check` and `update.apply` | Confirm even trusted feeds and match both digests. Like direct updates, a new unsigned digest starts disabled without execution trust or permissions. Grant permissions separately |
 | Manual `rollback` | Restores one snapshot, disables it and clears execution trust, ordinary grants and workspace grants |
-| Activation failure | While `pendingActivation` holds, explicit failure or certain tool process failures may restore the old snapshot. Some MCP business errors do not trigger rollback |
+| Activation failure | While `pendingActivation` holds, explicit failure or certain tool process failures may restore the old snapshot disabled, without grants or trust. Some MCP business errors do not trigger rollback |
 | Development changes | Reload checks the directory and content. Recheck authorization and trust after changes. Invalid directories can cause deactivation |
 
 Read back `enabled`, `trusted`, `grants` and workspace permissions. Source trust, code execution trust and data access are separate. See [plugins.rs](../src/plugins.rs) and [updates.rs](../src/updates.rs).
@@ -61,14 +63,19 @@ Desktop widgets require their own permission. Detaching a panel follows a separa
 
 The API defaults to read permission when omitted. Desktop Agent sessions commonly select directory permission. Custom mode selects capabilities. A preset cannot grant additional access on its own. Explicit full permission can bypass tool approvals, run commands and install plugins directly. Plugin execution and workspace privacy requirements still apply.
 
-- File tools resolve paths against authorized roots and approved exceptions. Restricted terminals use Low IL, `WRITE_RESTRICTED`, environment filtering and a Job Object. Temporary external directory grants depend on existing ACLs and OS conditions. The shared `sandbox-tmp` directory is unsuitable for secrets.
-- Without an eligible grant root, terminal escalation, external plugin tools and cross-workspace search require a single decision. The backend can reject a session grant even when a UI offers it. Check for partial effects before approving another attempt.
-- **Temporary images.** [Path resolution](../src/harness/policy.rs) adds `imageDir` after selecting either read or write roots. Runs with write tools cannot rely on that directory being read-only. Cleanup depends on lifecycle events such as startup and session removal.
+- Restricted terminals limit writes only. Reads and network access remain unisolated. They use Low IL, WRITE_RESTRICTED, a filtered environment, private scratch space and a Job Object. Only configured writable workspaces get write SIDs. Read mode disables the terminal. Custom terminal access without write permission gets no workspace write SID.
+- One security update adds the capability, denies Everyone FILE_DELETE_CHILD on directories only and applies an inheritable Low NW label. Other Low processes under the same user may gain access during execution. Full-control directory opens may fail. The last user in one Core removes temporary ACEs and attempts to restore the original label. Crashes, concurrent hosts, moved files, hard links and blocked inheritance can prevent complete recovery. Volume roots, system folders, the user profile root, the private home and their ancestors are excluded.
+- **Observed exception 04c**. Windows PowerShell initialization on the test machine requires Everyone in the restricting list. A Low directory writable by Everyone can still be written outside the workspace. Do not rely on this boundary for hostile code. Authenticated Users, INTERACTIVE and LOCAL are absent from the restricting list.
+- Without an eligible grant root, terminal escalation, external plugin tools and cross-workspace search require a single decision. Search cards show scope and query. Session file grants cover only the exact canonical file, with separate read and write access. They never extend terminal ACLs. Directory browsing can be granted separately for read access except on protected broad roots. Check for partial effects before approving another attempt.
+- The model must explicitly send escalate_to=full and a nonblank reason. No prior failure is required. The card shows the command, working directory, reason and last matching restricted exitCode in this run when available. A full execution has no read, write or network isolation. The host retains stderr lines and the process exit code subject to output limits. PowerShell diagnostic hints cannot initiate approvals. A denial may include a note.
+- **Temporary images.** Only reads in this session gain automatic access to `imageDir` across turns. Built-in tools deny access to the private home even in full mode or through an ancestor. Only the default workspace and this session’s read-only images are exceptions. Image writes, parent paths and other sessions are blocked. Images are separate from terminal scratch space. Cleanup runs on deletion, orderly exit and startup expiry.
 
 ## 6. Recovery and platform work
 
 Cancellation and revocation cannot undo completed writes, charges or disclosures. Check uncertain effects before resuming interrupted runs.
 
-Starting a fresh Core with `--safe-mode` blocks activation, tool use and development watches. A desktop may attach to an existing service and recovery launches may omit the flag. Verify `safeMode` on the serving Core. Safe mode preserves stored configuration.
+A fresh Core with `--safe-mode` blocks activation, tool use and development watches while retaining settings. Check the serving Core’s `safeMode` via status, state or plugin list. An attached desktop preserves the mode during crash recovery. A safe launch refuses attachment to a normal Core and records the reason in startup.log. Finish tasks and exit that Core before restarting.
 
 Future platforms need separately validated credential protection, private storage, process isolation, local caller authentication and process-tree cleanup. Linux keyrings, file modes, namespaces, Unix sockets and cgroups have different semantics from Windows primitives. These remain candidates for future ports.
+
+Generic CLI requests use bearer only. Named local plugin authoring commands accept static bundles and can request desktop confirmation. They cannot approve proposals.

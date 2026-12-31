@@ -229,8 +229,12 @@ try {
  assert.deepEqual((await runTool()).result,{lines:2,characters:6})
  spec.version='1.0.3'
  toolDigest=await installTool("[IO.File]::WriteAllText((Join-Path $env:TEMP 'test-pid'), [string]$PID); Start-Sleep -Seconds 30",'update')
- const inflight=runTool(400),marker=path.join(dir,'sandbox-tmp','test-pid')
- for(let i=0;i<80&&!fs.existsSync(marker);i++)await pause(100)
+ const inflight=runTool(400)
+ let marker
+ for(let i=0;i<80&&!marker;i++){
+   marker=fs.readdirSync(dir).filter(n=>n.startsWith('terminal-')).map(n=>path.join(dir,n,'test-pid')).find(f=>fs.existsSync(f)&&fs.statSync(f).size)
+   if(!marker)await pause(100)
+ }
  const pid=Number(fs.readFileSync(marker,'utf8'))
  assert(pid>0)
  await tools('revoke',{digest:toolDigest,permissions:['tools.execute']})
@@ -240,6 +244,12 @@ try {
  assert(!alive(),'revoked child still alive')
  spec.version='1.0.4'
  toolDigest=await installTool('exit 7','update')
+ await runTool(400)
+ const restored=await tools('get')
+ assert.equal(restored.manifest.version,'1.0.3')
+ assert(!restored.enabled&&!restored.trusted&&!restored.grants.length)
+ toolDigest=await installTool('exit 7','update')
+ await tools('activation.result',{digest:toolDigest,ok:true})
  for(let i=0;i<3;i++)await runTool(400)
  const quarantined=await tools('get')
  assert.equal(quarantined.failures,3);assert.equal(quarantined.enabled,false)

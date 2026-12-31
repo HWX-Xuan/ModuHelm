@@ -23,6 +23,10 @@ function dropdown(id,anchor,body,label){
  layer.hidden=false
  layer.innerHTML=`<section class="quickBox ${id}" aria-label="${label}" role="region">${body}</section>`
  locateQuick();requestAnimationFrame(locateQuick)
+ if(['agentModes','harnessPerm'].includes(id)){
+  const rows=layer.querySelectorAll('.harnessMenuItem')
+  ;([...rows].find(row=>row.classList.contains('sel'))||rows[0])?.focus({preventScroll:true})
+ }
  return true
 }
 function locateQuick(){
@@ -69,7 +73,17 @@ function bindQuick(doc){
  doc.addEventListener('contextmenu',()=>{clearTimeout(pickTimer);pendingChoice=null},true)
  doc.addEventListener('keydown',e=>{
    if(e.ctrlKey&&['l','p'].includes(e.key.toLowerCase()))returnFocus7=doc.activeElement
+   if(e.isComposing)return
    if(e.key==='Escape')cancelLoadClick()
+   if(!quickAnchor && ['ArrowDown','ArrowUp'].includes(e.key)&&e.target.matches('[data-a=agentModes],[data-a=harnessPerm]')){
+    e.preventDefault();e.stopImmediatePropagation();e.target.click();return
+   }
+   if(quickAnchor && ['agentModes','harnessPerm'].includes(popup)&&['Tab','Home','End'].includes(e.key)){
+    const rows=[...layer.querySelectorAll('button:not(:disabled)')]
+    const n=rows.length,i=rows.indexOf(doc.activeElement)
+    rows[e.key==='Home'?0:e.key==='End'?n-1:(i+(e.shiftKey?-1:1)+n)%n]?.focus()
+    e.preventDefault();e.stopImmediatePropagation();return
+   }
    if(!quickAnchor)return
    if(!e.isComposing&&['agentModes','harnessPerm','sessionMore','tools','tabList'].includes(popup)&&['ArrowUp','ArrowDown'].includes(e.key)){
     const rows=[...layer.querySelectorAll('button:not(:disabled)')],i=rows.indexOf(doc.activeElement)

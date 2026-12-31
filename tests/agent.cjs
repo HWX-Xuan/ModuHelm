@@ -4,7 +4,7 @@ const path = require('node:path')
 const env = {
   ...process.env,
   MODUHELM_HOME: path.resolve('.smoke-cli-' + Date.now()),
-  MODUHELM_PORT: '20864',
+  MODUHELM_PORT: '',
 }
 const run = (args, input) =>
   execFileSync(
@@ -13,6 +13,7 @@ const run = (args, input) =>
     { encoding: 'utf8', windowsHide: true, env, input, timeout: 25000 },
   )
 async function main() {
+  env.MODUHELM_PORT = String((await require('./ports.cjs')(1))[0])
   const result = JSON.parse(run(['state']))
   assert.equal(result.root, env.MODUHELM_HOME)
   try {
@@ -33,9 +34,9 @@ async function main() {
       .map((line) => JSON.parse(line))
     assert.equal(init.result.serverInfo.version, require('../tauri.conf.json').version)
     assert.equal(result.version, init.result.serverInfo.version)
-    assert.equal(tools.result.tools.length, 13)
+    assert.equal(tools.result.tools.length, 17)
     const toolNames = tools.result.tools.map((t) => t.name)
-    for (const n of ['harness_start', 'harness_get', 'harness_events', 'harness_stop', 'harness_resume', 'harness_approve', 'harness_inbox']) assert.ok(toolNames.includes(n), 'missing MCP tool ' + n)
+    for (const n of ['plugin_schema','plugin_validate','plugin_preview','plugin_propose','harness_start', 'harness_get', 'harness_events', 'harness_stop', 'harness_resume', 'harness_approve', 'harness_inbox']) assert.ok(toolNames.includes(n), 'missing MCP tool ' + n)
     assert.equal(JSON.parse(reply.result.content[0].text).root, result.root)
     const engines = JSON.parse(run(['engines']))
     assert.ok(Array.isArray(engines.engines) && Array.isArray(engines.candidates))
@@ -46,6 +47,8 @@ async function main() {
  assert.ok(caps.api.includes('POST /api/models/delete-plan'))
  assert.ok(caps.api.includes('POST /api/models/delete'))
  assert.equal(caps.version, 3)
+ assert.deepEqual(caps.agent.actions.map(a=>a.name).sort(),toolNames.sort())
+ assert.equal(caps.appVersion,result.version)
     assert.deepEqual(JSON.parse(run(['show'])), { ok: true })
     console.log(
       'Agent auto-start, CLI state, MCP initialize, tools/list and tools/call passed',

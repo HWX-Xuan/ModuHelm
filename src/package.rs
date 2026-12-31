@@ -44,7 +44,12 @@ fn kind(v: &Value) -> &'static str {
 pub struct Errors(pub Vec<Value>);
 impl Errors {
     pub fn issue(&mut self, code: &str, path: &str, expected: &str, actual: &str, allowed: Value) {
-        self.0.push(json!({"code":code,"path":path,"expected":expected,"actual":actual,"allowed":allowed,"hint":format!("请使用 {expected}")}));
+        let hint = if path == "$.manifest.contributions.widgets" {
+            "将 widgets 改为 widget，挂件使用 widget: true".to_string()
+        } else {
+            format!("请使用 {expected}")
+        };
+        self.0.push(json!({"code":code,"path":path,"expected":expected,"actual":actual,"allowed":allowed,"hint":hint}));
     }
     pub fn check(&mut self, ok: bool, path: &str, expected: &str, v: &Value) {
         if !ok {
@@ -419,13 +424,18 @@ pub fn preview(a: &App, b: &Value) -> Result<Value> {
         .unwrap_or_default();
     let next = m["permissions"].as_array().unwrap();
     Ok(
-        json!({"manifest":m,"digest":digest,"installed":old.is_object(),"added":next.iter().filter(|v|!prev.contains(v)).collect::<Vec<_>>(),"removed":prev.iter().filter(|v|!next.contains(v)).collect::<Vec<_>>(),"resetsAuthorization":old.is_object()&&old["digest"]!=digest}),
+        json!({"manifest":m,"digest":digest,"installed":old.is_object(),"currentDigest":old["digest"],"needsConfirmation":old.is_object()&&old["digest"]!=digest,"added":next.iter().filter(|v|!prev.contains(v)).collect::<Vec<_>>(),"removed":prev.iter().filter(|v|!next.contains(v)).collect::<Vec<_>>(),"resetsAuthorization":old.is_object()&&old["digest"]!=digest}),
     )
 }
 #[test]
 fn strict_envelope() {
     let mut b = template("demo", "Demo");
     assert!(validate(&b).is_ok());
+    let mut wrong = b.clone();
+    wrong["manifest"]["contributions"]["widgets"] = json!(true);
+    assert!(diagnostics(&wrong)
+        .iter()
+        .any(|e| s(e, "hint").contains("将 widgets 改为 widget")));
     b["files"]["../token"] = json!("x");
     assert!(validate(&b).is_err());
     b = template("bad.name", "Demo");

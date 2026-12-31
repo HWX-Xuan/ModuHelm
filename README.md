@@ -6,12 +6,12 @@
 
 <p align="center">
   把你的模型、工具和 Agent 放进同一个工作台<br>
-  <strong>Windows x64 · v0.5.0 · MIT</strong>
+  <strong>Windows x64 · v0.5.1 · MIT</strong>
 </p>
 
 <p align="center">
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0">下载</a> ·
+  <a href="https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.1">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="AGENT-API.md">外部 Agent</a> ·
   <a href="SDK/START-HERE.md">SDK</a> ·
@@ -32,10 +32,10 @@
 
 ## 快速开始
 
-1. 从 [v0.5.0 发布页](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0) 下载 Windows x64 ZIP 和同版本的 SHA-256 清单。用 PowerShell 计算文件摘要，与清单中的 ZIP 条目核对。
+1. 从 [v0.5.1 发布页](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.1) 下载 Windows x64 ZIP 和同版本的 SHA-256 清单。用 PowerShell 计算文件摘要，与清单中的 ZIP 条目核对。
 
    ```powershell
-   Get-FileHash .\ModuHelm-0.5.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\ModuHelm-0.5.1-Windows-x64.zip -Algorithm SHA256
    ```
 
 2. 完整解压并打开 **ModuHelm.exe**。需要 WebView2 Runtime。日常桌面使用无需 Node.js。便携包未代码签名，不含模型权重、推理引擎或 FFmpeg。
@@ -112,7 +112,7 @@ node .\agent.cjs show
 | 如何创建、授权和分发插件 | [插件 API](SDK/docs/PLUGIN-API.md) · [v2 契约](SDK/docs/BACKEND-V2.md) · [权限](SDK/docs/PERMISSIONS.md) · [目录与更新](SDK/docs/PLUGIN-CATALOG.md) |
 | 如何开发插件 UI | [槽位](SDK/docs/UI-SLOTS.md) · [Bridge](SDK/docs/UI-BRIDGE.md) · [宿主环境](SDK/docs/HOST-ENV.md) · [UI Kit](SDK/docs/UI-KIT.md) · [组件示例](docs/ui/index.html) |
 
-上表中的 `docs/` 和截图位于源码仓库。已发布的 v0.5.0 便携包包含 `AGENT-API.md` 和 `SDK/`。可在[项目仓库](https://github.com/HWX-Xuan/ModuHelm)查阅其他资料，注意核对所在版本。
+上表中的 `docs/` 架构文档与截图位于源码仓库。已发布的 v0.5.1 便携包已随附中英文 `README`、`AGENT-API`、`SDK/` 与 `docs/ui/` 官方组件设计规范展厅。可在[项目仓库](https://github.com/HWX-Xuan/ModuHelm)查阅其余资料，注意核对所在版本。
 
 ### 从源码构建
 
@@ -138,6 +138,6 @@ cargo build --release --locked
 
 代码采用 [MIT 许可证](LICENSE)，便携包中的 `THIRD_PARTY.txt` 列出第三方依赖声明；另行安装的引擎、模型权重、插件与音频工具适用其各自许可。
 
-[v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
+[v0.5.1 更新日志](CHANGELOG-0.5.1.md) · [v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
 
 <sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，3-4个GPT Plus周额度，60% Google AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>

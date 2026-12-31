@@ -37,7 +37,7 @@ For interactive examples see [hello-plugin](../examples/hello-plugin/plugin.json
 
 **Internal agent.** Use the `builtin-plugin-creator` preset with an explicit permission selection. The built-in `plugin_get_schema`, `plugin_validate` and `plugin_install_preview` tools can produce an installation proposal. Full permission also allows direct installation. These tool names belong to the internal Harness. An external MCP client does not automatically receive them.
 
-**External author.** You can prepare the bundle from the SDK alone. Host validation and management routes require both a local bearer and `X-ModuHelm-Management`. See the [client guide](../../AGENT-API.en.md). The generic `agent.cjs request` command in this release does not attach the second header for plugin routes. Use a trusted client or the desktop. Keep all host credentials and instance secrets out of generated plugin pages.
+**External author.** You can prepare the bundle from the SDK alone. Host validation and management routes require both a local bearer and `X-ModuHelm-Management`. See the [client guide](../../AGENT-API.en.md). The generic `agent.cjs request` command in this release does not attach the second header for plugin routes. Use plugin_schema, plugin_validate, plugin_preview and plugin_propose from the CLI, MCP or SDK. Keep all host credentials and instance secrets out of generated plugin pages.
 
 ## 3. Validate, preview and verify
 
@@ -52,7 +52,7 @@ For interactive examples see [hello-plugin](../examples/hello-plugin/plugin.json
 | Enable | `enable` with the ID | Read `GET /api/plugins` to verify enablement, availability and current digest |
 | Inspect | `activate` for a UI, or an authorized tool test | Verify the actual output. Check `logs` and `errors` as untrusted data |
 
-For an internal proposal, the event `plugin.install.requested` carries a proposal ID. Retrieve it with `proposal.get`. Confirm the exact digest with `proposal.confirm` or reject via `proposal.reject`. Proposals are single-use, expire after ten minutes and are kept in memory. Model text cannot stand in for an approval. Recheck installation, grants and activation separately.
+For an internal or external proposal, the event `plugin.install.requested` carries a proposal ID. Retrieve it with `proposal.get`. Confirm the exact digest with `proposal.confirm` or reject via `proposal.reject`. Proposals are single-use, expire after ten minutes and are kept in memory. Model text cannot stand in for an approval. Recheck installation, grants and activation separately.
 
 ## 4. UI and data access
 
@@ -95,7 +95,7 @@ The Windows process restrictions constrain writes. General file reads and networ
 
 A host may accept a plugin ID, GitHub repository, HTTPS bundle URL or absolute development directory. A network preview returns a single-use `previewId` and digest. Confirm with `remote.install` and the same values, or use `remote.cancel`. Network previews expire after ten minutes. Installation consumes cached package content. A local directory is checked again. A matching download SHA-256 verifies expected bytes. The installed snapshot digest identifies parsed package content. Neither proves publisher identity.
 
-Direct `update` and manual `rollback` disable the result and reset trust and grants. Feed-based `update.check` and `update.apply` behave differently. Check the current digest, target digest and added permissions. Confirmation is needed for an untrusted source or added permissions. Feed updates may preserve enablement and compatible grants and transfer execution trust to the new digest. Recheck workspace permissions. Publisher signing remains planned.
+Both update paths and both rollback paths disable the plugin and clear trust and grants. Confirm the current digest, new digest and added permissions before applying an unsigned feed update. Publisher signing remains planned.
 
 While activation is pending, a reported failure or certain process failures can restore the previous snapshot. Do not assume an MCP application error triggers rollback. Disable or revoke to invalidate old instances. Uninstall retains private plugin data. A new installation receives a separate store.
 

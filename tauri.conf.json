@@ -1,6 +1,6 @@
 {
   "productName": "ModuHelm",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "identifier": "dev.moduhelm.console",
   "build": { "frontendDist": "dist" },
   "app": { "windows": [], "security": { "capabilities": [] } },

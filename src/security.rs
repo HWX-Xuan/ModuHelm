@@ -327,3 +327,254 @@ pub fn inject(w: &tauri::WebviewWindow, base: &str) {
         }
     }
 }
+
+// All comparisons are on resolved local paths. Only the default workspace is
+// eligible below the private home. Never propagate a label onto a broad root.
+pub fn check_grant_root(dir: &Path, home: &Path) -> Result<()> {
+    let clean = |p: &Path| -> Result<PathBuf> {
+        let p = p.canonicalize()?;
+        let s = p.to_str().context("目录路径编码无效")?;
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        ensure!(s.as_bytes().get(1) == Some(&b':'), "仅支持本机卷工作区");
+        Ok(PathBuf::from(s.to_lowercase()))
+    };
+    let d = clean(dir)?;
+    let h = clean(home)?;
+    ensure!(
+        d.parent().is_some()
+            && !h.starts_with(&d)
+            && (!d.starts_with(&h) || d.starts_with(h.join("workspace"))),
+        "禁止授权卷根、应用私有目录或其上级"
+    );
+    for key in [
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "PUBLIC",
+    ] {
+        let Some(raw) = std::env::var_os(key) else {
+            continue;
+        };
+        let path = PathBuf::from(raw);
+        if !path.try_exists()? {
+            continue;
+        }
+        let p = clean(&path)?;
+        let system = matches!(
+            key,
+            "SystemRoot" | "ProgramFiles" | "ProgramFiles(x86)" | "ProgramW6432" | "ProgramData"
+        );
+        ensure!(
+            !p.starts_with(&d) && !(system && d.starts_with(&p)),
+            "禁止为系统目录、用户主目录或其上级授权"
+        );
+    }
+    Ok(())
+}
+
+pub fn check_single_link(path: &Path) -> Result<()> {
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
+        check(GetFileInformationByHandle(f.as_raw_handle(), &mut info))?;
+        ensure!(
+            info.nNumberOfLinks == 1 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "PRIVATE_PATH: 不支持多重硬链接或重解析文件"
+        );
+    }
+    Ok(())
+}
+
+// Serialize a read/merge/apply per host. The same root can be in use by several
+// jobs. Keep the deny and the original mandatory label until the last release.
+struct WorkspaceGrant {
+    path: PathBuf,
+    file: fs::File,
+    sid: String,
+    users: usize,
+    original_label: Vec<Vec<u32>>,
+    added_deny: bool,
+}
+static GRANTS: std::sync::Mutex<Vec<WorkspaceGrant>> = std::sync::Mutex::new(Vec::new());
+
+unsafe fn copy_aces(acl: *const ACL) -> Result<Vec<Vec<u32>>> {
+    if acl.is_null() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for i in 0..(*acl).AceCount {
+        let mut ace = null_mut();
+        check(GetAce(acl, i.into(), &mut ace))?;
+        let len = (*ace.cast::<ACE_HEADER>()).AceSize as usize;
+        ensure!(len >= 4 && len % 4 == 0, "无效的 ACE 长度");
+        entries.push(std::slice::from_raw_parts(ace.cast::<u32>(), len / 4).to_vec());
+    }
+    Ok(entries)
+}
+fn pack_acl(entries: &[Vec<u32>], revision: u32) -> Result<Vec<u32>> {
+    let n = size_of::<ACL>() + entries.iter().map(|a| a.len() * 4).sum::<usize>();
+    ensure!(n <= u16::MAX as usize, "工作区 ACL 空间不足");
+    let mut buf = vec![0u32; n / 4];
+    unsafe {
+        let acl = buf.as_mut_ptr().cast();
+        check(InitializeAcl(acl, n as u32, revision))?;
+        for entry in entries {
+            check(AddAce(
+                acl,
+                revision,
+                u32::MAX,
+                entry.as_ptr().cast(),
+                (entry.len() * 4) as u32,
+            ))?;
+        }
+    }
+    Ok(buf)
+}
+impl WorkspaceGrant {
+    fn apply(&mut self, add: bool) -> Result<()> {
+        // Reuse the private directory template's directory-only deny, capability
+        // allow and mandatory label. Never copy its user/SYSTEM grants or flags.
+        let template = descriptor(true, true, Some(&self.sid))?;
+        unsafe {
+            let h = self.file.as_raw_handle();
+            let (mut dacl, mut label, mut sd) = (null_mut(), null_mut(), null_mut());
+            let rc = GetSecurityInfo(
+                h,
+                SE_FILE_OBJECT,
+                INFO,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                &mut label,
+                &mut sd,
+            );
+            ensure!(rc == 0, "读取工作区 ACL 与标签失败 {rc}");
+            let _sd = Local(sd);
+            ensure!(!dacl.is_null(), "不支持空 DACL");
+            let mut entries = copy_aces(dacl)?;
+            let (mut present, mut defaulted, mut d, mut l) = (0, 0, null_mut(), null_mut());
+            check(GetSecurityDescriptorDacl(
+                template.0,
+                &mut present,
+                &mut d,
+                &mut defaulted,
+            ))?;
+            check(GetSecurityDescriptorSacl(
+                template.0,
+                &mut present,
+                &mut l,
+                &mut defaulted,
+            ))?;
+            let bits = copy_aces(d)?;
+            ensure!(bits.len() == 4 && !l.is_null(), "工作区权限模板不完整");
+            let (deny, allow) = (&bits[0], &bits[3]);
+            let low = copy_aces(l)?;
+            let current = copy_aces(label)?;
+            let mut info = INFO;
+            if add {
+                self.original_label = current;
+                self.added_deny = !entries.contains(deny);
+                if self.added_deny {
+                    entries.insert(0, deny.clone())
+                }
+                let index = entries
+                    .iter()
+                    .position(|e| e[0] & 0x1000 != 0)
+                    .unwrap_or(entries.len());
+                entries.insert(index, allow.clone());
+            } else {
+                entries.retain(|e| e != allow);
+                if self.added_deny {
+                    if let Some(i) = entries.iter().position(|e| e == deny) {
+                        entries.remove(i);
+                    }
+                }
+                // Preserve an independent policy change made during the command.
+                if current != low {
+                    info = DACL_SECURITY_INFORMATION;
+                }
+            }
+            let mut merged = pack_acl(&entries, (*dacl).AclRevision as u32)?;
+            let mut labels = pack_acl(if add { &low } else { &self.original_label }, ACL_REVISION)?;
+            let rc = SetSecurityInfo(
+                h,
+                SE_FILE_OBJECT,
+                info,
+                null_mut(),
+                null_mut(),
+                merged.as_mut_ptr().cast(),
+                labels.as_mut_ptr().cast(),
+            );
+            ensure!(rc == 0, "写入工作区 ACL 与完整性标签失败 {rc}");
+        }
+        Ok(())
+    }
+}
+pub struct WorkspaceLease(pub String);
+impl WorkspaceLease {
+    pub fn acquire(path: &Path, home: &Path, sid: String) -> Result<Self> {
+        let mut grants = GRANTS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("工作区 ACL 锁不可用"))?;
+        check_grant_root(path, home)?;
+        let key = path.canonicalize()?;
+        if let Some(grant) = grants.iter_mut().find(|g| g.path == key) {
+            grant.users += 1;
+            return Ok(Self(grant.sid.clone()));
+        }
+        let (_pin, id) = pin_directory(path)?;
+        let file = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let mut meta: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+        unsafe {
+            check(GetFileInformationByHandle(file.as_raw_handle(), &mut meta))?;
+        }
+        ensure!(
+            path.canonicalize()? == key
+                && meta.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && id
+                    == format!(
+                        "{:08x}{:08x}{:08x}",
+                        meta.dwVolumeSerialNumber, meta.nFileIndexHigh, meta.nFileIndexLow
+                    ),
+            "工作区身份变化"
+        );
+        check_grant_root(path, home)?;
+        let mut grant = WorkspaceGrant {
+            path: key,
+            file,
+            sid: sid.clone(),
+            users: 1,
+            original_label: Vec::new(),
+            added_deny: false,
+        };
+        grant.apply(true)?;
+        grants.push(grant);
+        Ok(Self(sid))
+    }
+}
+impl Drop for WorkspaceLease {
+    fn drop(&mut self) {
+        let mut grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = grants.iter().position(|g| g.sid == self.0) {
+            grants[i].users -= 1;
+            if grants[i].users == 0 {
+                let mut grant = grants.swap_remove(i);
+                if let Err(e) = grant.apply(false) {
+                    eprintln!("工作区权限回收失败 {e}")
+                }
+            }
+        }
+    }
+}

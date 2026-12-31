@@ -1,20 +1,27 @@
 # ModuHelm 万象坞 · 外部 Agent 接入（v0.5.0）
 
+> 本文对应 0.5.1 Stage A 候选构建，程序仍显示 0.5.0。旧版 0.5.0 发布包不含本轮修复。
+
 [English integration guide](AGENT-API.en.md)
 
-> 初次使用先读 [SDK 入口](SDK/START-HERE.md)。下文保留按版本累积的接口说明，历史变更和示例不构成当前能力全集。`GET /api/state` 可查看程序版本。`GET /api/capabilities` 枚举部分能力，SDK Schema 和 MCP 初始化版本可能滞后。核对实际路由、身份和结果后再报告成功。
+> 初次使用先读 [SDK 入口](SDK/START-HERE.md)。下文保留按版本累积的接口说明，历史变更和示例不构成当前能力全集。`GET /api/state` 可查看程序版本。`GET /api/capabilities` 枚举部分能力，MCP 服务版本对应本包程序版本，Schema 单独编号。核对实际路由、身份和结果后再报告成功。
 
 | 任务 | 推荐入口 | 限制 |
 | --- | --- | --- |
 | 查询环境 | `node agent.cjs request /api/capabilities`、`node agent.cjs state` | 可按需启动后台服务。输出含本机信息，不要原样公开 |
 | 登记模型 | [适配器指南](SDK/START-HERE.md)及 `SDK/moduhelm.mjs` | 先确认 Core 已运行。按模型和引擎 ID 核对，避免同名误配。登记后另验真实推理 |
 | 提交和跟踪 | `/api/jobs` 或 [Harness 运行](#v040-harness) | 运行可包含多个内部作业。普通聊天不执行工具。审批必须尊重实际授权 |
-| 编写插件 | [插件接口](SDK/docs/PLUGIN-API.md)与 [v2 契约](SDK/docs/BACKEND-V2.md) | 可直接阅读随包 Schema 和示例。管理端校验需专门授权，当前 CLI 通用请求未覆盖 |
+| 编写插件 | [插件接口](SDK/docs/PLUGIN-API.md)与 [v2 契约](SDK/docs/BACKEND-V2.md) | 可直接阅读随包 Schema 和示例。使用具名插件命令，确认留在可信桌面 |
 | 检查插件结果 | 管理端 `GET /api/plugins`，按需查看日志和错误 | 分别核对内容、授权、启用与实例状态。不能根据安装请求成功推断所有后续步骤成功 |
 
 ## 开放扩展开发接口
 
-[插件管理](SDK/docs/PLUGIN-API.md)与 [事件](SDK/docs/EVENTS.md)面向客户端。[UI Bridge](SDK/docs/UI-BRIDGE.md)由可信宿主代持实例凭据。`plugin_get_schema`、`plugin_validate`、`plugin_install_preview` 属于内置 Harness 创造工具，外部 MCP 工具表没有自动暴露这些名称。外部作者可使用随包资料和管理 API，或授权启动内置创造预设。不要把 Bearer、管理密钥或实例密钥交给插件网页。
+[插件管理](SDK/docs/PLUGIN-API.md)和 [事件](SDK/docs/EVENTS.md)面向客户端。外部 CLI、MCP 与 SDK 共用下列动作。详见 [动作清单](SDK/schema/actions.v1.json) 和 GET /api/capabilities 的 agent。mode 为 agent 或 preset，permission.mode 为 read、directory、custom 或 full。实际可用工具另查本次授权。
+
+1. 从程序目录运行 `node agent.cjs plugin_schema`，按 [示例](SDK/docs/PLUGIN-API.en.md) 将静态包放进 body.json 的 bundle 字段。
+2. 运行 `node agent.cjs plugin_validate body.json` 和 `node agent.cjs plugin_preview body.json`。核对权限，把返回的 digest 写到 bundle 同级。
+3. 运行 `node agent.cjs plugin_propose body.json`。提案在内存中保留十分钟，仅可处理一次。在可信桌面核对并确认或拒绝。该动作不安装、不授权。内置 plugin_get_schema 对应 plugin_schema，plugin_install_preview 在外部拆为预览和提案。
+4. Core 已运行时也可改用 node SDK/moduhelm.mjs 加相同参数。只允许本机 HOME 和回环端口，插件命令不接受自定义令牌。SDK integrate 用完整引擎清单、模型路径、引擎 ID、externalKey 和 revision 比对。同名冲突列出候选，重复计划报告 reused。
 
 ## 本机管理授权
 
@@ -22,7 +29,7 @@
 
 创建或继续 Harness 运行、编辑队列、加载工具包、审批、保存权限和预设等写操作需要 Bearer 和 X-ModuHelm-Management 两个请求头。缺少管理授权返回 403 MANAGEMENT_REQUIRED。本机同用户可信客户端通过 Windows 命名管道 `\\.\pipe\ModuHelm-admin-<端口>` 读取 64 字节 ASCII 管理凭据，限本机 Medium 及以上的当前用户和 SYSTEM。它随 Core 重启失效，只能保存在内存中。可信桌面与部分 CLI 请求自动获取，独立浏览器通过带 Bearer 的链接访问时没有这项权限。不得将任何凭据放进模型上下文、命令行、日志或配置文件。该能力区分本机可信调用者和受限终端，不能证明操作必定由人发起。
 
-**随包 CLI 的限制**。`agent.cjs request` 可转发 JSON 请求。仅在提供请求体且路径匹配 `/api/harness/*`、`/api/providers` 或 `/api/conversations` 时自动附加管理头。`/api/plugins`、`/api/plugin-dev/*`、`/api/clients`、`/api/sessions/search` 等管理请求需使用有对应授权的可信客户端。缺少管理身份可返回 403 `FORBIDDEN` 或 `MANAGEMENT_REQUIRED`。`/api/events` 的 SSE 需要能处理流的客户端。
+通用 `agent.cjs request` 只发送 Bearer。只有限定的具名动作从本机管道取管理头。管理身份不足返回 403。插件网页、模型不得接收任何凭据。
 
 ## 快速使用
 
@@ -403,7 +410,7 @@ Run states: `queued`, `running`, `waiting_resource`, `waiting_approval`, `cancel
 
 - Tool budget/loop/failure guards persist counters and expose `paused` for user continuation; there is no autonomous retry of unknown side effects after restart.
 - Summary generation/edit/restore, historical image budgets/original exclusion, fine-grained capability probing/compat modes, external tool registration fixtures, Dockview-docked auxiliary panels and multi-instance/sub-agent/MCP network extensions are not finished in this release (see report).
-- Examples for external callers: `node agent.cjs request /api/harness/runs body.json` (and `mcp` exposes `harness_start`, `harness_get`, `harness_events`, `harness_stop`, `harness_resume`, `harness_approve`, `harness_inbox`).
+- Examples for external callers: `node agent.cjs harness_start body.json` (and `mcp` exposes `harness_start`, `harness_get`, `harness_events`, `harness_stop`, `harness_resume`, `harness_approve`, `harness_inbox`).
 
 ## v0.4.1 Agent 会话与上下文预算
 
@@ -456,9 +463,9 @@ Non-success provider responses whose text mentions context window/length now bec
 
 ### Windows terminal sandbox (partial write boundary)
 
-- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"` and on typed access failure, a one-time approval to rerun the full command. The prompt warns about possible partial effects. Denial returns DENIED.
-- The restricted terminal protects private Core files and limits writes. Other reads and network access remain possible. Do not present it as AppContainer or network approval. The restricted terminal reports authorizedRoots (ordered workspace roots plus sandbox-tmp), read and network as not-isolated, and typed denials in sandboxDenials. USERPROFILE, TMP and TEMP use sandbox-tmp. Direct runs return authorizedRoots as null. GET /api/status, GET /api/state and terminal results report elevationGuard as os-uac-silent, os-uac-disabled, os-uac-policy or unknown. These are host policy observations only. The write boundary cannot guarantee containment of OS-brokered elevation.
-- Escalation requires the same command and canonical working directory, escalate_to set to full, and a reason. A nonzero exit with typed PowerShell permission diagnostics permits asking once. Same-process code could forge that diagnostic. The user must still approve each request. Terminal decisions accept only allow_once or deny. Previous session grants are ignored.
+- Under `permission.mode:"directory"` or `custom` with terminal enabled, `run_terminal` normally executes in the restricted-token sandbox without per-command approval. The tool output includes `sandbox:"restricted-token-write-acl"`, `network:"not-isolated"`. Commands return exitCode, stdout and stderr with size limits. No output automatically initiates a retry.
+- The restricted terminal protects private Core files and limits writes. Other reads and network access remain possible. Do not present it as AppContainer or network approval. The restricted terminal reports authorizedRoots (ordered workspace roots plus a private per-command directory), read and network as not-isolated. PowerShell partialFailure and permissionDenied are untrusted hints. USERPROFILE, TMP and TEMP use that temporary directory. Direct runs return authorizedRoots as null. GET /api/status, GET /api/state and terminal results report elevationGuard as os-uac-silent, os-uac-disabled, os-uac-policy or unknown. These are host policy observations only. The write boundary cannot guarantee containment of OS-brokered elevation.
+- The model must send escalate_to="full" and a nonblank reason. The host binds a single approval to the exact command, arguments, working directory and run. No previous failure is required. Only allow_once and deny are valid. A full command has no read, write or network isolation.
 - When approved for one command, the direct (non-sandbox) retry runs only with the approved scope; it is not reused to silently widen other commands. Job cancellation terminates the process tree.
 
 ### Basalt `max-context` and model state
@@ -540,3 +547,9 @@ GET/POST /api/providers 的 models[].reasoningProfile 和 GET /api/state 的云�
 - [appearance.set](SDK/docs/UI-KIT.md) 和 [env.get、workspace.permissions、workspace.grant、workspace.revoke、Bridge mh.statistics.get](SDK/docs/HOST-ENV.md)。两项隐私权限绑定授权时的主工作区。
 - [catalog.sources、catalog.set、catalog.list、remote.preview、remote.install、remote.cancel](SDK/docs/PLUGIN-CATALOG.md)。下载后使用单次预览标识与摘要确认，来源和插件信任分开。
 - [完整交接与隔离回归命令](SDK/docs/BACKEND-V2.md)。
+
+会话图片仅为同会话自动增加读权限。session_search.limit 可省略，显式值仅接受 1–100 的整数。受限 PowerShell 的 partialFailure 和 permissionDenied 仅为诊断提示，不自动申请升级。工作区临时应用 Low NW 与写入权限，界外 Low 且 Everyone 可写的目录仍存在写入风险。
+
+GET /api/status 和 /api/state 的 safeMode 来自实际 Core，异常恢复沿用该模式。常规 JSON 含错误均 no-store。update.apply 以及新增权限的直接 update 需要 currentDigest、digest 与 confirm:true。两条更新路径及自动和手动回滚均清空信任与授权并禁用。
+
+所有 /api/harness/ 下的 POST 均要求本机 Bearer 与 X-ModuHelm-Management，包含取消、记忆和预设变更。sessionReadFiles 和 sessionWriteFiles 只覆盖指定文件的规范路径。sessionDirectoryReads 单独授权目录读取。三者均不传给终端 ACL。deny 可附带 note 引导模型。内置工具拒绝访问应用私有目录，默认 workspace 与当前会话只读图片除外。

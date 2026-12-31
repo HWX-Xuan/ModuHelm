@@ -15,6 +15,19 @@ start(async ({ base, call, wait, dir }) => {
   assert.equal(JSON.parse(run('rollback', 'sdk-echo-exec')).adapter.version, '1.0.0');
   const pkg = path.join(dir, 'package.json'); fs.writeFileSync(pkg, JSON.stringify({ adapter: manifest, model: { name: 'Echo Exec Model', path: dummy, kind: 'chat' }, smoke: { text: 'SDK integration smoke test' } }));
   const integ = JSON.parse(run('integrate', pkg)); assert.equal(integ.ok, true); assert.match(integ.smoke.result.text, /\[exec adapter\] default · default · SDK integration smoke test/); assert.ok(integ.smoke.result.usage.prompt_tokens > 0);
+  const plan=JSON.parse(fs.readFileSync(pkg,'utf8'))
+  plan.smoke=false
+  fs.writeFileSync(pkg,JSON.stringify(plan))
+  const repeat=JSON.parse(run('integrate',pkg))
+  assert(repeat.steps.every(s=>s.action==='reused'))
+  const other=path.join(dir,'different.gguf')
+  fs.writeFileSync(other,'GGUF-other')
+  for(const change of [{path:other},{externalKey:'other'},{revision:'other'},{engineId:'wrong'}]){
+    fs.writeFileSync(pkg,JSON.stringify({...plan,model:{...plan.model,...change}}))
+    assert.throws(()=>run('integrate',pkg),/identity conflict.*candidates/)
+  }
+  fs.writeFileSync(pkg,JSON.stringify({...plan,adapter:{...manifest,version:'3.0.0'}}))
+  assert.throws(()=>run('integrate',pkg),/engine identity conflict/)
   const state = JSON.parse(run('discover')); const m = state.state.models.find(x => x.name === 'Echo Exec Model'); assert(m); assert.equal(state.schema.params.find(x => x.key === 'acme_temp').evidence, 'engine-declared'); assert.equal(state.schema.params.find(x => x.key === 'acme_mode').options.length, 2);
   // GraphQL-free plain stdin/stdout protocol: actual job parameters reach the script and non-chat kinds work.
   const j = await wait((await call('/api/jobs', { kind: 'chat', model: m.id, session: 'exec-sess', messages: [{ role: 'user', content: 'hello exec' }], temperature: 0.4, top_k: 12 })).id);

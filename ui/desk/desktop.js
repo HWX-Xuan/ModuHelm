@@ -318,7 +318,30 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const v=document.qu
 document.addEventListener('scroll',e=>{const sc=e.target.closest?.('.scroll'),m=sc?.closest('.module.session');if(m)updateToLatest(m.dataset.panel)},true)
 function tickThinking(){document.querySelectorAll('.thinking.active[data-think]').forEach(d=>{const c=d.querySelector('.thinkClock');if(c)c.textContent=' '+Math.max(0,(Date.now()-Number(d.dataset.since||Date.now()))/1000).toFixed(1)+'s'})}
 setInterval(tickThinking,100)
-function updateToLatest(panel){const r=refs[panel];if(!r)return;const sc=r.querySelector('.scroll'),b=r.querySelector('.toLatest');if(!sc||!b)return;b.hidden=sc.scrollHeight-sc.clientHeight-sc.scrollTop<60}
+// Keep the user's intent across DOM replacement and late Markdown/image layout.
+function watchLatest(sc,id,follow,top){
+ sc.followLatest=follow
+ sc.scrollTop=follow?sc.scrollHeight:top
+ let last=sc.scrollTop
+ sc.addEventListener('scroll',()=>{
+  const remaining=sc.scrollHeight-sc.clientHeight-sc.scrollTop
+  if(sc.scrollTop<last && remaining>2)sc.followLatest=false
+  if(remaining<=2)sc.followLatest=true
+  last=sc.scrollTop
+  updateToLatest(id)
+ })
+ const sync=()=>{
+  if(!sc.isConnected){sc.followObserver.disconnect();return}
+  if(sc.followLatest && sc.scrollTop>=last-1)sc.scrollTop=sc.scrollHeight
+  last=sc.scrollTop
+  updateToLatest(id)
+ }
+ sc.followObserver=new ResizeObserver(sync)
+ sc.followObserver.observe(sc)
+ sc.followObserver.observe(sc.querySelector('.stream'))
+ updateToLatest(id)
+}
+function updateToLatest(panel){const r=refs[panel];if(!r)return;const sc=r.querySelector('.scroll'),b=r.querySelector('.toLatest');if(!sc||!b)return;b.hidden=sc.scrollHeight-sc.clientHeight-sc.scrollTop<=2}
 function outputs(j){
  const player=audioPlayerHTML(j)
  if(player)return player
@@ -334,7 +357,7 @@ function taskHTML(preview=false){
  const dockButton=btn('utility:jobs','停靠','PanelBottom','mini','停靠任务队列')
  const header='<div class="between wrap queueHead"><b>进行中 '+tasks.length+'</b><div class="row">'+(preview?dockButton:'')+btn('tool:jobs','任务详情与文件','ExternalLink','mini')+'</div></div>'
  const rows=[...jobs].sort((a,b)=>Number(isActive(b))-Number(isActive(a))).slice(0,60)
- return header+(rows.map(j=>{
+ const body=rows.map(j=>{
   const progress=j.progress,controls=jobControls(j)+(j.result?.files?.length?outputs(j):'')
   const phase=isActive(j)?progress?.stage:j.error?.message
   const status=isActive(j)?'active':j.state==='done'?'ok':j.state==='failed'?'error':''
@@ -344,7 +367,8 @@ function taskHTML(preview=false){
    '<small>'+esc(phase||new Date(j.created).toLocaleString('zh-CN'))+'</small>'+
    (isActive(j)&&progress?.total>0&&Number.isFinite(progress.current)?'<progress max="'+Number(progress.total)+'" value="'+progress.current+'"></progress>':'')+
    (controls?'<div class="row wrap">'+controls+'</div>':'')+'</div>'
- }).join('')||'<p class="pad muted">暂无任务</p>')
+ }).join('')||'<p class="pad muted">暂无任务</p>'
+ return '<div class="queuePane">'+header+'<div class="queueBody">'+body+'</div></div>'
 }
 function tasksView(){dialog('tasks','任务与队列',taskHTML(true))}
 function runtime(modal=false){
@@ -768,7 +792,7 @@ function desktopAct(a,raw,i,x,e){
   save();break
  }
  case 'stopStream':for(const j of jobs.filter(j=>j.input?.session===cur().id&&isActive(j)))api('jobs/'+j.id+'/cancel',{});render();break
- case 'toLatest':{const sc=refs[cur().id]?.querySelector('.scroll');if(sc)sc.scrollTop=sc.scrollHeight;updateToLatest(cur().id);break}
+ case 'toLatest':{const sc=refs[cur().id]?.querySelector('.scroll');if(sc){sc.followLatest=true;sc.scrollTop=sc.scrollHeight}updateToLatest(cur().id);break}
  case 'imgPreview':if(x.dataset.blob)fetchImage(x,'full').then(src=>openImageView(src,x.dataset.localPath||'')).catch(reportError);else openImageView(x.src,x.dataset.localPath||'');break
  case 'thinkToggle':{const d=x.closest('.thinking');if(!d)break;const open=!d.classList.contains('open');d.classList.toggle('open',open);x.setAttribute('aria-expanded',String(open));thinkState.set(d.dataset.think,{...(thinkState.get(d.dataset.think)||{}),manual:open});break}
  case 'cancelJob':api('jobs/'+raw+'/cancel',{});break

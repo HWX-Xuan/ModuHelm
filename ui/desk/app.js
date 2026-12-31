@@ -43,13 +43,14 @@ function say(t){if(eventDoc.body&&!eventDoc.defaultView.closed)eventDoc.body.app
 function log(t){if(S.ui?.logs===false)return;S.memo.push(t);S.memo=S.memo.slice(-Number(S.ui.retention));save()}
 const fmt=x=>x.toFixed(1),sum=f=>Object.values(live).reduce((a,v)=>a+f(v),0)
 function meter(k,v,p,c='#729eff'){let color=p>=85?'#ffae69':c;return `<div class="meterRow ${p>=85?'hot':''}"><div class="between"><b>${k}</b><span>${v}</span></div><div class="track"><i style="width:${Math.min(p,100)}%;background:${color}"></i></div></div>`}
-function bodyHTML(){const t=S.mode,r=cur();const keep=pane.querySelector('.localMask'),oldScroll=pane.querySelector('.scroll'),oldTop=oldScroll?.scrollTop||0,wasEnd=!oldScroll||oldScroll.scrollHeight-oldScroll.clientHeight-oldTop<60,links=quickLinks(t,r);$('main').innerHTML=`<div class="paneltools between"><div class="group">${ico('lib','PanelLeft','会话历史')}${t===0?'':`<span class="short titleMode">${types[t]}</span>`}${harnessStatusNav(r,t)}</div>${modelTools()}<div class="group">${ico('rename','Pencil','重命名会话')}${ico('right','SlidersHorizontal','参数')}</div></div>
+function bodyHTML(){const t=S.mode,r=cur();const keep=pane.querySelector('.localMask'),oldScroll=pane.querySelector('.scroll'),oldTop=oldScroll?.scrollTop||0,wasEnd=oldScroll?.followLatest!==false,links=quickLinks(t,r);$('main').innerHTML=`<div class="paneltools between"><div class="group">${ico('lib','PanelLeft','会话历史')}${t===0?'':`<span class="short titleMode">${types[t]}</span>`}${harnessStatusNav(r,t)}</div>${modelTools()}<div class="group">${ico('rename','Pencil','重命名会话')}${ico('right','SlidersHorizontal','参数')}</div></div>
 <div class="scroll" id="scroll"><div class="body stream">${harnessThreadHTML(r)}${treeMap.get(r.id)?.path.length||r.msg.length||harnessHasRuns(r)?'':'<div class="empty"><h2>新建'+types[t]+'会话</h2><p class="muted">'+(t===2?'选择本地音频或视频文件开始转写。':t===1?'选择音色后输入文案，或打开多角色配音。':t===3?'输入声音描述，在参数面板填写试音句。':'选择模型，输入第一条消息。')+'</p></div>'}</div></div>
 <div class="body composer"><button class="toLatest" id="toLatest" data-a="toLatest" title="回到最新" aria-label="回到最新" hidden>${I('ArrowDown')}</button><div class="compose">${attachmentChip(r)}${draftFieldHTML(r,t)}<div class="composeToolbar"><div class="composeTools">${ico('attach','Plus','添加文件或图片')}${t===0?harnessModeButton(r):`<button class="composeMode" data-a="models" title="选择模型 · Ctrl+L">${I(mi[t])}<span>${types[t]}</span>${I('ChevronDown')}</button>`}${harnessPermissionButton(r)}</div><div class="composeEnd">${t===0?effortPicker(r):''}${r.sending||tasks.some(j=>j.row===r.id&&!j.internal)?btn('stopStream','','Square','primary send','停止生成'):harnessActive(r)?btn('harnessStop:'+harnessLatestActive(r).id,'','Square','primary send','停止生成'):btn('send','','ArrowUp','primary send','发送')}</div></div></div>${harnessActiveBar(r)}<div class="composeTelemetry">${insightEntries(r)}</div>${links?`<div class="subtext">${links}</div>`:''}</div>`
 if(keep)pane.append(keep)
 mountDraftField(r,t)
 watchSessionBar(pane)
-if(wasEnd||!oldScroll)$('scroll').scrollTop=$('scroll').scrollHeight;else $('scroll').scrollTop=oldTop;updateToLatest(r.id)
+oldScroll?.followObserver?.disconnect()
+watchLatest($('scroll'),r.id,wasEnd,oldTop)
 }
 
 function close(){resetQuick();popup='';$('layer').hidden=true;$('layer').innerHTML=''}

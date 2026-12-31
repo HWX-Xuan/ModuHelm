@@ -3,8 +3,8 @@
 //! Commands run under a WRITE_RESTRICTED token whose restricting SID list is
 //! [logon SID, Everyone, workspace capability SID, private temp SID]. The
 //! capability SIDs carry inheritable ACEs on authorized roots and
-//! the private sandbox temp directory, so writes outside are really denied by
-//! Windows. Low IL protects explicitly labelled secrets. Other reads and network are
+//! the private sandbox temp directory, so ordinary external writes are denied by
+//! Windows. Low objects writable by Everyone remain an exception (04c). Reads and network are
 //! NOT isolated (the output metadata says `network: not-isolated`); no claim
 //! of AppContainer isolation is made.
 #![cfg(windows)]
@@ -24,9 +24,8 @@ use windows_sys::Win32::{
         SetEntriesInAclW, EXPLICIT_ACCESS_W, GRANT_ACCESS, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
     },
     Security::{
-        CreateRestrictedToken, CreateWellKnownSid, GetTokenInformation, SetTokenInformation,
-        TokenDefaultDacl, TokenGroups, WinWorldSid, DISABLE_MAX_PRIVILEGE, PSID,
-        SID_AND_ATTRIBUTES, WRITE_RESTRICTED,
+        CreateRestrictedToken, GetTokenInformation, SetTokenInformation, TokenDefaultDacl,
+        TokenGroups, DISABLE_MAX_PRIVILEGE, PSID, SID_AND_ATTRIBUTES, WRITE_RESTRICTED,
     },
     System::{
         JobObjects::{
@@ -98,12 +97,22 @@ fn parse_sid(text: &str) -> Result<AppSid> {
 
 /// Only application-owned directories receive write capabilities.
 pub fn prepare(root: &Path) -> Result<()> {
-    for (name, temp) in [("workspace", false), ("sandbox-tmp", true)] {
-        let path = root.join(name);
-        let cap = derive_write_sid(&path.to_string_lossy(), temp);
-        crate::security::low_dir(&path, &cap).with_context(|| format!("初始化受限目录 {name}"))?;
+    let path = root.join("workspace");
+    let cap = derive_write_sid(&path.to_string_lossy(), false);
+    crate::security::low_dir(&path, &cap).context("初始化受限工作区")?;
+    // Only the serving Core calls prepare, before starting any workers.
+    for entry in fs::read_dir(root)?.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|n| n.strip_prefix("terminal-"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
-    Ok(())
+    crate::security::private_dir(&root.join("sandbox-tmp"))
 }
 
 fn lower(token: *mut c_void) -> Result<()> {
@@ -331,6 +340,8 @@ pub struct SandboxOutput {
     pub stderr: String,
     pub timed_out: bool,
     pub denied: bool,
+    pub partial_failure: bool,
+    pub exit_known: bool,
     pub sandbox: &'static str,
     pub network: &'static str,
 }
@@ -340,9 +351,10 @@ pub struct SandboxProcess {
     job: windows_sys::Win32::Foundation::HANDLE,
     stdout_path: PathBuf,
     stderr_path: PathBuf,
+    pub temp_dir: PathBuf,
+    diagnostics: Option<fs::File>,
     _files: LaunchFiles,
     _roots: Vec<RootGrant>,
-    marker: String,
     restricted: bool,
     exited: Option<u32>,
 }
@@ -400,10 +412,18 @@ impl SandboxProcess {
         let stderr = fs::read(&self.stderr_path)
             .map(|b| String::from_utf8_lossy(&b).to_string())
             .unwrap_or_default();
-        let denied = self.restricted && stderr.lines().any(|line| line == self.marker);
-        let stderr = stderr.replace(&self.marker, "");
+        // Two untrusted PowerShell hints. Read only the pinned file, never
+        // interpret stderr or let either hint drive approval decisions.
+        use std::io::Read;
+        let mut flags = [0u8; 2];
+        if let Some(mut f) = self.diagnostics.take() {
+            let _ = f.read_exact(&mut flags);
+        }
+        let [partial_failure, denied] = flags.map(|v| v == 1);
         SandboxOutput {
             denied,
+            partial_failure,
+            exit_known: self.exited.is_some(),
             exit_code: exit,
             stdout,
             stderr,
@@ -418,17 +438,20 @@ impl SandboxProcess {
     }
 }
 
-struct LaunchFiles(Vec<PathBuf>);
+struct LaunchFiles(Vec<PathBuf>, Option<PathBuf>);
 impl Drop for LaunchFiles {
     fn drop(&mut self) {
         for path in &self.0 {
             let _ = fs::remove_file(path);
         }
+        if let Some(dir) = &self.1 {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
 
 // Structured diagnostic only. Code in the same interpreter can forge it.
-fn script_body(command: &str, marker: &str) -> String {
+fn script_body(command: &str, diagnostics: &Path) -> String {
     let wrapper = r#"
 $Error.Clear()
 try {
@@ -438,21 +461,31 @@ $mhOk=$?
 $mhOk=$false
 [Console]::Error.WriteLine($_.ToString())
 }
-if (-not $mhOk) {
-  $mhError=$Error[0]
+if (-not $mhOk -or $Error.Count -gt 0) {
+  $mhDenied=$false
+  foreach ($mhError in @($Error)) {
   $mhCause=$mhError.Exception
   $mhDenied=($mhError.CategoryInfo.Category -eq 'PermissionDenied')
   while ($null -ne $mhCause) {
     if ($mhCause -is [System.UnauthorizedAccessException] -or $mhCause.HResult -eq -2147024891) { $mhDenied=$true }
     $mhCause=$mhCause.InnerException
   }
-  if ($mhDenied) { [Console]::Error.WriteLine([Environment]::NewLine + '__MARKER__') }
+  if ($mhDenied) { break }
+  }
+  try {
+    $mhStream=[IO.File]::Open('__DIAGNOSTICS__','Open','Write','ReadWrite')
+    try { $mhStream.WriteByte([byte]$mhOk); $mhStream.WriteByte([byte]$mhDenied) }
+    finally { $mhStream.Dispose() }
+  } catch { [Console]::Error.WriteLine($_.ToString()) }
   if ($LASTEXITCODE) {exit $LASTEXITCODE}
   exit 1
 }
 "#;
     wrapper
-        .replace("__MARKER__", marker)
+        .replace(
+            "__DIAGNOSTICS__",
+            &diagnostics.to_string_lossy().replace('\'', "''"),
+        )
         .replace("__COMMAND__", command)
 }
 
@@ -494,11 +527,24 @@ fn launch(
     if !cwd.is_dir() {
         bail!("工作目录不存在");
     }
-    let sandbox_tmp = root.join(if restricted {
-        "sandbox-tmp"
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let sandbox_tmp = if restricted {
+        root.join(format!("terminal-{id}"))
     } else {
-        "direct-tmp"
-    });
+        root.join("direct-tmp")
+    };
+    let mut files = LaunchFiles(vec![], None);
+    let tmp_sid_text = derive_write_sid(&sandbox_tmp.to_string_lossy(), true);
+    if restricted {
+        fs::create_dir(&sandbox_tmp)?;
+        files.1 = Some(sandbox_tmp.clone());
+        crate::security::low_dir(&sandbox_tmp, &tmp_sid_text)?;
+    }
+    let cwd = if pipes.is_some() {
+        sandbox_tmp.as_path()
+    } else {
+        cwd
+    };
     let _tmp_guard = crate::security::pin_directory(&sandbox_tmp)?;
     let _direct_guard = crate::security::pin_directory(&root.join("direct-tmp"))?;
     let own = root.join("workspace");
@@ -506,35 +552,37 @@ fn launch(
     let mut local = false;
     if restricted {
         let own_c = own.canonicalize()?;
-        let root_c = root.canonicalize()?;
         for dir in roots {
-            let Ok(dir_c) = dir.canonicalize() else {
-                continue;
-            };
-            if dir_c == own_c {
+            let canonical = dir.canonicalize()?;
+            if canonical.to_string_lossy().trim_start_matches(r"\\?\") != dir.to_string_lossy() {
+                bail!("工作区规范路径已变化，请重新授权")
+            }
+            if canonical == own_c {
                 local = true;
-                continue;
-            }
-            // Never grant write ACLs to ModuHelm's own data root or its ancestor directories
-            // (e.g. C:\Users\<name>), and never fail launching a workspace terminal simply
-            // because an extra read-only / system-protected root lacks WRITE_DAC.
-            if dir_c == root_c || root_c.starts_with(&dir_c) {
-                continue;
-            }
-            if let Ok(grant) = RootGrant::new(dir) {
-                grants.push(grant);
+            } else {
+                grants.push(RootGrant::new(dir, root)?);
             }
         }
     }
     let ws_sid_text = derive_write_sid(&own.to_string_lossy(), false);
-    let tmp_sid_text = derive_write_sid(&sandbox_tmp.to_string_lossy(), true);
     let ws_sid = parse_sid(&ws_sid_text)?;
     let tmp_sid = parse_sid(&tmp_sid_text)?;
-    let id = uuid::Uuid::new_v4().simple().to_string();
     let script_path = sandbox_tmp.join(format!(".moduhelm-sandbox-{id}.ps1"));
-    let marker = format!("MODUHELM:PERMISSION_DENIED:{id}");
-    let mut files = LaunchFiles(vec![script_path.clone()]);
+    let diagnostics_path = sandbox_tmp.join(format!(".moduhelm-{id}.diag"));
+    let mut diagnostics = None;
+    files.0.push(script_path.clone());
     if pipes.is_none() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        diagnostics = Some(
+            OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&diagnostics_path)?,
+        );
+        files.0.push(diagnostics_path.clone());
         // CreateProcessW with a container startup sometimes leaves PowerShell's
         // provider location at C:\. Set it explicitly inside the script, and force
         // UTF-8 redirected output so Chinese paths/errors are not lossy ANSI text.
@@ -553,7 +601,7 @@ fn launch(
             script,
             "\u{feff}{}{}",
             preamble,
-            script_body(command_text, &marker)
+            script_body(command_text, &diagnostics_path)
         )
         .context("无法写沙箱脚本")?;
         drop(script);
@@ -662,10 +710,7 @@ fn launch(
         if ok == 0 {
             bail!("OpenProcessToken 失败（{}）", unsafe { GetLastError() });
         }
-        // DSH's proven WRITE_RESTRICTED list keeps the logon SID and Everyone SID
-        // (early DLL init / CNG need them) plus the workspace capability SID.
-        // Missing these two makes CreateRestrictedToken fail with 87 or PowerShell
-        // die during startup.
+        // Positive list only. Ambient group SIDs must never co-sign writes.
         let mut need = 0u32;
         unsafe {
             GetTokenInformation(primary_token, TokenGroups, null_mut(), 0, &mut need);
@@ -696,7 +741,7 @@ fn launch(
             let base = groups_buf.as_ptr() as *const u8;
             let ptr = unsafe { *(base.add(8 + idx * 16) as *const *mut c_void) } as PSID;
             let attrs = unsafe { *(base.add(8 + idx * 16 + 8) as *const u32) };
-            if attrs & 0xC000_0000 != 0 {
+            if attrs & 0xC000_0000 == 0xC000_0000 {
                 logon_ptr = ptr;
                 break;
             }
@@ -704,32 +749,12 @@ fn launch(
         if logon_ptr.is_null() {
             bail!("当前进程令牌没有 logon SID，无法创建写入受限令牌");
         }
-        let mut world_buf = vec![0u64; 9];
-        let mut world_size = 68u32;
-        let ok = unsafe {
-            CreateWellKnownSid(
-                WinWorldSid,
-                null_mut(),
-                world_buf.as_mut_ptr() as _,
-                &mut world_size,
-            )
-        };
-        if ok == 0 {
-            bail!("CreateWellKnownSid(World) 失败（{}）", unsafe {
-                GetLastError()
-            });
-        }
+        // Never add Authenticated Users, INTERACTIVE or LOCAL. Windows PowerShell
+        // opens CNG during CLR startup. This device requires a World write trustee.
+        let world = parse_sid("S-1-1-0")?;
         let mut restricted_sids = vec![
             SID_AND_ATTRIBUTES {
                 Sid: logon_ptr,
-                Attributes: 0,
-            },
-            SID_AND_ATTRIBUTES {
-                Sid: world_buf.as_mut_ptr() as PSID,
-                Attributes: 0,
-            },
-            SID_AND_ATTRIBUTES {
-                Sid: if local { ws_sid.ptr } else { tmp_sid.ptr },
                 Attributes: 0,
             },
             SID_AND_ATTRIBUTES {
@@ -737,6 +762,16 @@ fn launch(
                 Attributes: 0,
             },
         ];
+        restricted_sids.push(SID_AND_ATTRIBUTES {
+            Sid: world.ptr,
+            Attributes: 0,
+        });
+        if local {
+            restricted_sids.push(SID_AND_ATTRIBUTES {
+                Sid: ws_sid.ptr,
+                Attributes: 0,
+            });
+        }
         restricted_sids.extend(grants.iter().map(|g| SID_AND_ATTRIBUTES {
             Sid: g.sid.ptr,
             Attributes: 0,
@@ -909,103 +944,30 @@ fn launch(
         job,
         stdout_path,
         stderr_path,
+        temp_dir: sandbox_tmp,
         _files: files,
         _roots: grants,
-        marker,
+        diagnostics,
         restricted,
         exited: None,
     })
 }
 
 // Never replace a user's DACL or lower a project's mandatory integrity label.
-// Each process gets fresh SIDs. Revoke just those ACEs, even during unwind.
 struct RootGrant {
-    file: fs::File,
     sid: AppSid,
+    _lease: crate::security::WorkspaceLease,
 }
 impl RootGrant {
-    fn new(path: &Path) -> Result<Self> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::*;
-        if path.parent().is_none() {
-            bail!("不支持为卷根添加沙箱权限")
-        }
-        let file = OpenOptions::new()
-            .access_mode(READ_CONTROL | WRITE_DAC)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let m = file.metadata()?;
-        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            bail!("工作区目录身份变化")
-        }
-        let sid = parse_sid(&derive_write_sid(&uuid::Uuid::new_v4().to_string(), false))?;
-        let grant = Self { file, sid };
-        grant.change(true)?;
-        Ok(grant)
-    }
-    fn change(&self, add: bool) -> Result<()> {
-        use windows_sys::Win32::Security::{
-            Authorization::{GetSecurityInfo, SetSecurityInfo, REVOKE_ACCESS, SE_FILE_OBJECT},
-            DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        };
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = LOCK.lock().unwrap();
-        unsafe {
-            let h = self.file.as_raw_handle();
-            let mut sd = null_mut();
-            let mut acl = null_mut();
-            let rc = GetSecurityInfo(
-                h,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                &mut acl,
-                null_mut(),
-                &mut sd,
-            );
-            if rc != 0 {
-                bail!("读取工作区权限失败 {rc}")
-            }
-            if acl.is_null() {
-                LocalFree(sd);
-                bail!("不支持空 DACL")
-            }
-            let mut entry: EXPLICIT_ACCESS_W = zeroed();
-            entry.grfAccessPermissions = 0x1301bf;
-            entry.grfAccessMode = if add { GRANT_ACCESS } else { REVOKE_ACCESS };
-            entry.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-            entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-            entry.Trustee.ptstrName = self.sid.ptr.cast();
-            let mut new_acl = null_mut();
-            let rc = SetEntriesInAclW(1, &entry, acl, &mut new_acl);
-            LocalFree(sd);
-            if rc != 0 {
-                bail!("合并能力权限失败 {rc}")
-            }
-            let rc = SetSecurityInfo(
-                h,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                new_acl,
-                null_mut(),
-            );
-            LocalFree(new_acl.cast());
-            if rc != 0 {
-                bail!("写入能力权限失败 {rc}")
-            }
-        }
-        Ok(())
-    }
-}
-impl Drop for RootGrant {
-    fn drop(&mut self) {
-        if let Err(e) = self.change(false) {
-            eprintln!("revoke sandbox capability: {e}")
-        }
+    fn new(path: &Path, home: &Path) -> Result<Self> {
+        let lease = crate::security::WorkspaceLease::acquire(
+            path,
+            home,
+            derive_write_sid(&uuid::Uuid::new_v4().to_string(), false),
+        )?;
+        Ok(Self {
+            sid: parse_sid(&lease.0)?,
+            _lease: lease,
+        })
     }
 }

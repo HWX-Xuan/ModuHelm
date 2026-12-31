@@ -112,11 +112,13 @@ impl Core {
     /// Attach a GUI process to an already-running core without touching jobs or migrations.
     /// The core keeps its children, scheduler and HTTP listener; this handle only serves
     /// window/tray lifecycle for the attaching frontend.
-    pub fn attach(root: PathBuf, base: String) -> Result<App> {
+    pub fn attach(root: PathBuf, base: String, safe: bool) -> Result<App> {
         let token = std::fs::read_to_string(root.join("token"))?;
         let db = Connection::open(root.join("console.sqlite"))?;
+        let mut plugins = plugins::Registry::new();
+        plugins.safe = safe;
         Ok(Arc::new(Core {
-            plugins: plugins::Registry::new(),
+            plugins,
             events: Default::default(),
             db: Mutex::new(db),
             root,

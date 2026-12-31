@@ -202,11 +202,12 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
                 }),
             "插件冲突或来源不符"
         );
-        let mut p = record(
-            b,
-            if dev { "development" } else { "thirdParty" },
-            prev.is_object().then_some(&prev),
-        )?;
+        let mut p = if action == "update" {
+            ensure!(!a.plugins.safe, "安全模式");
+            updates::replacement(b, &prev, &preview, r)?
+        } else {
+            record(b, if dev { "development" } else { "thirdParty" }, None)?
+        };
         if let Some(origin) = r.get("origin") {
             updates::configure(&mut p, origin)?
         }
@@ -220,6 +221,9 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
     ensure!(package::id_ok(id), "无效插件 id");
     let mut p = a.get("plugins", id)?;
     ensure!(p.is_object(), "未安装");
+    if matches!(action, "enable" | "activate") && r.get("digest").is_some() {
+        ensure!(p["digest"] == r["digest"], "插件摘要已变化，请重新审核");
+    }
     if action.starts_with("panel.") {
         return bridge::panel(a, &p, r, &mut map);
     }
@@ -304,16 +308,8 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         "workspace.grant" | "workspace.revoke" => statistics::authorize(a, &mut p, r)?,
         "trust" | "grant" | "revoke" => {
             access::change(&mut p, r)?;
-            p["pendingActivation"] = json!(false)
         }
-        "rollback" => {
-            ensure!(p["previous"].is_object(), "没有快照");
-            p = p["previous"].take();
-            p["enabled"] = json!(false);
-            p["trust"] = Value::Null;
-            p["grants"] = json!([]);
-            p["workspaceGrants"] = Value::Null;
-        }
+        "rollback" => p = updates::rollback(&p)?,
         "uninstall" => {
             ensure!(!id.starts_with("mh-"), "随附插件仅支持禁用");
             a.remove("plugins", id)?;
@@ -330,7 +326,7 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
                 && p["pendingActivation"] == true
                 && available(a, &p)
             {
-                save(a, &p["previous"], "autoRollback", &mut map)?;
+                save(a, &updates::rollback(&p)?, "autoRollback", &mut map)?;
             }
             return result;
         }
@@ -414,6 +410,30 @@ pub async fn watch(a: App) {
         .unwrap_or_default();
     }
 }
+pub fn propose(a: &App, mut preview: Value, request: Value, run: &Value) -> Result<Value> {
+    ensure!(preview["installed"] != true, "同名插件已安装，不能重复提案");
+    let id = s(&preview["manifest"], "id").to_owned();
+    let key = uid();
+    preview["proposalId"] = json!(key);
+    preview["develop"] = json!(request["action"] == "develop");
+    let mut queue = a.plugins.proposals.lock().unwrap();
+    queue.retain(|_, v| v["expires"].as_u64().unwrap_or(0) > now());
+    ensure!(queue.len() < 8, "待确认安装过多");
+    queue.insert(
+        key.clone(),
+        json!({"request":request,"preview":preview,"expires":now()+600000}),
+    );
+    drop(queue);
+    a.events.emit(
+        "plugin.install.requested",
+        &platform::reference("plugin", &id),
+        &run["session"],
+        &run["id"],
+        json!({"proposalId":key}),
+    );
+    Ok(preview)
+}
+
 pub fn create(a: &App, op: &str, r: &Value) -> Result<Value> {
     let b = match op {
         "create" => package::template(s(r, "id"), s(r, "name")),
@@ -454,6 +474,13 @@ pub async fn route(
         let (id, name) = rest.split_once('/').context("image")?;
         ensure!(method == Method::GET && package::id_ok(id), "invalid image");
         return package::asset(&a.get("plugins", id)?, name, true);
+    }
+    if method == Method::POST && path == "/api/plugin-dev/propose" {
+        package::keys(&r, &["bundle", "digest"])?;
+        let preview = package::preview(a, &r["bundle"])?;
+        ensure!(preview["digest"] == r["digest"], "摘要变化，请重新预览");
+        let request = json!({"action":"install","bundle":r["bundle"],"digest":r["digest"]});
+        return Ok(js(propose(a, preview, request, &Value::Null)?));
     }
     if method == Method::POST && path == "/api/plugin-dev/schema" {
         return Ok(js(package::topic(&r)?));

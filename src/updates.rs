@@ -57,8 +57,8 @@ pub async fn request(a: &App, r: &Value) -> Result<Value> {
     ensure!(a.get("plugins", id)? == p, "插件状态已变化");
     let mut preview = package::preview(a, &b)?;
     let newer = version(&b["manifest"])? > version(&p["manifest"])?;
-    let confirm = p["origin"]["trusted"] != true || preview["added"] != json!([]);
-    preview["needsConfirmation"] = json!(confirm);
+    // Source selection cannot authenticate unsigned code.
+    preview["needsConfirmation"] = json!(true);
     preview["available"] = json!(newer);
     preview["notes"] = json!(s(&feed, "notes").chars().take(8192).collect::<String>());
     preview["currentDigest"] = p["digest"].clone();
@@ -69,39 +69,38 @@ pub async fn request(a: &App, r: &Value) -> Result<Value> {
         newer && r["currentDigest"] == p["digest"] && r["digest"] == preview["digest"],
         "请重新检查更新"
     );
-    if confirm && r["confirm"] != true {
+    if r["confirm"] != true {
         return Ok(preview);
     }
-    let mut next = plugins::record(b, "thirdParty", Some(&p))?;
-    next["enabled"] = p["enabled"].clone();
-    let mut grants = p["grants"].as_array().cloned().unwrap_or_default();
-    grants.retain(|v| {
-        next["manifest"]["permissions"]
-            .as_array()
-            .unwrap()
-            .contains(v)
-    });
-    if confirm {
-        grants.extend(
-            preview["added"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|x| {
-                    !matches!(
-                        x.as_str(),
-                        Some("statistics.workspace.read" | "sessions.metadata.read")
-                    )
-                })
-                .cloned(),
-        )
-    }
-    next["grants"] = json!(grants);
-    if access::trusted(&p) {
-        next["trust"] = next["digest"].clone()
-    }
-    next["pendingActivation"] = json!(true);
+    let next = replacement(b, &p, &preview, r)?;
     plugins::save(a, &next, "updated", &mut map)
+}
+// Both delivery paths replace code only. Even a trusted feed cannot
+// authorize a different digest. Grants and enablement require separate actions.
+pub fn replacement(b: Value, old: &Value, preview: &Value, r: &Value) -> Result<Value> {
+    ensure!(
+        r["digest"] == preview["digest"] && old["digest"] != preview["digest"],
+        "请重新预览更新"
+    );
+    if r.get("currentDigest").is_some() || preview["added"] != json!([]) {
+        ensure!(
+            r["currentDigest"] == old["digest"] && r["confirm"] == true,
+            "请核对当前摘要并确认新增权限，旧版仍保留"
+        );
+    }
+    let mut next = plugins::record(b, "thirdParty", Some(old))?;
+    next["pendingActivation"] = json!(true);
+    Ok(next)
+}
+pub fn rollback(p: &Value) -> Result<Value> {
+    let mut prev = p["previous"].clone();
+    ensure!(prev.is_object(), "没有快照");
+    prev["enabled"] = json!(false);
+    prev["pendingActivation"] = json!(false);
+    prev["trust"] = Value::Null;
+    prev["grants"] = json!([]);
+    prev["workspaceGrants"] = Value::Null;
+    Ok(prev)
 }
 pub fn activation(
     a: &App,
@@ -114,8 +113,7 @@ pub fn activation(
         "无待确认版本"
     );
     if r["ok"] == false {
-        let prev = p["previous"].take();
-        ensure!(prev.is_object(), "无快照");
+        let prev = rollback(p)?;
         return plugins::save(a, &prev, "autoRollback", map);
     }
     ensure!(r["ok"] == true, "需要激活结果");

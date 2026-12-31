@@ -58,8 +58,12 @@ server.listen(0,'127.0.0.1',async()=>{
  assert.equal(list.plugins[0].official,true)
  await api('catalog.set',{sourceId:'mirror'})
  assert.equal((await api('catalog.list')).registryUrl,url+'/mirror')
+ const mirrored=await api('remote.preview',{input:id})
+ assert(mirrored.verified)
+ assert.equal(mirrored.origin.sourceId,'mirror')
+ assert.equal(mirrored.origin.bundleUrl,url+'/bundle')
  broken=true
- await api('remote.preview',{input:id},400)
+ assert.match((await api('remote.preview',{input:id},400)).error.message,/SHA-256/)
  broken=false
  await api('catalog.set',{sourceId:'third',url:url+'/custom'})
  assert.equal((await api('catalog.list')).plugins[0].official,false)

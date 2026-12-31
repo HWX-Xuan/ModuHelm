@@ -4,8 +4,8 @@
 
 ## 从便携包开始
 
-1. 先看 [v2 清单](../schema/plugin.v2.json) 和 [hello-plugin](../examples/hello-plugin/plugin.json)。阅读清单、示例和编写文件不需要管理令牌。
-2. 可信客户端使用 [本机管理授权](../../AGENT-API.md#本机管理授权)。当前 `agent.cjs request` 不会为插件管理和开发接口自动附加管理头。内置创造工具的名字也不能直接作为 MCP 方法名使用。
+1. 先看 [v2 清单](../schema/plugin.v2.json)、[hello-plugin](../examples/hello-plugin/plugin.json) 与官方 **ModuHelm-UI 设计规范**（[基础规范](../../docs/ui/BASIC.md) · [推荐规范](../../docs/ui/RECOMMENDED.md) · [离线组件展厅](../../docs/ui/index.html)，也可通过 `POST /api/plugin-dev/schema` 或 `agent.cjs plugin_schema` 查询 `ui-design` / `ui-basic` / `ui-recommended` / `ui-kit` 主题）。阅读清单、示例和编写文件不需要管理令牌。
+2. 可信客户端使用 [本机管理授权](../../AGENT-API.md#本机管理授权)。当前 `agent.cjs request` 不会为插件管理和开发接口自动附加管理头。CLI、MCP、SDK 可用 plugin_schema、plugin_validate、plugin_preview 和 plugin_propose。提案由可信界面确认。
 3. 校验和预览后核对摘要、权限与来源。用户可在扩展中心导入 JSON 包或打开开发目录。直接安装后分别读取信任、授权与启用状态，再检查 UI 或工具是否可用。
 4. 内置创造模式可提交安装提案。不要根据生成的文本自动确认提案。详见[创造与授权](BACKEND-V2.md#创造与授权)。
 
@@ -46,7 +46,7 @@ node tests/plugins.cjs --native
 |preview|bundle 或 directory|预览对象|
 |install|bundle、digest|新记录，默认禁用|
 |develop|directory、digest|本地开发记录，默认禁用|
-|update|id、bundle、digest|新记录，禁用，保留上个快照|
+|update|id、bundle、digest，新增权限还需 currentDigest 和 confirm:true|新记录，禁用，保留上个快照|
 |trust|id、digest、trusted 布尔值|插件记录|
 |grant、revoke|id、digest、permissions 字符串数组|插件记录|
 |activate|id|instance、assetUrl、panel、pluginId|

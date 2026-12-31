@@ -138,7 +138,7 @@ pub(super) fn toolset_catalog(run: &Value) -> Value {
 }
 
 pub(super) fn tool_specs() -> Vec<Value> {
-    vec![tool_spec("session_search","Search literal history. Use scope=\"current\" for the current workspace (default; all for full), scope=\"all\" across workspaces, or scope=\"workspace\" with an explicit workspace path.",json!({"query":{"type":"string"},"scope":{"enum":["current","all","workspace"],"description":"current = current workspace, all = all workspaces, workspace = specific directory (requires workspace arg)"},"workspace":{"type":"string","description":"Required only when scope is workspace"},"limit":{"type":"integer"}}),vec!["query"]),
+    vec![tool_spec("session_search","Search literal history. Use scope=\"current\" for the current workspace (default; all for full), scope=\"all\" across workspaces, or scope=\"workspace\" with an explicit workspace path.",json!({"query":{"type":"string"},"scope":{"enum":["current","all","workspace"],"description":"current = current workspace, all = all workspaces, workspace = specific directory (requires workspace arg)"},"workspace":{"type":"string","description":"Required only when scope is workspace"},"limit":{"type":"integer","minimum":1,"maximum":100}}),vec!["query"]),
         tool_spec(
             "list_dir",
             "列出授权目录里的文件和子目录。只读。path 可以是相对首个授权目录的路径或绝对路径。",
@@ -179,8 +179,8 @@ pub(super) fn tool_specs() -> Vec<Value> {
         ),
 tool_spec(
     "run_terminal",
-    "在 Windows 上运行 PowerShell 命令。受管运行默认使用工作区写入沙箱（WRITE_RESTRICTED 令牌 + 能力 SID ACL）：仅限制写入，读取与网络未隔离。系统提权服务不受此边界保证，禁止请求系统提权。默认不需要审批。受阻后宿主会询问用户是否单次完全权限重跑。拒绝或取消后不要重试。",
-    json!({"command":{"type":"string"},"cwd":{"type":"string","description":"工作目录，默认首个授权目录"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"description":"默认 15000"},"escalate_to":{"type":"string","enum":["full"],"description":"仅在受限命令报告权限异常后可申请一次；必须同时提供 reason"},"reason":{"type":"string","description":"申请升级的理由；不能为空"}}),
+    "在 Windows 上运行 PowerShell 命令。受管运行默认使用工作区写入沙箱（WRITE_RESTRICTED 令牌 + 能力 SID ACL）：仅限制写入，读取与网络未隔离。受限模式下 TEMP/TMP/USERPROFILE 指向会话隔离临时目录；若用户明确操作真实桌面或系统临时目录，请直接针对真实目标路径显式申请 escalate_to=full，无需反复探测重定向目录。系统提权服务不受此边界保证，禁止请求系统提权。默认不需要审批。请检查 exitCode 和 stderr，宿主不会自动升级。确有必要时显式传 escalate_to=full 和非空 reason 申请单次审批，执行前核对副作用。拒绝或取消后不要重试。",
+    json!({"command":{"type":"string"},"cwd":{"type":"string","description":"工作目录，默认首个授权目录"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"description":"默认 15000"},"escalate_to":{"type":"string","enum":["full"],"description":"申请一次完全权限执行，必须同时提供非空 reason"},"reason":{"type":"string","description":"申请升级的理由；不能为空"}}),
             vec!["command"],
         ),
         tool_spec(

@@ -251,7 +251,7 @@ server.listen(0, '127.0.0.1', async () => {
           const permMenu = p.locator('.quickBox.harnessPerm')
           await permMenu.waitFor()
           const permText = await permMenu.innerText()
-          assert.match(permText, /仅限写入，读取与网络未隔离/)
+          assert.match(permText, /受限终端仅限制写入，读取与网络未隔离/)
           assert(!permText.includes('高风险命令仍需确认'), 'full mode must not claim unimplemented high-risk check')
           await shot('01-perm-menu')
           // Verify switching directory -> read keeps workspace directory (no DIRECTORY_REQUIRED loss)

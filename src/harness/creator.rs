@@ -74,6 +74,10 @@ pub(super) fn execute(a: &App, run: &Value, name: &str, args: &Value) -> Result<
         .map(|p| resolve_target(run, p))
         .transpose()?;
     let b = if let Some(dir) = &directory {
+        ensure!(
+            !path_within(Path::new(s(run, "dataRoot")), dir),
+            "禁止从包含应用数据的目录打包"
+        );
         package::directory(&dir.to_string_lossy())?.0
     } else {
         args["bundle"].clone()
@@ -82,8 +86,7 @@ pub(super) fn execute(a: &App, run: &Value, name: &str, args: &Value) -> Result<
     if name == "plugin_validate" || !errors.is_empty() {
         return Ok(json!({"ok":errors.is_empty(),"errors":errors}));
     }
-    let mut preview = package::preview(a, &b)?;
-    let id = s(&b["manifest"], "id").to_owned();
+    let preview = package::preview(a, &b)?;
     let mut request = json!({"action":"install","digest":preview["digest"]});
     if args["develop"] == true {
         ensure!(directory.is_some(), "develop requires directory");
@@ -96,22 +99,5 @@ pub(super) fn execute(a: &App, run: &Value, name: &str, args: &Value) -> Result<
         ensure!(full_permission(run), "full only");
         return plugins::manage(a, &request);
     }
-    let key = uid();
-    preview["proposalId"] = json!(key);
-    preview["develop"] = json!(args["develop"] == true);
-    let mut queue = a.plugins.proposals.lock().unwrap();
-    queue.retain(|_, v| v["expires"].as_u64().unwrap_or(0) > now());
-    ensure!(queue.len() < 8, "待确认安装过多");
-    queue.insert(
-        key.clone(),
-        json!({"request":request,"preview":preview,"expires":now()+600000}),
-    );
-    a.events.emit(
-        "plugin.install.requested",
-        &platform::reference("plugin", &id),
-        &run["session"],
-        &run["id"],
-        json!({"proposalId":key}),
-    );
-    Ok(preview)
+    plugins::propose(a, preview, request, run)
 }

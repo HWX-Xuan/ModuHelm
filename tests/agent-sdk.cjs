@@ -64,7 +64,8 @@ start(async ({ base, call, wait, dir, pause }) => {
   const dummy = path.join(dir, 'weights', 'fake.gguf');
   fs.mkdirSync(path.dirname(dummy), { recursive: true });
   fs.writeFileSync(dummy, 'GGUF-dummy');
-  const model = await call('/api/models', { name: 'Acme Mock Model', path: dummy, kind: 'chat', engineId: eg.engine.id });
+  const [mockPort] = await require('./ports.cjs')(1,require('node:crypto').randomInt(21000,45000));
+  const model = await call('/api/models', { port:mockPort, name: 'Acme Mock Model', path: dummy, kind: 'chat', engineId: eg.engine.id });
   assert.equal(model.kind, 'chat');
   assert.equal(model.engineId, eg.engine.id);
   assert.ok(model.port >= 18101);

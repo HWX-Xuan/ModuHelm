@@ -25,4 +25,4 @@
 
 ## Windows 证据范围
 
-受限进程使用 Low IL、WRITE_RESTRICTED、环境白名单、标准句柄白名单和 Job Object。启动前验证完整性级别及 TokenIsAppContainer 为零。敏感文件还依赖应用目录 ACL 和完整性标签。一般文件读取及网络仍可用，共享 sandbox-tmp 不用于存放秘密。源码仓库的 `docs/reports/plugins-050.md` 记录了历史验证范围。请只为审查过的代码开启工具执行。Web 内容的 sandbox 与 CSP 不能替代 OS 隔离。错误与工具输入输出按常见敏感字段和令牌模式脱敏，无法识别所有自定义秘密。
+受限进程使用 Low IL、WRITE_RESTRICTED、环境白名单、标准句柄白名单和 Job Object。启动前验证完整性级别及 TokenIsAppContainer 为零。敏感文件还依赖应用目录 ACL 和完整性标签。一般文件读取及网络仍可用。受限进程各自使用临时目录，不能直接读取宿主私有的 sandbox-tmp。请勿将秘密写入进程临时目录。源码仓库的 `docs/reports/plugins-050.md` 记录了历史验证范围。请只为审查过的代码开启工具执行。Web 内容的 sandbox 与 CSP 不能替代 OS 隔离。错误与工具输入输出按常见敏感字段和令牌模式脱敏，无法识别所有自定义秘密。

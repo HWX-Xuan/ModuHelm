@@ -261,7 +261,7 @@ pub(super) async fn proxy_window(a: &App, req: &Value) -> Result<Response> {
         |_| json!({"error":{"code":"WINDOW_CONTROL","message":"窗口控制回复无效"}}),
     );
     let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    Ok((code, Json(body)).into_response())
+    Ok((code, js(body)).into_response())
 }
 
 pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
@@ -358,30 +358,25 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
         .run(tauri::generate_context!())?;
     Ok(())
 }
-pub(super) fn core_alive(addr: &str, root: &Path) -> bool {
+pub(super) fn core_mode(addr: &str, root: &Path) -> Option<bool> {
     use std::io::{Read, Write};
-    let Ok(token) = fs::read_to_string(root.join("token")) else {
-        return false;
-    };
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
-        &match addr.parse() {
-            Ok(a) => a,
-            Err(_) => return false,
-        },
-        Duration::from_millis(400),
-    ) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
-    let req = format!("GET /api/status HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
+    let token = fs::read_to_string(root.join("token")).ok()?;
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr.parse().ok()?, Duration::from_millis(400))
+            .ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(700)))
+        .ok()?;
+    write!(stream,"GET /api/status HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut response = String::new();
+    stream.take(32768).read_to_string(&mut response).ok()?;
+    let (headers, body) = response.split_once("\r\n\r\n")?;
+    if !headers.starts_with("HTTP/1.1 200 ") {
+        return None;
     }
-    let mut buf = [0u8; 256];
-    match stream.read(&mut buf) {
-        Ok(n) => String::from_utf8_lossy(&buf[..n]).contains(" 200 "),
-        Err(_) => false,
-    }
+    let status: Value = serde_json::from_str(body).ok()?;
+    // Never report an unverified older Core as safe.
+    status["safeMode"].as_bool()
 }
 fn recovery_log(root: &Path, msg: &str) {
     use std::io::Write as _;
@@ -421,7 +416,10 @@ fn reload_viewer_windows(a: &App) {
         match url.parse::<tauri::Url>() {
             Ok(u) => {
                 if let Err(e) = win.navigate(u) {
-                    recovery_log(&a.root, &format!("reload {label} failed: {e:#}"));
+                    recovery_log(
+                        &a.root,
+                        &format!("reload {label} failed: {}", access::redact(&e.to_string())),
+                    );
                 }
             }
             Err(e) => recovery_log(&a.root, &format!("reload {label} URL invalid: {e}")),
@@ -447,11 +445,13 @@ fn supervise_backend(a: App) {
         recovery_log(&a.root, "cannot locate ModuHelm executable for recovery");
         return;
     };
+    let mut safe = a.plugins.safe;
     let mut missing = 0u32;
     let mut recovering = false;
     let mut last_spawn: Option<Instant> = None;
     loop {
-        if core_alive(&addr, &a.root) {
+        if let Some(mode) = core_mode(&addr, &a.root) {
+            safe = mode;
             if recovering {
                 // New core is serving the same persistent home/token. Re-open all windows.
                 recovery_log(
@@ -486,6 +486,9 @@ fn supervise_backend(a: App) {
         {
             last_spawn = Some(Instant::now());
             let mut cmd = std::process::Command::new(&exe);
+            if safe {
+                cmd.arg("--safe-mode");
+            }
             cmd.arg("--serve")
                 .env("MODUHELM_HOME", &a.root)
                 .env("MODUHELM_PORT", port.to_string())

@@ -167,6 +167,8 @@ async function run() {
           assert.match(marketText, /极其猫桌面挂件/)
           assert.match(marketText, /官方目录/)
           assert.match(marketText, /SHA-256/)
+          assert.match(marketText, /索引源/)
+          assert.match(marketText, /包下载源/)
           await shot('01-plugin-market')
 
           // Install context-insights from Plugin Market (remote.preview + sha256 verification + remote.install!)

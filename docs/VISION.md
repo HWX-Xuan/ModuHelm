@@ -1,5 +1,8 @@
 # ModuHelm 万象坞 · 产品愿景与架构决策
 
+> **Any Model. Any Engine. Any Device. Your AI.**  
+> 万千模型，万般引擎，万端互联，皆为你所用。
+
 [English](VISION.en.md) · [现版架构](ARCHITECTURE.md) · [安全边界](SECURITY.md) · [项目首页](../README.md)
 
 > 给第一次接触项目的人和 AI。本文可脱离仓库独立阅读。实现基线为 Windows x64 v0.5.0，开发提交 `de6dcc5`，公开源码 `7431621`。下文区分**已有**、**部分实现**、**预留**、**已确认目标**和**评审建议**。目标不代表可调用的接口，优先级不代表发版承诺。

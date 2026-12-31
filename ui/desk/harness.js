@@ -128,7 +128,7 @@ function harnessModeMenu(r, anchor) {
 function harnessPermissionMenu(r, anchor) {
   const p = harnessPermission(r);
   const opt = (id, label, hint) => `<button class="harnessModeItem harnessMenuItem ${p.mode === id ? 'sel' : ''}" data-a="harnessPermMode:${id}" title="${esc(hint)}">${I(id === 'read' ? 'Eye' : id === 'directory' ? 'FolderLock' : id === 'full' ? 'ShieldAlert' : 'SlidersHorizontal')}<span class="permOptText"><b>${label}</b><small>${esc(hint)}</small></span>${p.mode === id ? I('Check') : ''}</button>`;
-  const body = `<div class="harnessModeMenu harnessMenuCompact harnessPermMenu"><div class="harnessMenuHead"><b>会话权限</b><small>本会话</small></div>${opt('read', '仅可查看', '只读调查，不写文件、不运行终端')}${opt('directory', '工作区内修改', '仅限写入，读取与网络未隔离；越界访问/外部工具弹审批')}${opt('full', '完全权限', '完全放开无审批，所有已授权工具直接执行')}<div class="harnessMenuSep"></div>${opt('custom', '自定义选项…', '多目录工作区、外部插件工具与历史检索范围')}</div>`;
+  const body = `<div class="harnessModeMenu harnessMenuCompact harnessPermMenu"><div class="harnessMenuHead"><b>会话权限</b><small>本会话</small></div>${opt('read', '仅可查看', '只读调查，不写文件、不运行终端')}${opt('directory', '工作区内修改', '受限终端仅限制写入，读取与网络未隔离')}${opt('full', '完全权限', '完全放开无审批，所有已授权工具直接执行')}<div class="harnessMenuSep"></div>${opt('custom', '自定义选项…', '多目录工作区、外部插件工具与历史检索范围')}</div>`;
   dropdown('harnessPerm', anchor, body, '权限');
 }
 async function harnessSetPermissionMode(r, mode) {
@@ -161,18 +161,25 @@ function harnessOpenCustomPermissions(r) {
   const dirs = p.directories.length ? p.directories : (sessionWorkspace(r) ? [sessionWorkspace(r)] : []);
   const latestRun = harnessRunList(r).at(-1);
   const sessionGranted = [
-    ...(latestRun?.workspaceScope?.sessionGrantedRoots || []),
-    ...(latestRun?.workspaceScope?.sessionReadRoots || []),
+    ...(latestRun?.workspaceScope?.sessionWriteFiles || []),
+    ...(latestRun?.workspaceScope?.sessionReadFiles || []),
+    ...(latestRun?.workspaceScope?.sessionDirectoryReads || []),
   ];
   const cb = (id, label, on) => `<label class="row harnessPermCb"><input id="${id}" type="checkbox" ${on ? 'checked' : ''}> ${label}</label>`;
   const html = `<p class="muted">自定义权限只属于当前会话。首行为主工作区，其余为附加授权目录（多根工作区，最多 32 个）；变更在下一轮自动生效。</p>
   <input id="harnessPermMode" type="hidden" value="custom">
   <label>多目录工作区 / 授权目录（首行为主目录）<textarea id="harnessPermDirs" rows="3" placeholder="每行一个完整目录路径">${esc(dirs.join('\n'))}</textarea></label>
-  <div class="pad row wrap"><button class="mini box" data-a="harnessPickDir">${I('FolderOpen')}添加目录</button>${sessionGranted.length ? `<button class="mini box danger" data-a="harnessClearSessionRoots">${I('Trash2')}清除本会话临时授权目录 (${sessionGranted.length})</button>` : ''}<small class="muted">支持多行路径。</small></div>
-  <fieldset><legend>自定义能力权限</legend>${cb('harnessPermRead', '读取授权目录', p.custom.read)}${cb('harnessPermWrite', '写入工作区', p.mode === 'custom' ? p.custom.write : true)}${cb('harnessPermTerminal', '终端（多根沙盒；越界转审批）', p.custom.terminal)}${cb('harnessPermModels', '模型/原生创作调用（转写需审批）', p.custom.models)}${cb('harnessPermExternal', '外部插件工具（按次审批）', p.custom.external)}</fieldset>
+  <div class="pad row wrap"><button class="mini box" data-a="harnessPickDir">${I('FolderOpen')}添加目录</button>${sessionGranted.length ? `<button class="mini box danger" data-a="harnessClearSessionRoots">${I('Trash2')}清除本会话文件和目录例外 (${sessionGranted.length})</button>` : ''}<small class="muted">支持多行路径。</small></div>
+  <fieldset><legend>自定义能力权限</legend>${cb('harnessPermRead', '读取授权目录', p.custom.read)}${cb('harnessPermWrite', '写入工作区', p.mode === 'custom' ? p.custom.write : true)}${cb('harnessPermTerminal', '受限终端仅限制写入，读取与网络未隔离', p.custom.terminal)}${cb('harnessPermModels', '模型/原生创作调用（转写需审批）', p.custom.models)}${cb('harnessPermExternal', '外部插件工具（按次审批）', p.custom.external)}</fieldset>
   <label>历史会话检索范围（<code>session_search</code>）<select id="harnessPermSearch">${[['current', '仅当前工作区（跨区需审批）'], ['all', '允许搜索全部工作区'], ['off', '关闭 Agent 历史检索']].map(([v, l]) => `<option value="${v}" ${(p.custom.sessionSearch || 'current') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
   <div class="row"><button class="primary" data-a="harnessPermSave">${I('Save')}保存自定义权限</button><button class="box" data-a="close">取消</button></div>`;
-  dialog('harnessPerm', '自定义权限与多目录工作区 · 当前会话', html);
+  const w=dialog('harnessPerm', '自定义权限与多目录工作区 · 当前会话', html);
+  if (w) {
+    w.returnToPermission = r.id;
+    w.setAttribute('role','dialog');
+    w.setAttribute('aria-label','自定义权限与多目录工作区');
+    w.querySelector('#harnessPermDirs')?.focus();
+  }
 }
 function harnessReadPermDialog() {
   const root = winMap.get('harnessPerm') || layer || document;
@@ -384,14 +391,49 @@ async function harnessStop(r) {
     save(); render();
   } catch (e) { say(e.message || String(e)); }
 }
-async function harnessApprove(raw) {
+const harnessDenyDrafts = new Map();
+const harnessDenyOpen = new Set();
+async function harnessApprove(raw, noteOverride) {
   const [id, decision] = raw.split('|');
+  const note = typeof noteOverride === 'string' ? noteOverride.trim() : '';
   try {
-    await api('harness/approvals/' + id, { decision });
-    say(decision === 'deny' ? '已拒绝该工具调用' : decision === 'allow_session' ? '已允许本会话同范围' : '已允许一次');
+    const body = note ? { decision, note } : { decision };
+    await api('harness/approvals/' + id, body);
+    harnessDenyDrafts.delete(id);
+    harnessDenyOpen.delete(id);
+    say(decision === 'deny' ? (note ? '已拒绝并告诉智能体接下来怎么做' : '已拒绝该工具调用') : decision === 'allow_session' ? '已允许本会话同范围' : '已允许一次');
     await harnessPoll(true);
   } catch (e) { say(e.message || String(e)); }
 }
+function harnessToggleDenyNote(id) {
+  if (!id) return;
+  if (harnessDenyOpen.has(id)) harnessDenyOpen.delete(id); else harnessDenyOpen.add(id);
+  const box = document.querySelector(`.harnessDenyNote[data-deny-box="${CSS.escape(id)}"]`);
+  if (box) {
+    box.hidden = !harnessDenyOpen.has(id);
+    if (!box.hidden) box.querySelector('input')?.focus();
+  }
+}
+function harnessSubmitDenyNote(id) {
+  const inp = document.querySelector(`.harnessDenyInput[data-deny-id="${CSS.escape(id)}"]`);
+  const note = (inp ? inp.value : (harnessDenyDrafts.get(id) || '')).trim();
+  harnessApprove(id + '|deny', note);
+}
+document.addEventListener('input', e => {
+  const inp = e.target?.closest?.('.harnessDenyInput');
+  if (inp?.dataset?.denyId) harnessDenyDrafts.set(inp.dataset.denyId, inp.value);
+});
+document.addEventListener('keydown', e => {
+  const inp = e.target?.closest?.('.harnessDenyInput');
+  if (!inp?.dataset?.denyId) return;
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    harnessSubmitDenyNote(inp.dataset.denyId);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    harnessToggleDenyNote(inp.dataset.denyId);
+  }
+});
 async function harnessInboxAction(raw) {
   const [runId, itemId, action] = raw.split('|');
   if (action === 'edit') { harnessEditInbox(runId, itemId); return; }
@@ -533,19 +575,44 @@ function harnessApprovalHTML(run) {
   const rawScope = detail.scope || step?.approvalScope || '';
   const escalated = String(rawScope).startsWith('terminal:full:');
   const isPluginTool = String(rawScope).startsWith('plugin:') || String(toolName).startsWith('plugin_');
+  const grantFile = detail.grantFile || step?.grantFile || '';
   const grantRoot = detail.grantRoot || step?.grantRoot || '';
-  const targetPath = detail.path || step?.args?.path || '';
-  const partialEffects = !!(detail.partialEffectsPossible || step?.partialEffectsPossible);
-  const warningText = detail.warning || (partialEffects ? '已执行部分可能被重复执行；允许意味着以完全权限重新执行整条命令。' : '');
-  const reason = escalated && step?.args?.reason ? `<p class="muted">受限 PowerShell 报告权限异常，仅本次以当前用户权限运行，读取与网络未隔离。申请理由：${esc(step.args.reason)}</p>` : '';
-  const pathMeta = targetPath ? `<p class="muted">目标路径：<code>${esc(targetPath)}</code>${grantRoot ? ` · 可授权目录：<code>${esc(grantRoot)}</code>` : ''}</p>` : '';
-  const warnBanner = warningText ? `<div class="harnessWarnBanner">${I('TriangleAlert')} ${esc(warningText)}</div>` : '';
-  const sessionBtn = grantRoot
-    ? `<button class="box" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_session">${I('FolderPlus')}将此目录加入本会话</button>`
-    : (!escalated && !isPluginTool && rawScope)
-      ? `<button class="box" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_session">${I('ShieldCheck')}本会话同范围允许</button>`
-      : '';
-  return `<div class="harnessApproval" role="alert"><div class="between"><b>${I('ShieldAlert')}需要你的授权</b><small>核心已暂停，尚未执行</small></div><p>${esc(tool)}</p>${pathMeta}${reason}${warnBanner}<pre>${esc(JSON.stringify(detail.args ?? step?.args ?? {}, null, 2))}</pre><div class="row wrap"><button class="primary" data-a="harnessApprove:${esc(run.pendingApproval)}|allow_once">${I('Check')}${escalated ? '允许此次' : '允许本次'}</button>${sessionBtn}<button class="box danger" data-a="harnessApprove:${esc(run.pendingApproval)}|deny">${I('X')}拒绝</button></div></div>`;
+  const targetPath = detail.path || grantFile || grantRoot || step?.args?.path || step?.args?.cwd || '';
+  const args = detail.args ?? step?.args ?? {};
+  const search = toolName === 'session_search';
+  const readOnly = detail.grantReadOnly ?? step?.grantReadOnly;
+  const prior = detail.priorExitCode ?? step?.priorExitCode;
+  const heading = escalated ? '模型申请本次以完全权限执行命令'
+    : search ? (args.scope==='workspace' ? '搜索指定工作区历史' : '搜索全部工作区历史') : tool;
+  let body;
+  if (escalated) {
+    body = '<div class="harnessWarnBanner">升级申请由模型发起，未经沙箱证实，且完全权限下读取、写入与网络均无隔离。</div>'+
+      '<b>完整命令</b><pre class="approvalCommand">'+esc(args.command||'')+'</pre>'+
+      '<p>工作目录 (cwd) <code>'+esc(detail.approvedCwd || args.cwd || '未知')+'</code></p>'+
+      '<b>申请理由</b><pre class="approvalCommand">'+esc(args.reason||'')+'</pre>'+
+      (prior!=null?'<p>上次受限执行 exitCode　'+esc(String(prior))+'</p>':'')+
+      '<small>仅限本次。若此前已执行过，请先核对写入等副作用，避免重复。</small>';
+  } else if (search) {
+    body='<p>范围　'+esc(args.scope==='workspace'?args.workspace:'全部工作区')+'</p><p>查询内容</p><pre>'+esc(args.query)+'</pre><small>跨工作区检索仅支持单次审批。</small>';
+  } else {
+    body=(targetPath?'<p>目标路径　<code>'+esc(targetPath)+'</code></p>':'')+
+      (grantFile?'<small>仅此规范路径，不包含相邻文件。可在自定义权限中清除，不会扩大终端写入权限。</small>':
+       grantRoot?'<small>只读授权覆盖此目录及子目录，不会扩大终端写入权限。可在自定义权限中清除。</small>':'')+
+      '<pre>'+esc(JSON.stringify(args,null,2))+'</pre>';
+  }
+  const approve=(decision,label,style)=>'<button class="'+style+'" data-a="harnessApprove:'+esc(run.pendingApproval)+'|'+decision+'">'+label+'</button>';
+  const sessionBtn = escalated || search ? '' : grantFile
+    ? approve('allow_session',readOnly?'本会话仅允许此文件（只读）':'本会话仅允许此文件（可读写）','box')
+    : grantRoot ? approve('allow_session','本会话可读此目录及子目录','box')
+    : !isPluginTool && rawScope && !rawScope.startsWith('path:') ? approve('allow_session','本会话同范围允许','box') : '';
+  const apId = run.pendingApproval;
+  const denyOpen = harnessDenyOpen.has(apId);
+  const denyVal = harnessDenyDrafts.get(apId) || '';
+  const denyBtn = '<button class="box" data-a="harnessDenyToggle:'+esc(apId)+'">否，并告诉智能体…</button>';
+  const denyRow = '<div class="harnessDenyNote" data-deny-box="'+esc(apId)+'"'+(denyOpen?'':' hidden')+'><input type="text" class="harnessDenyInput" data-deny-id="'+esc(apId)+'" placeholder="告诉智能体接下来做什么…（按 Enter 发送）" value="'+esc(denyVal)+'"><button class="box danger" data-a="harnessApproveDenyNote:'+esc(apId)+'">拒绝并发送</button></div>';
+  const terminalNote = toolName === 'run_terminal' && !escalated ? '<strong class="harnessWarnBanner">受限终端仅限制写入，读取与网络未隔离。</strong>' : '';
+  return '<div class="harnessApproval" role="alert"><b>'+I('ShieldAlert')+esc(heading)+'</b>'+body+terminalNote+
+    '<div class="row wrap">'+approve('allow_once',escalated?'仅本次完全权限执行':'允许本次','primary')+sessionBtn+approve('deny','拒绝','box danger')+denyBtn+'</div>'+denyRow+'</div>';
 }
 // v0.4.3 Agent status-bar information panels. These are deliberately part of
 // the session card rather than another floating window; memory keeps its old
@@ -696,7 +763,7 @@ function harnessToolsPanelHTML(r){
     const icon={write:'FilePenLine',terminal:'SquareTerminal',moduhelm:'Database',transcribe:'AudioLines'}[group.id]||'Wrench';
     return `<div class="hxToolCard ${loaded?'loaded':''} ${latest&&!allowed?'locked':''}"><div class="hxToolTop"><span class="hxToolIcon">${I(icon)}</span><div class="grow"><b>${esc(group.label)}</b><small>${esc(group.description)}</small></div>${canLoad?`<button class="mini box" data-a="harnessToolsetLoad:${esc(active.id)}|${esc(group.id)}" title="立即把此工具包加入当前运行的下一轮请求">${I('Plus')}加载</button>`:`<span class="hxBadge ${loaded?'done':''}">${loaded?'已加载':allowed?'按需':'受限'}</span>`}</div><div class="hxChips">${(group.tools||[]).map(t=>`<span class="hxChip">${esc(harnessToolNames[t]||t)}</span>`).join('')}</div><small class="hxMiniNote">${esc(status)}</small></div>`;
   }).join('');
-  return `<section class="ctxManage hxToolsPanel"><div class="hxIntro"><b>工具清单与加载状态</b><small>基础读取工具始终在请求里；其余工具包由模型按需加载（也可在运行中手动立即加载）。写入仍受工作区写边界约束，读取与网络未隔离；工具包不会扩大权限。</small></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>基础只读工具</b><span class="hxMiniNote">已加入请求</span></div><div class="hxChips">${base}</div></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>按需加载的工具包</b><span class="hxMiniNote">${runs.length?'状态来自最近一次运行':'还没有运行记录'}</span></div><div class="hxToolList">${cards}</div></div><div class="hxToolsFoot"><small>${active?'运行进行中：点“加载”会在下一轮请求生效。':'运行结束后不能更改该次运行的工具；下一次运行会重新从基础工具开始。'}</small><button class="mini box" data-a="harnessReloadTools">${I('RefreshCw')}刷新清单</button></div></section>`;
+  return `<section class="ctxManage hxToolsPanel"><div class="hxIntro"><b>工具清单与加载状态</b><strong class="harnessWarnBanner">受限终端仅限制写入，读取与网络未隔离。界外 Low 且 Everyone 可写的目录仍可写。</strong><small>基础读取工具始终在请求里；其余工具包由模型按需加载（也可在运行中手动立即加载）。工具包不会扩大权限。</small></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>基础只读工具</b><span class="hxMiniNote">已加入请求</span></div><div class="hxChips">${base}</div></div><div class="hxToolsBlock"><div class="hxBlockTitle"><b>按需加载的工具包</b><span class="hxMiniNote">${runs.length?'状态来自最近一次运行':'还没有运行记录'}</span></div><div class="hxToolList">${cards}</div></div><div class="hxToolsFoot"><small>${active?'运行进行中：点“加载”会在下一轮请求生效。':'运行结束后不能更改该次运行的工具；下一次运行会重新从基础工具开始。'}</small><button class="mini box" data-a="harnessReloadTools">${I('RefreshCw')}刷新清单</button></div></section>`;
 }
 function harnessDownloadJson(name,data){
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
@@ -849,7 +916,7 @@ function harnessUpdateDom() {
     if (!host) continue;
     const sig = harnessSignature(r);
     if (host.dataset.sig === sig) continue;
-    const scroll = host.closest('.scroll'), end = !scroll || scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
+    const scroll = host.closest('.scroll'), end = scroll?.followLatest !== false;
     morphHTML(host,harnessThreadInner(r));
     host.dataset.sig = sig;
     if (end && scroll) scroll.scrollTop = scroll.scrollHeight;
@@ -870,7 +937,7 @@ function paintLive(run){
       const root=refs[p.id],host=root?.querySelector('.harnessThread')
       const box=host?.querySelector('[data-run="'+CSS.escape(run.id)+'"] .harnessLive')
       if(!box)continue
-      const scroll=box.closest('.scroll'),end=scroll&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<80
+      const scroll=box.closest('.scroll'),end=scroll&&scroll.followLatest!==false
       morphStream(box,liveMarkup(run,r))
       host.dataset.sig=harnessSignature(r)
       if(end)scroll.scrollTop=scroll.scrollHeight
@@ -1093,6 +1160,8 @@ function harnessAct(a, raw, i, x, e) {
   if (a === 'harnessSteer') { harnessInbox(cur(), cur().draft.trim(), 'steer'); return true; }
   if (a === 'harnessStop') { harnessStop(cur()); return true; }
   if (a === 'harnessApprove') { harnessApprove(raw); return true; }
+  if (a === 'harnessDenyToggle') { harnessToggleDenyNote(raw); return true; }
+  if (a === 'harnessApproveDenyNote') { harnessSubmitDenyNote(raw); return true; }
   if (a === 'harnessInboxAction') { harnessInboxAction(raw); return true; }
   if (a === 'harnessInboxSave') { harnessInboxSave(raw); return true; }
   if (a === 'harnessInboxAttRemove') {

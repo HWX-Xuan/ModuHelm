@@ -76,7 +76,7 @@ jiqimao-widget/
 }
 ```
 
-更新 feed 内嵌完整 bundle。也接受直接返回裸 bundle，缺 updateUrl 时复用 bundleUrl。固定版本文件请务必另设 updateUrl。索引镜像提供相同 registry.json 时，实际下载仍按条目的 URL；选择镜像不会改写已安装插件 origin。需要加速资源下载时在目录中选用可达且字节一致的 HTTPS 资源地址。不要使用返回跳转的 release 网页。
+更新 feed 内嵌完整 bundle。也接受直接返回裸 bundle，缺 updateUrl 时复用 bundleUrl。固定版本文件请务必另设 updateUrl。镜像索引中的官方仓库 raw 包地址会映射至对应版本的 jsDelivr，仍校验原始字节 SHA-256。独立更新地址、其他仓库、直链和已安装来源保持原样，失败不自动换源。
 
 ### 离线生成
 
@@ -105,6 +105,6 @@ input 接受插件 ID、owner/repo、owner/repo@ref、https://github.com/owner/r
 
 预览保存在进程内，10 分钟有效，最多 16 份、合计约 48 MiB。网络安装不会重新下载。列表点击安装时一并传 sourceId 和已展示的 sha256，切换镜像时保留原预期摘要。verified 仅表示预期文件摘要匹配。安装后根据用户明确选择依次 trust、grant、enable。授权与启用均独立，不可因 publisher 字符串或官方来源自动勾选。隐私权限使用 workspace.grant。Agent 的 full 本地直装和 directory/custom 提案策略保持原样。
 
-origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest 和明确 confirm。update.apply 可能继承旧摘要的执行信任。手动回滚后插件禁用，重新授权。详见[来源更新](LIFECYCLE.md#来源更新)。重新选择目录不会偷偷改变已有更新来源。
+origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest 和明确 confirm。两条更新路径以及自动、手动回滚均禁用插件，重新授权和信任。详见[来源更新](LIFECYCLE.md#来源更新)。重新选择目录不会偷偷改变已有更新来源。
 
 隔离测试设置 MODUHELM_PLUGIN_TEST_LOOPBACK=1，MODUHELM_PLUGIN_REGISTRY 和 MODUHELM_PLUGIN_MIRROR 可覆盖为 HTTP 127.0.0.1 或 [::1]。这个开关仅影响插件下载器，测试中所有公网下载在 DNS 前拒绝。正常运行不要设置。tests/remote.cjs 自动提供这些设置。

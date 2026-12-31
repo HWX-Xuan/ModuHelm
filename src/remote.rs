@@ -219,7 +219,15 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
     } else {
         ("url", input.to_string())
     };
-    let raw = download(&url, 16 << 20).await?;
+    let raw = download(&url, 16 << 20).await.with_context(|| {
+        format!(
+            "包下载失败（{}），请检查来源或手动切换索引源",
+            endpoint(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default()
+        )
+    })?;
     let sha = package::sha(&raw);
     if let Some(expected) = r.get("sha256") {
         ensure!(expected == &sha, "下载摘要不一致")
@@ -233,7 +241,7 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
         );
         ensure!(
             s(&entry, "sha256").is_empty() || entry["sha256"] == sha,
-            "索引摘要不符"
+            "包 SHA-256 与索引摘要不符，已停止安装"
         );
     }
     ensure!(preview["installed"] != true, "插件已安装，请使用更新检查");
@@ -283,6 +291,41 @@ fn mapping() {
 }
 const OFFICIAL: &str =
     "https://raw.githubusercontent.com/HWX-Xuan/ModuHelm-Plugins/main/registry.json";
+fn bundle_source(key: &str, raw: &str) -> Result<reqwest::Url> {
+    let url = endpoint(raw)?;
+    if key == "mirror" {
+        if let Some(path) = url
+            .as_str()
+            .strip_prefix("https://raw.githubusercontent.com/HWX-Xuan/ModuHelm-Plugins/")
+        {
+            let (rev, file) = path.split_once('/').context("官方仓库包地址缺少路径")?;
+            ensure!(
+                !rev.is_empty()
+                    && rev
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    && !file.is_empty(),
+                "官方仓库包地址无效"
+            );
+            return endpoint(&format!(
+                "https://cdn.jsdelivr.net/gh/HWX-Xuan/ModuHelm-Plugins@{rev}/{file}"
+            ));
+        }
+    }
+    Ok(url)
+}
+#[test]
+fn official_mirror() {
+    let raw =
+        "https://raw.githubusercontent.com/HWX-Xuan/ModuHelm-Plugins/main/test/plugin.bundle.json";
+    assert_eq!(
+        bundle_source("mirror", raw).unwrap().as_str(),
+        "https://cdn.jsdelivr.net/gh/HWX-Xuan/ModuHelm-Plugins@main/test/plugin.bundle.json"
+    );
+    assert_eq!(bundle_source("official", raw).unwrap().as_str(), raw);
+    let other = raw.replace("HWX-Xuan", "third-party");
+    assert_eq!(bundle_source("mirror", &other).unwrap().as_str(), other);
+}
 const MIRROR: &str = "https://cdn.jsdelivr.net/gh/HWX-Xuan/ModuHelm-Plugins@main/registry.json";
 fn sources(a: &App) -> Result<Value> {
     let mut cfg = a.get("plugin_catalog", "sources")?;
@@ -378,7 +421,7 @@ async fn registry(a: &App, r: &Value) -> Result<Value> {
                     .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())),
             "无效版本"
         );
-        let bundle = endpoint(s(x, "bundleUrl"))?;
+        let bundle = bundle_source(&key, s(x, "bundleUrl"))?;
         let update = endpoint(x["updateUrl"].as_str().unwrap_or(bundle.as_str()))?;
         let sha = s(x, "sha256").to_ascii_lowercase();
         ensure!(

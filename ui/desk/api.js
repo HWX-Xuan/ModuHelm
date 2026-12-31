@@ -8,7 +8,7 @@ async function api(path,body,blob=false){
  if(path==='window'&&body&&nativeChild&&!body.label)body={...body,label:nativeChild.label}
  const needsAdmin=(path==='plugins'||path.startsWith('plugin-dev/')||path==='clients'||path==='sessions/search')||(body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path)))
  const management=needsAdmin&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
- const res=await fetch('/api/'+path,{headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
+ const res=await fetch('/api/'+path,{redirect:'error',headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  if(!res.ok){
   const bodyErr=await res.json().catch(()=>({}))
   const err=Error(bodyErr.error?.message||res.statusText)
@@ -16,6 +16,7 @@ async function api(path,body,blob=false){
   if(Array.isArray(bodyErr.error?.errors))err.errors=bodyErr.error.errors
   throw err
  }
+ if(body&&(path==='jobs'||path==='harness/runs'||path.startsWith('harness/approvals/')))schedulePoll(true)
  return blob?res.blob():res.json()
 }
 const [initialState,project,initialJobs]=await Promise.all([api('state'),api('timeline'),api('jobs')])
@@ -153,7 +154,7 @@ function reconcile(data){
     for(const m of r.msg.filter(x=>isActive(x.job))){
      const b=refs[p.id].querySelector('[data-message="'+m.id+'"]')
      if(!b)continue
-     const scroll=b.closest('.scroll'),end=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<60
+     const scroll=b.closest('.scroll'),end=scroll.followLatest!==false
      morphStream(b,responseHTML(m));updateAudioPlayers()
      if(end)scroll.scrollTop=scroll.scrollHeight;updateToLatest(p.id)
     }
@@ -166,6 +167,19 @@ function reconcile(data){
  if(finished){forceStateOnce=true;lastProbe=Date.now()}
 }
 let checking=false,lastProbe=0,lastSensor=0,forceStateOnce=false
+let pollTimer, pollAgain=false
+function pollingActive(){
+ return tasks.length>0||Object.values(harnessRuns).some(r=>r&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(r.state))
+}
+function schedulePoll(immediate=false){
+ clearTimeout(pollTimer)
+ if(checking){pollAgain ||= immediate;return}
+ pollTimer=setTimeout(async()=>{
+  await poll()
+  schedulePoll(pollAgain)
+  pollAgain=false
+ },immediate?0:pollingActive()?160:document.hidden?12000:5000)
+}
 async function poll(){
  if(checking)return
  checking=true
@@ -178,8 +192,8 @@ async function poll(){
    if(count!==tasks.length||!count||jobs.some(j=>isActive(j)&&j.progress?.ready&&!services[slotOf(j.input.model)]?.online))forceStateOnce=true
   }
   if(forceStateOnce){forceStateOnce=false;lastProbe=Date.now();await refreshState(true)}
-  else if(Date.now()-lastProbe>6500){lastProbe=Date.now();await refreshState()}
-  else if(Date.now()-lastSensor>1500){
+  else if(Date.now()-lastProbe>(pollingActive()?6500:30000)){lastProbe=Date.now();await refreshState()}
+  else if(Date.now()-lastSensor>(pollingActive()||winMap.has('performance')?1500:15000)){
    lastSensor=Date.now()
    const before=hardwareKey();Object.assign(hw,await api('hardware'))
    if(before!==hardwareKey()){restartSamples();topbar()}
@@ -219,10 +233,6 @@ async function boot(){
  node('top').addEventListener('dblclick',e=>{if(window.moduHelmNative&&!e.target.closest('button,input'))api('window',{action:'max'}).catch(reportError)})
  await api('ready',{})
  if(typeof initPluginsUI==='function')initPluginsUI()
- const schedulePoll=()=>{
-  const hasActive=tasks.length>0||(typeof harnessRuns==='object'&&Object.values(harnessRuns).some(r=>r&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(r.state)))
-  const delay=hasActive?160:(document.hidden?2000:750)
-  setTimeout(async()=>{await poll();schedulePoll()},delay)
- }
+ document.addEventListener('visibilitychange',()=>schedulePoll(!document.hidden))
  schedulePoll()
 }

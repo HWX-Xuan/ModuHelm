@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "modes": [
+    "agent",
+    "preset"
+  ],
+  "permissions": [
+    "read",
+    "directory",
+    "custom",
+    "full"
+  ],
+  "actions": [
+    {
+      "name": "state",
+      "endpoint": "GET /api/state",
+      "input": "",
+      "output": "models, engines, version",
+      "identity": "local-bearer",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "submit",
+      "endpoint": "POST /api/jobs",
+      "input": "job",
+      "output": "job id",
+      "identity": "local-bearer",
+      "effect": "submit",
+      "cost": "possible",
+      "approval": "caller consent and applicable run policy",
+      "environment": "local Core"
+    },
+    {
+      "name": "get",
+      "endpoint": "GET /api/jobs/{id}",
+      "input": "id",
+      "output": "job",
+      "identity": "local-bearer",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "cancel",
+      "endpoint": "POST /api/jobs/{id}/cancel",
+      "input": "id",
+      "output": "job",
+      "identity": "local-bearer",
+      "effect": "cancel",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "retry",
+      "endpoint": "POST /api/jobs/{id}/retry",
+      "input": "id, policy",
+      "output": "job",
+      "identity": "local-bearer",
+      "effect": "retry",
+      "cost": "possible",
+      "approval": "caller consent and applicable run policy",
+      "environment": "local Core"
+    },
+    {
+      "name": "unload",
+      "endpoint": "POST /api/unload",
+      "input": "id",
+      "output": "result",
+      "identity": "local-bearer",
+      "effect": "unload",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_start",
+      "endpoint": "POST /api/harness/runs",
+      "input": "body",
+      "output": "run id",
+      "identity": "local-manager",
+      "effect": "start",
+      "cost": "possible",
+      "approval": "caller consent and applicable run policy",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_get",
+      "endpoint": "GET /api/harness/runs/{id}",
+      "input": "id",
+      "output": "run",
+      "identity": "local-bearer",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_events",
+      "endpoint": "GET /api/harness/runs/{id}/events",
+      "input": "id, after?",
+      "output": "events",
+      "identity": "local-bearer",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_stop",
+      "endpoint": "POST /api/harness/runs/{id}/cancel",
+      "input": "id",
+      "output": "run",
+      "identity": "local-manager",
+      "effect": "cancel",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_resume",
+      "endpoint": "POST /api/harness/runs/{id}/resume",
+      "input": "id, confirm_unknown?",
+      "output": "run",
+      "identity": "local-manager",
+      "effect": "resume",
+      "cost": "possible",
+      "approval": "caller consent and applicable run policy",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_approve",
+      "endpoint": "POST /api/harness/approvals/{id}",
+      "input": "id, decision",
+      "output": "decision",
+      "identity": "local-manager",
+      "effect": "authorize",
+      "cost": "possible",
+      "approval": "authorized decision",
+      "environment": "local Core"
+    },
+    {
+      "name": "harness_inbox",
+      "endpoint": "POST /api/harness/runs/{id}/inbox",
+      "messageEndpoint": "POST /api/harness/runs/{id}/messages",
+      "input": "id, action, itemId?, text?, direction?",
+      "output": "run",
+      "identity": "local-manager",
+      "effect": "edit",
+      "cost": "possible",
+      "approval": "caller consent and applicable run policy",
+      "environment": "local Core"
+    },
+    {
+      "name": "plugin_schema",
+      "endpoint": "POST /api/plugin-dev/schema",
+      "input": "topic?",
+      "output": "schemas or guide",
+      "identity": "local-manager",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "plugin_validate",
+      "endpoint": "POST /api/plugin-dev/validate",
+      "input": "bundle",
+      "output": "ok, errors",
+      "identity": "local-manager",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "plugin_preview",
+      "endpoint": "POST /api/plugin-dev/preview",
+      "input": "bundle",
+      "output": "manifest, digest, added, removed",
+      "identity": "local-manager",
+      "effect": "none",
+      "cost": "none",
+      "approval": "none",
+      "environment": "local Core"
+    },
+    {
+      "name": "plugin_propose",
+      "endpoint": "POST /api/plugin-dev/propose",
+      "input": "bundle, digest",
+      "output": "proposalId, digest",
+      "identity": "local-manager",
+      "effect": "queue proposal",
+      "cost": "none",
+      "approval": "trusted desktop",
+      "environment": "local Core"
+    }
+  ]
+}

@@ -1,8 +1,10 @@
 # External agent integration · ModuHelm v0.5.0
 
+> Stage A candidate for 0.5.1. The executable still reports 0.5.0. These changes do not apply to earlier 0.5.0 binaries.
+
 [中文与完整历史参考](AGENT-API.md) · [Adapter SDK](SDK/START-HERE.md) · [Plugin guide](SDK/docs/PLUGIN-API.en.md) · [Security](docs/SECURITY.en.md) · [Runtime](docs/RUNTIME.en.md)
 
-This guide covers the current integration paths. The [versioned reference](AGENT-API.md) retains older examples and detailed field lists. Read the product version from `GET /api/state`. The SDK schema version and the version advertised by MCP may differ from the application version.
+This guide covers the current integration paths. The [versioned reference](AGENT-API.md) retains older examples and detailed field lists. Read the product version from `GET /api/state`. MCP reports the bundled application version. The SDK schema has its own version.
 
 ## 1. Discover the local application
 
@@ -35,11 +37,13 @@ The local bearer is read from the selected application's `token` file. It can ch
 
 Management routes require `X-ModuHelm-Management` in addition to the bearer. A trusted local Windows client with the appropriate user and integrity level can obtain the current Core's 64-character credential through `\\.\pipe\ModuHelm-admin-<port>`. Reacquire it after Core restart.
 
-The bundled CLI adds this header for requests with a body under `/api/harness/` or to the exact `/api/providers` and `/api/conversations` routes. Its generic requests to `/api/plugins`, `/api/plugin-dev/*`, `/api/clients` and `/api/sessions/search` lack that header. Use an authorized management client or the desktop for those actions. A 403 can mean `FORBIDDEN` or `MANAGEMENT_REQUIRED`. Refresh identity and review authorization before proceeding.
+Generic `agent.cjs request` uses bearer only. Named operations obtain management authority only for fixed local endpoints. Inspect `agent` in capabilities or the [action catalog](SDK/schema/actions.v1.json). Harness mode is agent or preset. permission.mode is read, directory, custom or full.
+
+Run `node agent.cjs plugin_schema`. Wrap the [example](SDK/docs/PLUGIN-API.en.md) in a bundle field in body.json. Run `node agent.cjs plugin_validate body.json` then `node agent.cjs plugin_preview body.json`. Review permissions and add the returned digest alongside bundle before running `node agent.cjs plugin_propose body.json`. The trusted desktop can reject or confirm once within ten minutes. No grants or installation happen upon submission. MCP uses the same names. With a running local Core use `node SDK/moduhelm.mjs` with the same arguments and local home, without a custom token.
 
 ## 3. Connect a model and verify it
 
-1. Inspect existing engine IDs, model IDs, paths and remote names. Use a stable `externalKey` where appropriate. The SDK's `integrate` helper can reuse display names. Confirm the actual model and manifest before trusting its result.
+1. Inspect existing engine IDs, model IDs, paths and remote names. Use a stable `externalKey` where appropriate. SDK `integrate` compares the engine manifest, path, engine ID, externalKey and revision, and lists conflicting candidates. Confirm the actual model and manifest before trusting its result.
 2. For a running OpenAI-compatible service, register the model's name, base and remote ID. For a managed engine, register the engine and associate its ID with the model and weights. Follow the [adapter walkthrough](SDK/START-HERE.md) for an unfamiliar protocol.
 3. Read `GET /api/params/schema` and validate overrides through `POST /api/params/validate` with `{"values":{"temperature":0.7}}`. A global key can collide across adapters. Check actual behavior on the chosen engine.
 4. Inspect `GET /api/instances`. Connect to external services, load managed instances where appropriate and invoke stateless adapters on demand. A successful load of a stateless adapter does not prove inference.
@@ -79,7 +83,7 @@ Create a run through `POST /api/harness/runs` or `harness_start` with the reques
 }
 ```
 
-New runs accept `agent` and `preset`. Ignore older MCP descriptions mentioning ask or plan. Session mode is fixed once work begins. API permission defaults to read. Desktop Agent sessions commonly select directory mode. A preset cannot grant extra access on its own. Explicit full permission can bypass tool approvals. A restricted terminal may execute without a prompt and leaves reads and networking unisolated.
+New runs accept `agent` and `preset`. Session mode is fixed once work begins. API permission defaults to read. Desktop Agent sessions commonly select directory mode. A preset cannot grant extra access on its own. Explicit full permission can bypass tool approvals. A restricted terminal may execute without a prompt and leaves reads and networking unisolated.
 
 | Intent | HTTP relative to `/api/harness` | MCP tool |
 | --- | --- | --- |
@@ -101,3 +105,9 @@ Use `GET /api/events` for SSE with the bearer in a header. After `stream.gap`, r
 Check `GET /api/context/policy` and `GET /api/context/versions?session=…` for context decisions and stored versions. Explicit summarization calls a model and may require cloud consent. Use `GET /api/providers` for provider status. Keep keys out of configuration documents and use the desktop credential controls.
 
 For plugin development follow the [English authoring guide](SDK/docs/PLUGIN-API.en.md). Report what you registered, what actually ran, what the user can see, and what remains unverified. Distinguish local work, cloud calls and planned multi-device control.
+
+Session image directories add read access only for that session. Optional session_search.limit accepts integers 1–100 only. PowerShell partialFailure and permissionDenied are untrusted hints. Only a model request with escalate_to=full and a nonblank reason asks for one-time execution without read, write or network isolation. The host preserves stderr and never upgrades automatically. External workspaces temporarily receive a Low NW label. Low directories writable by Everyone remain a known exception outside the workspace.
+
+Check safeMode on GET /api/status or /api/state. Recovery preserves the serving Core mode. JSON responses including errors use no-store. For update.apply and direct update with added permissions, submit currentDigest, digest and confirm:true. Both paths reset enablement, trust and grants. Automatic and manual rollback also reset them.
+
+Every POST under /api/harness/ requires the local bearer and X-ModuHelm-Management, including cancel, memory and preset changes. File exceptions in sessionReadFiles and sessionWriteFiles apply only to the exact canonical file. sessionDirectoryReads allows directory browsing and reading. None extend terminal ACLs. A deny decision may include a note for the model. Built-in tools cannot access the private home except for workspace and read-only images of the current session.

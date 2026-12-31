@@ -25,6 +25,10 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
     let base = format!("http://{addr}");
     let hidden = std::env::args().any(|s| s == "--background");
     let headless = std::env::args().any(|s| s == "--serve");
+    let requested_safe = std::env::args().any(|x| x == "--safe-mode");
+    if requested_safe && !hidden && !headless && core_mode(&addr, &root) == Some(false) {
+        bail!("已有 Core 处于普通模式。请先处理活动任务，退出 Core 后再用 --safe-mode 启动。");
+    }
     // One interactive viewer per home/port. A headless --serve core does not take
     // this lock, so the first desktop launch may still attach to it.
     if !hidden && !headless && !single_instance_claim(&root, port) {
@@ -45,13 +49,21 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
             }
             // A background core started by an Agent owns the port. Attach a GUI window to
             // that same core/token instead of starting a second server or interrupting jobs.
-            if core_alive(&addr, &root) {
+            if let Some(safe) = core_mode(&addr, &root) {
+                ensure!(
+                    !requested_safe || safe,
+                    "已有 Core 未进入安全模式，请先退出后重启"
+                );
                 if rt.block_on(activate_existing_viewer(&root, Duration::from_millis(0))) {
                     return Ok(());
                 }
-                let viewer = Core::attach(root.clone(), base.clone())?;
+                let viewer = Core::attach(root.clone(), base.clone(), safe)?;
                 return desktop(viewer, false, true);
             }
+            ensure!(
+                !requested_safe,
+                "无法确认已有 Core 的安全模式，请先退出后重启"
+            );
             fs::write(root.join("show.request"), "show")?;
             return Ok(());
         }
@@ -70,6 +82,15 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
         .route("/", axum::routing::get(index))
         .route("/classic", axum::routing::get(index))
         .fallback(api)
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .with_state(a.clone());
     rt.spawn(async move {

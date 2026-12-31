@@ -11,7 +11,11 @@ pub(super) fn js(v: Value) -> Response {
     ([("Cache-Control", "no-store")], Json(v)).into_response()
 }
 pub(super) fn error(status: StatusCode, code: &str, msg: String) -> Response {
-    (status, Json(json!({"error":{"code":code,"message":msg}}))).into_response()
+    (
+        status,
+        js(json!({"error":{"code":code,"message":access::redact(&msg)}})),
+    )
+        .into_response()
 }
 // The lengths of both generated secrets are public. Compare every byte.
 pub(super) fn secret_matches(expected: &str, supplied: &str) -> bool {
@@ -118,7 +122,7 @@ pub(super) async fn api(
         return plugins::route(&a, path, method, data, manager)
             .await
             .unwrap_or_else(|e| {
-                if let Ok(v)=serde_json::from_str::<Value>(&e.to_string()){if v["errors"].is_array(){return (StatusCode::BAD_REQUEST,Json(json!({"error":{"code":"PLUGIN_ERROR","message":"插件校验失败","errors":v["errors"]}}))).into_response()}}
+                if let Ok(v)=serde_json::from_str::<Value>(&e.to_string()){if v["errors"].is_array(){let mut v=v;access::scrub(&mut v);return (StatusCode::BAD_REQUEST,js(json!({"error":{"code":"PLUGIN_ERROR","message":"插件校验失败","errors":v["errors"]}}))).into_response()}}
                 error(
                     StatusCode::BAD_REQUEST,
                     "PLUGIN_ERROR",
@@ -337,17 +341,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 | ["api", "attachments"]
                 | ["api", "local-file"]
                 | ["api", "notify"]
-                | ["api", "harness", "approvals", _]
-                | ["api", "harness", "config"]
-                | ["api", "harness", "runs"]
-                | [
-                    "api",
-                    "harness",
-                    "runs",
-                    _,
-                    "resume" | "messages" | "inbox" | "toolsets"
-                ]
-                | ["api", "harness", "presets", ..]
+                | ["api", "harness", ..]
         )
     {
         return Ok(error(
@@ -606,7 +600,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 .any(|e| s(e, "adapter") == "llama.cpp" && e["available"] == true);
             let workspace_default = a.root.join("workspace");
             let _ = std::fs::create_dir_all(&workspace_default);
-            json!({"elevationGuard":platform::sandbox::elevation_guard(),"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
+            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
         }
         (["api", "sessions", "search"], true) => {
             search::query(&a, &req, req["workspace"].as_str())?
@@ -1079,6 +1073,15 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 ensure!(v.is_u64(), "need 必须是非负整数（MiB）");
                 model["need"] = v.clone();
             }
+            if let Some(revision) = req.get("revision") {
+                ensure!(
+                    revision
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty() && v.len() <= 256),
+                    "revision 必须是非空字符串"
+                );
+                model["revision"] = revision.clone();
+            }
             ensure_model_port(&a, &mut model)?;
             model["updatedAt"] = json!(now());
             a.save("models", &model)?;
@@ -1464,7 +1467,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             json!({"ok":true})
         }
         (["api", "status"], false) => {
-            json!({"elevationGuard":platform::sandbox::elevation_guard(),"ui":a.ui_ready.load(Ordering::Relaxed),"revision":a.revision()})
+            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"ui":a.ui_ready.load(Ordering::Relaxed),"revision":a.revision()})
         }
         (["api", "show"], true) => {
             a.show.store(true, Ordering::Relaxed);

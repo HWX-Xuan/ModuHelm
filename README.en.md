@@ -6,10 +6,10 @@
 
 <p align="center">
   Bring your models, tools and agents into one workspace<br>
-  <strong>Windows x64 · v0.5.0 · MIT</strong>
+  <strong>Windows x64 · v0.5.1 · MIT</strong>
 </p>
 
-[简体中文](README.md) · [Download](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0) · [Agent API](AGENT-API.en.md) · [Plugins](SDK/docs/PLUGIN-API.en.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Security](docs/SECURITY.en.md) · [Vision](docs/VISION.en.md)
+[简体中文](README.md) · [Download](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.1) · [Agent API](AGENT-API.en.md) · [Plugins](SDK/docs/PLUGIN-API.en.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Security](docs/SECURITY.en.md) · [Vision](docs/VISION.en.md)
 
 Compare two models side by side, switch between local and cloud inference, narrate an article or ask an agent to work on files in a directory you choose. If you need a tool the desktop lacks, describe it to the built-in plugin creator. It can write the files, validate the package and submit an installation proposal.
 
@@ -21,10 +21,10 @@ ModuHelm was designed for both people and agents. External agents can inspect mo
 
 ## Get started
 
-1. Download the Windows x64 ZIP and checksum list from the [v0.5.0 release](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0). Compare this result with the entry for the ZIP.
+1. Download the Windows x64 ZIP and checksum list from the [v0.5.1 release](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.1). Compare this result with the entry for the ZIP.
 
    ```powershell
-   Get-FileHash .\ModuHelm-0.5.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\ModuHelm-0.5.1-Windows-x64.zip -Algorithm SHA256
    ```
 
 2. Extract the full archive and open **ModuHelm.exe**. The desktop requires WebView2 Runtime. Node.js is optional for desktop use. The portable release is unsigned. Supply your own model weights, inference engines and FFmpeg where needed.
@@ -94,7 +94,7 @@ For a headless Core, use `.\ModuHelm.exe --serve`. The default port is `17846`. 
 | How do I automate it? | [Agent API](AGENT-API.en.md) · [Adapter SDK](SDK/START-HERE.md) |
 | How do I extend it? | [Plugin developer guide](SDK/docs/PLUGIN-API.en.md) · [Schemas](SDK/schema/) · [UI examples](docs/ui/index.html) |
 
-The published v0.5.0 ZIP includes `AGENT-API.md` and `SDK/`. This English collection, the screenshots and the technical guides are maintained in the source tree.
+The published v0.5.1 ZIP bundles bilingual `README`, `AGENT-API`, `SDK/`, and `docs/ui/` (ModuHelm-UI design guides and offline component showcase). Full architecture guides and screenshots live in the source tree.
 
 ### Build from source
 
@@ -115,4 +115,4 @@ The default home is `%LOCALAPPDATA%\ModuHelm`. Closing the main window can leave
 
 The code uses the [MIT license](LICENSE). See `THIRD_PARTY.txt` in the portable package for bundled dependencies. External engines, models, plugins and media tools have their own licenses.
 
-[Release notes in Chinese](CHANGELOG-0.5.0.md) · [Project roadmap and decisions](docs/VISION.en.md)
+[v0.5.1 Release notes (Chinese)](CHANGELOG-0.5.1.md) · [v0.5.0 Release notes](CHANGELOG-0.5.0.md) · [Project vision and decisions](docs/VISION.en.md)

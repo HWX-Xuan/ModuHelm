@@ -57,6 +57,7 @@ function end7(w){
  if(w===boxLoad)boxLoad=null
  if(w===current7)current7=null
  w.remove();drawPins7()
+ if(w.returnToPermission)refs[w.returnToPermission]?.querySelector('.harnessPermBtn')?.focus({preventScroll:true})
 }
 function window7(id,title,html,key=id,replace=false){
  const old=winMap.get(key)

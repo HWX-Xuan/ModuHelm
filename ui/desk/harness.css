@@ -428,3 +428,11 @@
  }
  .streamTail:not(.still *){animation:tailAppear .22s ease-out both}
 }
+
+.harnessApproval .approvalCommand{max-height:none}
+.harnessApproval code,.harnessApproval b{overflow-wrap:anywhere; min-width:0}
+.harnessDenyNote{display:flex;gap:6px;align-items:center;margin-top:2px}
+.harnessDenyNote[hidden]{display:none}
+.harnessDenyNote input{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:7px;border:1px solid var(--p3,#323c4c);background:var(--p0,#12161c);color:var(--p5,#e0e9f6);font-size:12px}
+.harnessDenyNote input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.harnessMenuItem:focus-visible,.win7[data-win="harnessPerm"] :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}

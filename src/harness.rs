@@ -117,6 +117,12 @@ where
 pub fn recover(a: &App) -> Result<()> {
     for mut run in a.list("harness_runs")? {
         if active_state(s(&run, "state")) {
+            for step in run["steps"].as_array_mut().into_iter().flatten() {
+                if step["status"] == "running" {
+                    step["status"] = json!("unknown");
+                    step["ended"] = json!(now());
+                }
+            }
             run["state"] = json!("interrupted");
             run["error"] = json!({
                 "code": "CORE_RESTARTED",
@@ -271,7 +277,8 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
     } else {
         req
     };
-    let mut permission = effective_permission(&req, &run_mode)?;
+    let home = clean_path(a.root.canonicalize()?);
+    let mut permission = effective_permission(&req, &home)?;
     if let Some(p) = preset.as_ref() {
         // A preset is a permission ceiling. Intersect its custom flags and never let
         // an imported preset silently grant more than the chosen run permission.
@@ -356,7 +363,12 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
                 )
             })
             .unwrap_or_default();
-        system.push_str(&format!("\n<system-reminder>Effective permission for this run: {}. Authorized roots: {}.{} Changes apply on the next run.</system-reminder>",s(&permission,"mode"),permission["directories"],img_note));
+        let mode_name = s(&permission, "mode");
+        let approval_hint = match mode_name {
+            "directory" | "custom" => " Actions outside these directories are not forbidden upfront: call the tool normally and the host will pause for user approval.",
+            _ => "",
+        };
+        system.push_str(&format!("\n<system-reminder>Permission mode: {}. Working directories: {}.{}{} Changes apply on the next run.</system-reminder>", mode_name, permission["directories"], approval_hint, img_note));
         if let Some(first) = messages.first_mut() {
             if first["role"] == "system" {
                 let old = s(first, "content").to_string();
@@ -429,6 +441,7 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
         "pendingApproval": Value::Null, "activeJob": Value::Null,
         "context": {"estimated": true, "capacity": Value::Null}
     });
+    run["dataRoot"] = json!(home);
     run["workspaceScope"] = json!(WorkspaceScope::from(
         &permission,
         &a.get("harness_sessions", &session)?
@@ -509,18 +522,6 @@ fn data_json(v: &Value) -> String {
             + "\n…（输出已截断；完整内容请保存在文件的工具结果中）";
     }
     text
-}
-
-async fn wait_for_cancel(a: &App, run_id: &str) -> bool {
-    loop {
-        tokio::time::sleep(Duration::from_millis(90)).await;
-        if a.get("harness_runs", run_id)
-            .ok()
-            .is_some_and(|r| r["cancelRequested"].as_bool() == Some(true))
-        {
-            return true;
-        }
-    }
 }
 
 async fn finish_cancelled(a: &App, run_id: &str) -> Result<Value> {
@@ -985,7 +986,14 @@ fn tool_list_dir(run: &Value, args: &Value) -> Result<Value> {
     };
     let mut entries = Vec::new();
     let mut truncated = false;
-    fn walk(p: &Path, depth: u64, max: u64, out: &mut Vec<Value>, truncated: &mut bool) {
+    fn walk(
+        run: &Value,
+        p: &Path,
+        depth: u64,
+        max: u64,
+        out: &mut Vec<Value>,
+        truncated: &mut bool,
+    ) {
         if out.len() >= 300 {
             *truncated = true;
             return;
@@ -1002,6 +1010,10 @@ fn tool_list_dir(run: &Value, args: &Value) -> Result<Value> {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 || check_tool_path(run, &path, true).is_err() {
+                continue;
+            }
             let is_dir = meta.is_dir();
             let is_link = meta.file_type().is_symlink();
             out.push(json!({
@@ -1015,12 +1027,12 @@ fn tool_list_dir(run: &Value, args: &Value) -> Result<Value> {
                     name.as_str(),
                     ".git" | "node_modules" | "target" | ".cargo-local" | ".npm" | ".smoke"
                 ) {
-                    walk(&path, depth + 1, max, out, truncated);
+                    walk(run, &path, depth + 1, max, out, truncated);
                 }
             }
         }
     }
-    walk(&root, 1, max_depth, &mut entries, &mut truncated);
+    walk(run, &root, 1, max_depth, &mut entries, &mut truncated);
     Ok(json!({"ok":true,"path":root.to_string_lossy(),"entries":entries,"truncated":truncated}))
 }
 
@@ -1053,6 +1065,7 @@ fn tool_search_files(run: &Value, args: &Value) -> Result<Value> {
     let mut truncated = false;
     let mut scanned = 0u64;
     fn scan(
+        run: &Value,
         path: &Path,
         depth: u64,
         mode: &str,
@@ -1071,7 +1084,7 @@ fn tool_search_files(run: &Value, args: &Value) -> Result<Value> {
             return;
         };
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
+        if meta.file_attributes() & 0x400 != 0 || check_tool_path(run, path, true).is_err() {
             return;
         }
         if meta.is_dir() {
@@ -1095,6 +1108,7 @@ fn tool_search_files(run: &Value, args: &Value) -> Result<Value> {
                     return;
                 }
                 scan(
+                    run,
                     &e.path(),
                     depth + 1,
                     mode,
@@ -1151,6 +1165,7 @@ fn tool_search_files(run: &Value, args: &Value) -> Result<Value> {
         }
     }
     scan(
+        run,
         &root,
         1,
         mode,
@@ -1323,7 +1338,7 @@ async fn tool_run_terminal(
     let restricted = !full_permission(run) && args.get("escalate_to").is_none();
     let command_text = require_str(args, "command")?;
     let cwd = terminal_cwd(run, args)?;
-    let _pin = if !restricted && !full_permission(run) {
+    let _pin = if args["escalate_to"] == "full" {
         let _guard = run_lock().lock().await;
         let current = a.get("harness_runs", run_id)?;
         ensure!(
@@ -1349,9 +1364,7 @@ async fn tool_run_terminal(
             "未获对应的单次审批"
         );
         ensure!(
-            approved_cwd == cwd
-                && ap["directoryIdentity"] == identity
-                && sandbox_denial_exists(&current, args),
+            approved_cwd == cwd && ap["directoryIdentity"] == identity,
             "审批目录已变化"
         );
         ap["consumedAt"] = json!(now());
@@ -1367,14 +1380,16 @@ async fn tool_run_terminal(
     let guard = crate::wsandbox::elevation_guard();
     let mut roots = vec![];
     if restricted {
-        roots = run_roots(run);
-        if run["approvedPath"].is_string() && !roots.iter().any(|p| path_within(&cwd, p)) {
-            roots.push(cwd.clone())
+        let permission = &run["permission"];
+        if permission["mode"] == "directory"
+            || (permission["mode"] == "custom" && permission["custom"]["write"] == true)
+        {
+            roots = run_roots(run);
         }
     }
     let mut child = crate::wsandbox::spawn(&command_text, &cwd, &a.root, restricted, &roots)?;
     if restricted {
-        roots.push(a.root.join("sandbox-tmp"))
+        roots.push(child.temp_dir.clone())
     }
     let started = Instant::now();
     let mut timed_out = false;
@@ -1385,13 +1400,27 @@ async fn tool_run_terminal(
             child.terminate();
             break;
         }
-        tokio::select! {
-            _ = wait_for_cancel(a, run_id) => { cancelled = true; child.terminate(); break; }
-            _ = tokio::time::sleep(Duration::from_millis(70)) => {}
+        if a.get("harness_runs", run_id)?["cancelRequested"] == true {
+            if child.poll_exit().is_none() {
+                cancelled = true;
+                child.terminate();
+            }
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     if cancelled {
-        let _ = child.collect(false, true);
+        let stopped = child.collect(false, true);
+        if !stopped.exit_known {
+            mutate(a, run_id, |r| {
+                update_step(r, step_id, |step| {
+                    step["status"] = json!("unknown");
+                    step["ended"] = json!(now());
+                });
+                Ok(())
+            })
+            .await?;
+        }
         return Err(anyhow::anyhow!("CANCELLED"));
     }
     let out = child.collect(timed_out, false);
@@ -1404,28 +1433,8 @@ async fn tool_run_terminal(
     };
     let stdout = cap(&out.stdout);
     let stderr = cap(&out.stderr);
-    let sandbox_denied = restricted && !out.timed_out && out.exit_code != 0 && out.denied;
-    let raw_cwd = cwd.to_string_lossy();
-    if sandbox_denied {
-        let command_copy = command_text.clone();
-        mutate(a, run_id, |r| {
-            if !r["sandboxDenials"].is_array() {
-                r["sandboxDenials"] = json!([]);
-            }
-            let list = r["sandboxDenials"].as_array_mut().unwrap();
-            list.push(json!({
-                "command": command_copy, "cwd": raw_cwd, "escalate_to": "full",
-                "exitCode": out.exit_code, "at": now()
-            }));
-            if list.len() > 30 {
-                list.remove(0);
-            }
-            Ok(())
-        })
-        .await?;
-    }
     let mut value = json!({
-        "ok": out.exit_code == 0 && !out.timed_out, "exitCode": out.exit_code,
+        "ok": out.exit_known && out.exit_code == 0 && !out.timed_out && !out.partial_failure && !out.denied, "partialFailure":out.partial_failure,"permissionDenied":out.denied, "exitCode": out.exit_code,
         "stdout": stdout, "stderr": stderr,
         "truncated": out.stdout.chars().count() > 20_000 || out.stderr.chars().count() > 20_000,
         "timedOut": out.timed_out, "cwd": cwd.to_string_lossy(),
@@ -1438,14 +1447,6 @@ async fn tool_run_terminal(
     if out.timed_out {
         value["error"] =
             json!({"code":"TIMEOUT","message":format!("命令超过 {timeout_ms} ms，已终止")});
-    } else if sandbox_denied {
-        value["ok"] = json!(false);
-        value["sandboxDenied"] = json!(true);
-        value["error"] = json!({
-            "code": "SANDBOX_DENIED",
-            "message": "受限 PowerShell 报告权限异常，无法证明由哪条规则触发。如果确需越界，请用完全相同的 command/cwd 重试 run_terminal，并增加 escalate_to:\"full\" 和非空 reason；核心会请用户审批。",
-            "escalate_to": "full"
-        });
     }
     Ok(value)
 }
@@ -1890,6 +1891,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
     ensure!(run.is_object(), "运行不存在");
     let epoch = uid();
     let state = s(&run, "state");
+    let home = clean_path(a.root.canonicalize()?);
     if state == "interrupted" {
         // Do not auto-repeat a non-idempotent tool. We require an explicit
         // confirmation that unknown side effects were checked.
@@ -1899,6 +1901,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
         );
         mutate(&a, &id, |r| {
             ensure!(r["state"] == "interrupted", "运行已恢复");
+            r["dataRoot"] = json!(home);
             r["workerEpoch"] = json!(epoch);
             r["activeJob"] = Value::Null;
             r["ended"] = Value::Null;
@@ -1928,6 +1931,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
     } else if state == "paused" {
         mutate(&a, &id, |r| {
             ensure!(r["state"]=="paused","运行已恢复");
+            r["dataRoot"]=json!(home);
             r["workerEpoch"]=json!(epoch);
             if r["pendingTools"].is_null(){close_batch(r,"SKIPPED_AFTER_PAUSE");}
             r["repeatCount"]=json!(0);
@@ -2008,7 +2012,13 @@ async fn save_config(a: &App, req: &Value) -> Result<Value> {
         let v = req.get("workspaces").unwrap_or(&req["workspace"]);
         cfg["permission"]["directories"] = json!(conversations::workspaces(v));
     }
+    if cfg["permission"]["directories"].is_array() {
+        effective_permission(&cfg, &clean_path(a.root.canonicalize()?))?;
+    }
     if req["clearSessionRoots"] == true {
+        cfg["sessionReadFiles"] = json!([]);
+        cfg["sessionWriteFiles"] = json!([]);
+        cfg["sessionDirectoryReads"] = json!([]);
         cfg["sessionGrantedRoots"] = json!([]);
         cfg["sessionReadRoots"] = json!([])
     }

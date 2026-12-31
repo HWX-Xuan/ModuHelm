@@ -73,9 +73,22 @@ async fn prepare(a: &App, run_id: &str, call: &Value) -> Result<Option<Prepared>
         )
         .await?
         {
-            "CANCELLED" => return Ok(None),
-            "DENIED" => step.error = Some(reject("DENIED", "用户拒绝了此工具调用")),
-            _ => {
+            ApprovalOutcome::Cancelled => return Ok(None),
+            ApprovalOutcome::Denied(note) => {
+                let err = match note {
+                    Some(n) => {
+                        let mut v = reject(
+                            "DENIED",
+                            &format!("用户拒绝了此工具调用，并指示接下来的做法：{n}。请遵循该指示调整后续步骤，不要绕过或重复刚才被拒绝的调用。"),
+                        );
+                        v["userInstruction"] = json!(n);
+                        v
+                    }
+                    None => reject("DENIED", "用户拒绝了此工具调用"),
+                };
+                step.error = Some(err);
+            }
+            ApprovalOutcome::Allowed => {
                 mutate(a, run_id, |r| {
                     update_step(r, &step.id, |s| s["status"] = json!("queued"));
                     Ok(())
@@ -101,7 +114,6 @@ async fn invoke_prepared(a: &App, run_id: &str, item: &Prepared) -> Result<Value
     let name = &item.name;
     let args = &item.args;
     let step_id = &item.id;
-    let call_id = &item.call;
     let current = a.get("harness_runs", run_id)?;
     ensure!(
         current["cancelRequested"] != true && current["state"] == "running",
@@ -123,33 +135,6 @@ async fn invoke_prepared(a: &App, run_id: &str, item: &Prepared) -> Result<Value
             }
         }
     }
-    if name == "run_terminal" && result.as_ref().is_ok_and(|v| v["sandboxDenied"] == true) {
-        let first = result.as_ref().unwrap();
-        mutate(a, run_id, |r| {
-            update_step(r, step_id, |step| {
-                step["firstAttempt"] = first.clone();
-                step["output"] = first.clone()
-            });
-            Ok(())
-        })
-        .await?;
-        let mut retry = (*args).clone();
-        retry["cwd"] = result.as_ref().unwrap()["cwd"].clone();
-        retry["escalate_to"] = json!("full");
-        retry["reason"] = json!("受限命令访问被拒，可能已产生部分副作用。确认重新执行整条命令？");
-        let current = a.get("harness_runs", run_id)?;
-        if let Decision::Approval(scope) = decision(&current, name, &retry) {
-            match request_approval(a, run_id, step_id, call_id, name, &retry, &scope).await? {
-                "ALLOWED" => result = execute_tool(a, run_id, name, &retry, step_id).await,
-                "CANCELLED" => bail!("CANCELLED"),
-                _ => {
-                    let output = result.as_mut().unwrap();
-                    output["error"] = json!({"code":"DENIED","message":"用户拒绝重跑。请勿重试。"});
-                }
-            }
-        }
-    }
-
     result
 }
 
@@ -285,7 +270,7 @@ pub(super) async fn execute_tool(
     {
         if s(step, "approvalScope").starts_with("path:") {
             let mut ap = a.get("harness_approvals", s(step, "approvalId"))?;
-            let (handle, identity) = security::pin_directory(Path::new(s(&ap, "grantRoot")))?;
+            let (handle, identity) = security::pin_directory(Path::new(s(&ap, "pinRoot")))?;
             let raw = match name {
                 "run_terminal" => s(args, "cwd"),
                 "plugin_validate" | "plugin_install_preview" => s(args, "directory"),

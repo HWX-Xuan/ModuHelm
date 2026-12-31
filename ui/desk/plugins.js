@@ -579,6 +579,8 @@ async function openPluginDockPanel(pluginId, opts = {}) {
  if (typeof opts === 'string') opts = { instanceId: opts }
  let binding = opts.binding === 'session' ? 'session' : 'follow'
  const rawSid = opts.sessionId || cur()?.id || ''
+ // A client may have created this session between idle polls.
+ if(binding==='session' && rawSid && !treeMap.has(rawSid))await refreshTrees()
  const persisted = !!(rawSid && typeof treeMap !== 'undefined' && treeMap.has(rawSid))
  if (binding === 'session' && !persisted) {
   binding = 'follow'
@@ -605,6 +607,7 @@ async function openPluginDockPanel(pluginId, opts = {}) {
   action: 'activate',
   id: pluginId,
   binding,
+  ...(opts.digest?{digest:opts.digest}:{}),
   ...(sessionId ? { sessionId } : {}),
   ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
  }
@@ -618,6 +621,7 @@ async function openPluginDockPanel(pluginId, opts = {}) {
     action: 'activate',
     id: pluginId,
     binding: 'follow',
+    ...(opts.digest?{digest:opts.digest}:{}),
     ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
    })
   } else {
@@ -999,7 +1003,7 @@ async function handleInstallProposal(proposalId) {
    ? [
       ...regularPerms.map(perm => {
        const [label, desc] = describePerm(perm)
-       return `<label class="extCheckRow"><input type="checkbox" checked disabled><div><b>${esc(label)}</b><small>${esc(desc)} (<code>${esc(perm)}</code>)</small></div></label>`
+       return `<label class="extCheckRow"><input type="checkbox" data-proposal-perm value="${esc(perm)}"><div><b>${esc(label)}</b><small>${esc(desc)} (<code>${esc(perm)}</code>)</small></div></label>`
       }),
       ...wsPerms.map(perm => {
        const [label, desc] = describePerm(perm)
@@ -1007,21 +1011,101 @@ async function handleInstallProposal(proposalId) {
       }),
      ].join('')
    : '<p class="muted">此插件不申请额外敏感权限。</p>'
-  const html = `<div class="stack" data-proposal-id="${esc(proposalId)}" data-proposal-digest="${esc(p.digest || '')}">
+  const html = `<div class="stack" data-plugin="${esc(m.id)}" data-proposal-id="${esc(proposalId)}" data-proposal-digest="${esc(p.digest || '')}">
    <div class="extHead">
     <h3>Agent 请求安装插件「${esc(m.name || m.id)}」</h3>
     <p class="muted extSub">ID: <code>${esc(m.id)}</code> · 版本 <code>v${esc(m.version || '1.0.0')}</code> · ${p.develop ? '本地开发目录绑定' : '独立快照安装'}</p>
    </div>
    <div class="extCard"><b>申请权限</b>${permHTML}</div>
+   <label class="row"><input type="checkbox" data-proposal-trust>信任当前摘要的执行代码</label>
+   <label class="row"><input type="checkbox" data-proposal-enable>安装后启用</label>
+   ${m.contributions?.panel||m.contributions?.web?'<label class="row"><input type="checkbox" data-proposal-open>启用后打开面板</label>':''}
+   <div role="status" data-proposal-status>等待确认，未安装</div>
+   <div role="alert" data-proposal-error></div>
    <p class="muted extTiny">摘要：<code>${esc((p.digest || '').slice(0, 20))}…</code> · 不会向插件暴露宿主管理凭据或 API 密钥。</p>
    <div class="row actions">
     ${btn('extProposalReject:' + proposalId, '拒绝安装', 'X', 'box')}
-    ${btn('extProposalConfirm:' + proposalId, '确认安装并启用', 'ShieldCheck', 'primary')}
+    ${btn('extProposalConfirm:' + proposalId, '确认安装', 'ShieldCheck', 'primary')}
    </div>
   </div>`
-  dialog('extProposal', '确认安装 Agent 创建的插件', html)
+  prefSizes.extProposal=[570,540]
+  window7('extProposal','确认插件安装',html,'proposal-'+proposalId)
  } catch (e) {
   reportError(e)
+ }
+}
+
+async function confirmProposal(button,proposalId) {
+ const box=button.closest('[data-proposal-id]')
+ if(!box || box.dataset.proposalId!==proposalId || button.disabled)return
+ const {plugin:id,proposalDigest:digest}=box.dataset
+ const status=box.querySelector('[data-proposal-status]'),error=box.querySelector('[data-proposal-error]')
+ const reject=box.querySelector('[data-a^="extProposalReject:"]')
+ const selected=[...box.querySelectorAll('[data-proposal-perm]:checked')].map(el=>el.value)
+ const trust=box.querySelector('[data-proposal-trust]').checked
+ const enable=box.querySelector('[data-proposal-enable]').checked
+ const open=box.querySelector('[data-proposal-open]')?.checked
+ if(open&&!enable){error.textContent='打开面板需要同时勾选启用。';return}
+ button.disabled=reject.disabled=true
+ box.querySelectorAll('input').forEach(el=>el.disabled=true)
+ let step='安装',row
+ const read=async()=>{
+  row=await api('plugins',{action:'get',id})
+  if(row.digest!==digest)throw Error('当前安装摘要已变化，请在扩展中心重新审核')
+  const grants=row.grants||[]
+  status.textContent=['已安装',grants.length?'已授权 '+grants.join('、'):'未授权',row.trusted?'已信任':'未信任',
+    row.enabled?'已启用':'未启用',row.active?'已激活':'未激活'].join(' · ')
+ }
+ const apply=async(action,params,verify)=>{
+  await api('plugins',{action,id,digest,...params})
+  await read()
+  if(!verify())throw Error('回读结果与选择不符')
+ }
+ try{
+  error.textContent=''
+  if(!box.dataset.installed){
+   const installed=await api('plugins',{action:'proposal.confirm',proposalId,digest})
+   if(installed.id!==id||installed.digest!==digest)throw Error('返回的插件标识或摘要不符')
+   box.dataset.installed='true'
+   reject.hidden=true
+  }
+  step='状态回读'
+  await read()
+  const missing=selected.filter(p=>!row.grants.includes(p))
+  if(missing.length){
+   step='授权'
+   await apply('grant',{permissions:missing},()=>selected.every(p=>row.grants.includes(p)))
+  }
+  if(trust&&!row.trusted){
+   step='信任'
+   await apply('trust',{trusted:true},()=>row.trusted)
+  }
+  if(enable&&!row.enabled){
+   step='启用'
+   await apply('enable',{},()=>row.enabled)
+  }
+  if(open&&!row.active){
+   step='激活'
+   await refreshPlugins(false)
+   await openPluginDockPanel(id,{digest})
+   await read()
+   if(!row.active)throw Error('未检测到活动面板')
+  }
+  button.textContent='关闭'
+  button.dataset.a='close'
+ }catch(e){
+  error.textContent=step+'失败 · '+e.message
+  if(box.dataset.installed){
+   try{await read()}catch(err){status.textContent='状态未知 · '+err.message}
+   button.textContent='重试未完成步骤'
+  }else{
+   status.textContent='安装未确认，请核对扩展中心和提案状态。'
+   reject.disabled=false
+   box.querySelectorAll('input').forEach(el=>el.disabled=false)
+  }
+ }finally{
+  button.disabled=false
+  await refreshPlugins(false)
  }
 }
 
@@ -1075,6 +1159,7 @@ async function startPluginEvents() {
 function handleCoreEvent(evt) {
  if (!evt || typeof evt !== 'object') return
  if (evt.type === 'stream.gap') {
+  schedulePoll(true)
   refreshPlugins().catch(() => {})
   reconcileDetachedPanelsAfterGap().catch(() => {})
   schedulePluginEnvPush(true)
@@ -1136,6 +1221,7 @@ function handleCoreEvent(evt) {
  }
  if (evt.type === 'job.state' || evt.type === 'run.state') {
   const st = evt.data?.state
+  schedulePoll(true)
   if (st === 'done' || st === 'completed') pluginState.happyUntil = Date.now() + 4000
   if (st === 'waiting_approval' && typeof harnessPoll === 'function') harnessPoll(true)
   schedulePluginEnvPush(true)
@@ -1554,7 +1640,8 @@ function renderUpdatesTabHTML(p) {
    </div>
    ${origin.bundleUrl || origin.url ? `<p class="muted extTiny">更新端：<code>${esc(origin.updateUrl || origin.url || origin.bundleUrl)}</code></p>` : ''}
    ${upd?.available ? `<div class="extUpdateBox">
-    <div class="between"><b>可升级至 v${esc(upd.manifest?.version || '')}</b>${btn('extApplyUpdate:' + p.id, upd.needsConfirmation ? '审核新增权限并更新' : '一键更新', 'Download', 'mini primary')}</div>
+    <div class="between"><b>可升级至 v${esc(upd.manifest?.version || '')}</b>${btn('extApplyUpdate:' + p.id, '确认更新', 'Download', 'mini primary')}</div>
+    <p>更新后插件将禁用并清空信任与授权，请重新核对。</p>
     ${upd.notes ? `<p class="muted extTiny">${esc(upd.notes)}</p>` : ''}
     ${Array.isArray(upd.added) && upd.added.length ? `<p class="extTiny warnText">新增权限：${esc(upd.added.join(', '))}</p>` : '<p class="muted extTiny">权限无新增；若激活失败将自动回滚至当前版本。</p>'}
    </div>` : ''}
@@ -1597,6 +1684,7 @@ function renderMarketViewHTML() {
        ${installed ? '<span class="chip ok">已安装</span>' : (item.offline ? '<span class="chip">离线目录项</span>' : btn('extMarketInstall:' + item.id, '预览安装', 'Download', 'mini primary'))}
       </div>
       <p class="muted extTiny">${esc(item.description || (item.offline ? '官方推荐扩展；联网接入官方源或镜像源后即可一键预览并安装。' : '暂无简介'))}</p>
+      ${item.bundleUrl?`<p class="muted extTiny">包下载源　<code>${esc(item.bundleUrl)}</code></p>`:""}
       <div class="row wrap extMarketMeta">
        ${isOfficial ? '<span class="chip accent">官方目录</span>' : '<span class="chip">自定义目录</span>'}
        ${hasSha ? '<span class="chip ok">含 SHA-256 校验</span>' : (!item.offline ? '<span class="chip warn">未提供摘要</span>' : '')}
@@ -1609,12 +1697,13 @@ function renderMarketViewHTML() {
  return `
   <div class="extMarketBar between wrap">
    <div class="row wrap">
-    <label class="row extSourcePick"><span class="muted">安装源</span><select id="extCatalogSource">${srcKeys.map(k => `<option value="${esc(k)}" ${k === selectedSrc ? 'selected' : ''}>${esc(catalogSourceLabel(k))}</option>`).join('')}</select></label>
+    <label class="row extSourcePick"><span class="muted">索引源</span><select id="extCatalogSource">${srcKeys.map(k => `<option value="${esc(k)}" ${k === selectedSrc ? 'selected' : ''}>${esc(catalogSourceLabel(k))}</option>`).join('')}</select></label>
     ${btn('extCatalogAddSource', '添加自定义源', 'Globe', 'mini box')}
     ${btn('extCatalogRefresh', '刷新目录', 'RefreshCw', 'mini box')}
    </div>
    <small class="muted">${cat?.registryUrl ? `索引：<code>${esc(cat.registryUrl)}</code>` : '仅在手动点击时联网拉取 · 绝不执行安装期脚本'}</small>
   </div>
+  ${selectedSrc==="mirror"?"<p class=muted>中国大陆镜像通过 jsDelivr 获取索引和官方仓库包。其他仓库、直链和独立更新地址仍使用原地址，下载失败不会自动换源。</p>":""}
   ${banner}
   <div class="extMarketBody">${gridHTML}</div>
  `
@@ -1899,7 +1988,7 @@ function showInstallPreviewDialog({ bundle, directory, prev, remote, title }) {
   <div class="extHead">
    <div class="row wrap"><h3>${esc(title)} · ${esc(m.name || m.id)}</h3>${describeInstallSourceBadge(prev, directory)}${shaHTML}</div>
    <p class="muted extSub">ID: <code>${esc(m.id)}</code> · 版本 <code>v${esc(m.version || '1.0.0')}</code> · Schema v${esc(m.schemaVersion || 1)} · 快照摘要 <code>${esc((prev.digest || '').slice(0, 16))}…</code></p>
-   ${originUrl ? `<p class="muted extTiny">解析地址：<code>${esc(originUrl)}</code></p>` : ''}
+   ${originUrl ? `<p class="muted extTiny">包下载源　<code>${esc(originUrl)}</code></p>` : ''}
   </div>
   ${prev.resetsAuthorization ? '<div class="extSafeBanner">检测到版本内容或摘要已变化：安装后将重置旧授权，请核对下方权限。</div>' : ''}
   <div class="extCard"><b>此插件希望获得以下能力</b>${permHTML}</div>
@@ -2134,26 +2223,7 @@ function pluginAct(a, raw, i, x, e) {
    api('plugins', { action: 'proposal.reject', proposalId: raw }).then(() => { end7(w); say('已拒绝此次插件安装提案') }).catch(reportError)
    return true
   }
-  case 'extProposalConfirm': {
-   const w = x.closest('.win7')
-   const box = w?.querySelector('[data-proposal-id]')
-   const digest = box?.dataset?.proposalDigest || ''
-   api('plugins', { action: 'proposal.confirm', proposalId: raw, digest })
-    .then(async res => {
-     const pid = res?.plugin?.id || res?.id
-     if (pid) {
-      const perms = (res?.plugin?.manifest?.permissions || []).filter(p => !WORKSPACE_PERMS.has(p))
-      if (perms.length) await api('plugins', { action: 'grant', id: pid, digest, permissions: perms }).catch(() => {})
-      await api('plugins', { action: 'trust', id: pid, digest, trusted: true }).catch(() => {})
-      await api('plugins', { action: 'enable', id: pid }).catch(() => {})
-     }
-     end7(w)
-     await refreshPlugins(false)
-     say('已确认安装并启用 Agent 创建的插件')
-    })
-    .catch(reportError)
-   return true
-  }
+  case 'extProposalConfirm': confirmProposal(x,raw).catch(reportError); return true
   case 'extCreatorQuickPreview': launchPluginCreator(x.closest('.win7'), true); return true
   case 'extCreatorLaunchAgent': launchPluginCreator(x.closest('.win7'), false); return true
   case 'extEnable': api('plugins', { action: 'enable', id: raw }).then(() => refreshPlugins(false)).then(() => say('已启用插件 · ' + raw)).catch(reportError); return true
@@ -2194,7 +2264,7 @@ function pluginAct(a, raw, i, x, e) {
      pluginState.detailCache.delete(raw)
      return refreshPlugins(false)
     })
-    .then(() => say('插件已更新完成；若首次激活异常将自动回滚'))
+    .then(() => say('已更新并禁用，请重新核对信任与授权'))
     .catch(reportError)
    return true
   }

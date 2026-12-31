@@ -1,5 +1,7 @@
 # ModuHelm · Product vision and architecture decisions
 
+> **Any Model. Any Engine. Any Device. Your AI.**
+
 [简体中文](VISION.md) · [Current architecture](ARCHITECTURE.en.md) · [Security](SECURITY.en.md) · [Home](../README.en.md)
 
 This document stands on its own for a person or agent joining the project. The implementation baseline is Windows x64 v0.5.0, development commit `de6dcc5` and public source commit `7431621`. **Available** describes the current implementation. **Partial** means a path exists with gaps. **Reserved** means the design has a place for something. **Agreed direction** describes product decisions. **Proposals** still need design or prioritization. None of the future work below has a promised release date.
