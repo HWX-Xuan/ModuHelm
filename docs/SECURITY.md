@@ -1,87 +1,77 @@
-# ModuHelm 安全边界
+# ModuHelm v0.5.0 安全边界
 
-> 这份文档刻意把「做到了什么」和「没做到什么」分开写。安全边界靠明确的声明，不靠含糊的承诺。事实依据为 **v0.5.0** 源码。
+[English](SECURITY.en.md)
 
-## 1. 威胁模型与总体边界
+[架构说明](ARCHITECTURE.md) · [运行时序](RUNTIME.md) · [插件权限](../SDK/docs/PERMISSIONS.md) · [未来信任策略](VISION.md)
 
-ModuHelm 是**本机工具**：HTTP / SSE 服务只监听 `127.0.0.1`，不做局域网监听、不设云端中继，主页面 `connect-src 'self'`。它重点防范：
+本文描述 Windows x64 现版的实现约束。范围是项目源码静态核对，未进行独立攻防测试。
 
-1. 本机其他低权限进程或受限子进程读取核心令牌、数据库与云端密钥；
-2. Agent 在受限模式下越出授权目录写入或静默绕过审批；
-3. 插件页面、第三方插件包或外部工具脚本窃取宿主管理权限、API Key 明文或跨插件/跨工作区隐私数据；
-4. 崩溃、中断或取消后自动重放带副作用的工具调用。
+## 1. 使用前先了解的限制
 
-它**不宣称**防御以下情况：
+- 主服务只监听本机回环。不要把已有管理端口转发到局域网或公网。本机令牌足以发起高影响操作，包括改动引擎、提交任务和产生云端费用。
+- Windows 受限终端主要限制写入。**读取与网络未隔离**。未使用 AppContainer。宿主可报告 UAC 静默提权策略，当前沙箱不能阻断所有提权路径。
+- 同一用户下的恶意中高完整性进程、管理员及用户主动运行的任意原生程序可能访问宿主数据或系统资源。请单独审查模型运行器、外部依赖与插件工具。
+- 会话、全文索引和任务文件未加密。选择云端模型时，请求可能包含提示词、历史、附件内容和工具结果。避免向未授权的服务发送敏感资料。
 
-- 同一用户下已有恶意中/高完整性进程直接读内存或普通用户目录；
-- 已获得管理员权限或处于 Windows UAC 静默提权（`ConsentPromptBehaviorAdmin = 0`）下的系统级提权；
-- Agent 终端的读取与网络访问（受限模式**未隔离**读取和网络）；
-- AppContainer 级别的进程隔离（Windows 实现不是 AppContainer）。
+## 2. 谁有权做什么
 
-本地会话历史、全文索引与任务文件未加密。只连接可信服务与插件，避免将本地 API 暴露到公网。
+[access.rs](../src/access.rs) 中的主体为本机身份 `Local { manager }` 和受限身份 `Client`。插件 Bridge 另走实例凭据通道。
 
-## 2. 本机三层鉴权与一次性注入
-
-| 层级 | 载体 | 来源与保护 |
+| 身份 | 证明方式 | 现版范围 |
 | --- | --- | --- |
-| 普通本机调用 | `Authorization: Bearer <token>` | 64 位十六进制随机串，写入受私有 ACL 保护的 `token` 文件；校验 `Origin` 等于本机 `base` |
-| 管理级调用 | `X-ModuHelm-Management` | 独立 64 位十六进制密钥，仅经本机命名管道 `\\.\pipe\ModuHelm-admin-<port>`（`reject_remote_clients(true)`）一次性注入主窗内存（`window.__mhAuthorize`），调用后删除 |
-| 资源受限客户端 | `Authorization: Bearer <id>.<secret>` | 经 `POST /api/clients` 签发，仅允许访问指定 `mh://local/default/{plugin,job,run,session}/<id>` 资源，可随时吊销 |
+| 本机调用者 | `Authorization: Bearer <token>` | 令牌来自专用数据目录。除状态读取，还能操作模型、引擎、作业等。不是只读凭据 |
+| 具备管理权限的本机调用者 | 在本机 Bearer 之外提供 `X-ModuHelm-Management` | 插件管理与开发、客户端授权、会话搜索、附件、创建运行、审批、恢复及部分其他写操作 |
+| 受限客户端 | 经管理端签发的 `Bearer <id>.<secret>` | 可读自身身份，按授权订阅事件，读取指定 plugin、job、run 摘要。session 范围用于事件，不能据此读取完整历史 |
+| 插件页面 | 通过可信宿主页代持的随机实例 | 限于 Bridge 的白名单方法、实例、摘要、启用状态和授权范围 |
 
-所有密钥比对统一走 `secret_matches`（先比长度，再以 `std::hint::black_box` 逐字节异或常量时间比较）。所有 JSON 响应统一携带 `Cache-Control: no-store`，避免敏感状态残留在 WebView2 HTTP 磁盘缓存中。
+[路由](../src/routes.rs) 在请求携带 Origin 时检查来源。管理授权按接口和动作判定。例如 `providers` 的 open 和 reload 需要管理头，Harness 的 cancel 与 memory 不在同一组管理检查里。调用者应按所需能力选择最小身份。
 
-## 3. 凭据与云端通信
+管理密钥在 Core 生命周期内使用。本机同用户且满足完整性要求的可信客户端可通过 `\\.\pipe\ModuHelm-admin-<port>` 获取。管道拒绝远端客户端。管理头能证明持有凭据，不能证明用户本人点击了按钮。
 
-- 云端 API 密钥经 Windows DPAPI（`CryptProtectData` / `CryptUnprotectData`，当前用户作用域、`CRYPTPROTECT_UI_FORBIDDEN`）加密存储于 SQLite，`cloud.json` 不含明文密钥；也可从 OS 环境变量读取。
-- 云端与远程插件请求均强制 `https_only(true)`（仅回环测试地址允许 HTTP）、禁止 HTTP 重定向（`Policy::none()`）、按需读取 Windows 静态系统代理（不触发 PAC/WPAD）。
-- 发行版随附 `ModuHelm-0.5.0-SHA256.txt`；当前便携包未代码签名，请保留系统防护。
+桌面主窗及受信子窗口由宿主注入授权入口。调用后删除 `__mhAuthorize`，页面仍保留 `__mhAdmin` 对应的授权能力，Bearer 可存在 sessionStorage。不要把秘密放进插件、模型上下文、命令行、日志或截图。常规 JSON 成功响应使用 `no-store`，不能假定所有错误响应都带相同缓存头。
 
-## 4. 私有目录 ACL 与句柄固定（`src/security.rs`）
+## 3. 存储和网络
 
-应用数据目录及 `jobs`、`direct-tmp`、`token`、`console.sqlite`、`cloud.json`、`plugin-data` 均应用仅 SYSTEM 与当前用户可访问的受保护 SDDL 描述符（`PROTECTED_DACL_SECURITY_INFORMATION` + Medium Integrity `NW` 标签）：
+- 默认数据目录为 `%LOCALAPPDATA%\ModuHelm`。`MODUHELM_HOME` 只能指向应用专用目录，启动可能调整访问权限。[security.rs](../src/security.rs) 对私有对象设置受保护 DACL 和 Medium `NRNW` 标签。应用自有工作区和临时目录使用另行配置的低完整性规则。关键路径以句柄核对类型、重解析点、文件硬链接或目录身份，具体覆盖取决于调用点。
+- 云端密钥使用当前用户的 Windows DPAPI 保护并存入 SQLite，或从与内置预设及官方地址匹配的环境变量获取。`cloud.json` 用于声明配置，不应写明文密钥。
+- 云端可连接本机 HTTP 服务，外部云端地址使用 HTTPS。网络插件包使用不带凭据或查询参数的公共 HTTPS 地址，回环测试入口需显式测试配置。下载拒绝重定向，系统代理与直连解析路径有区别。见 [cloud.rs](../src/cloud.rs)、[catalog.rs](../src/catalog.rs) 与 [remote.rs](../src/remote.rs)。
+- v0.5.0 Windows 便携包未代码签名。随附摘要可以核对文件完整性，可信分发渠道仍然重要。
 
-- `protect()` 使用 `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` 打开目标句柄，先核对**非重解析点**、对象类型一致、普通文件硬链接数为 1，再在**同一句柄**上设 ACL 并回读 `GetKernelObjectSecurity` 校验，消除路径重解析 TOCTOU；
-- `pin_directory()` 在启动受限进程或读写插件私有数据前以卷序列号 + 文件索引固定目录并校验非链接。
+## 4. 插件安装、更新和撤销
 
-## 5. 插件沙箱、Bridge 隔离与供应链校验（`src/plugins.rs`、`src/bridge.rs`、`src/remote.rs`、`src/statistics.rs`）
+包安装阶段执行静态解析和校验，不运行 npm 安装脚本。网络包单次下载上限 16 MiB，包内解码后的文件总量另受 8 MiB 限制。下载文件的 SHA-256 和 Core 对包内容计算的摘要用途不同。单次网络预览绑定待安装内容、摘要和有效期。`verified` 表示预期文件摘要匹配，**当前没有发布者公钥验签**。
 
-- **零安装期脚本**：远程安装（插件市场 / GitHub / HTTPS `.bundle.json`）仅下载并静态解析 JSON 包，绝不执行 `npm install`、`postinstall` 或任意壳脚本。下载后绑定单次 `previewId` 与真实内容 **SHA-256** 摘要，确认安装时再次比对，防止预览与安装之间内容被替换；更新源信任（`origin`）与执行信任（`trusted`）分离，新增权限须重新确认，首次激活失败自动回滚。
-- **前端 iframe 与独立窗口隔离**：插件页面固定运行在 `sandbox="allow-scripts"` 与严格 CSP（`default-src 'none'`、仅允许当前随机实例路径 `/plugin-ui/<asset>/` 加载资源、`frame-ancestors 'self'`、`base-uri 'none'`、`form-action 'none'`）下；宿主页严格校验 `e.source` 映射与 `e.origin === 'null'`，绝不把 `instance` 令牌、管理密钥或 API Key 暴露给插件。
-- **Bridge 最小接口面**：`/api/bridge` 限制载荷 ≤ 128 KiB，仅开放白名单方法（`mh.context`、`mh.settings.*`、`mh.data.*` 64 KiB 独立存储、`mh.statistics.get`、`mh.credentials.probe` 仅返回可用性布尔值），绝不路由到任何管理接口。
-- **分级脱敏与按工作区授权**：
-  - **L0（默认只读投影）**：仅传递纯数值遥测（CPU/RAM/GPU 数值、上下文占用数字、运行相位），不含会话标题、原始 ID、路径、模型名或硬件名。
-  - **L1（跨会话与工作区分析）**：`statistics.workspace.read` 与 `sessions.metadata.read` 必须按**具体工作区路径哈希**独立授权，切换工作区不自动继承；会话标题经正则掩码自动剥离本地路径、命令与疑似密钥片段，返回不透明 `sessionRef`；Agent 的 `full` 权限绝不替代插件的工作区隐私授权。
-- **外部 MCP 工具插件（`src/rpc.rs`）**：仅运行已启用、已信任且获授 `tools.execute` 的声明脚本，在 Windows Low IL + `WRITE_RESTRICTED` 受限令牌 + Job Object 下按次启动，结果强制标记 `trust: "untrusted_data"`。
-
-## 6. Agent 多目录沙箱与审批（`src/wsandbox.rs`、`src/harness/*`）
-
-「工作区内修改（`directory`）」模式在 Windows 上的真实边界：
-
-1. 为应用自有目录及会话授权的最多 32 个工作区目录按路径派生独立能力 SID，挂入受限令牌（`WRITE_RESTRICTED` + Low IL `S-1-16-4096`）并在命令结束时撤销临时 ACE；`sandbox-tmp` 独立重定向 `TEMP`/`TMP`/`USERPROFILE`；根目录拒绝对 Everyone 的 `FILE_DELETE_CHILD`；子进程环境变量清洗，不继承宿主 `MODUHELM_*` 或常见 API Key 变量。
-2. 进程挂入 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + UI 限制），取消或超时连同子进程树一并回收。
-3. 越界读写、跨工作区 `session_search(scope="all")`、外部 MCP 工具及受限终端权限异常升级均挂起等待用户审批；界面展示规范化后的真实目标路径/命令原文、可授权目录（`grantRoot`）及重复执行风险警告。
-4. 同一会话附带图片保存在隔离的 `sandbox-tmp/images-*` 目录，本会话及后续纯文本追问对该子目录拥有只读授权（父级 `sandbox-tmp` 仍属界外），过期自动清理。
-5. **完全权限（`full`）**：字面完全放开，不加目录、沙箱与工具执行审批限制（外部插件仍须用户预先安装、信任并授权）。
-
-## 7. 副作用与崩溃恢复
-
-- 连续只读工具并发执行，写操作设置写入屏障；中断、取消或重启时为未提交调用补齐明确错误或 `CANCELLED` 记录。
-- 核心异常重启后进入 `interrupted`，恢复前向用户列出结果未知的步骤并要求明确确认，绝不自动重放非幂等工具。
-- `conversations.rs` 仅投影「提问 + 最终回复」，避免旧工具 JSON 重新进入对话上下文。
-
-## 8. 明确的不隔离项与非目标
-
-| 项目 | 当前状态 |
+| 路径 | 现版实际结果 |
 | --- | --- |
-| Agent 终端读取范围 | **未隔离**（`read: not-isolated`） |
-| Agent 终端网络访问 | **未隔离**（`network: not-isolated`） |
-| Windows UAC 静默提权 | 不受当前沙箱阻断，通过 `elevationGuard` 透明上报宿主策略 |
-| AppContainer 隔离 | 未实现、不宣称 |
-| 命名管道名枚举 | 受限进程无法打开管理管道（`UnauthorizedAccessException`），但可枚举 `\\.\pipe\` 中的名称 |
-| 本地会话历史、FTS5 索引与任务文件 | 未加密 |
-| 横向局域网访问 | 当前版本仅绑定 `127.0.0.1`，管理管道拒绝远端客户端 |
+| 新装、直接 `update` | 建立默认禁用的记录，重新核对信任与授权 |
+| `update.check` / `update.apply` | 按更新来源、版本和摘要检查。来源未受信或新增权限时要求确认。保留启用状态与仍被声明的原授权，可加入已确认的新增普通权限。原版受信时把执行信任移到新摘要。工作区隐私授权需要单独核对 |
+| 手动 `rollback` | 恢复上一快照，禁用并清除执行信任与普通、工作区授权 |
+| 待激活版本失败 | 仍处于 `pendingActivation` 时，明确的激活失败或特定工具运行失败可恢复旧快照。MCP 业务错误等不能一概视为回滚条件 |
+| 开发目录变化 | 重读内容并核对目录，内容变化后需重新核实授权和执行信任。目录失效可导致停用 |
 
-## 9. 跨平台移植时的安全等价
+请通过管理接口回读最终记录，分别检查 `enabled`、`trusted`、`grants` 和工作区权限。来源信任、执行信任与数据访问授权各有用途。目标中的「同一发布者自动更新」仍待实现。见 [plugins.rs](../src/plugins.rs)、[updates.rs](../src/updates.rs) 和 [分发协议](../SDK/docs/PLUGIN-CATALOG.md)。
+
+### 页面、隐私和进程
+
+- 网页运行在 `sandbox="allow-scripts"` 的 iframe 中并受 CSP 约束。可信宿主核对消息来源窗口与不透明来源，再向 `POST /api/bridge` 转发。该入口在常规 Bearer 分派之前验证实例请求，载荷上限 128 KiB。网页不应获得管理令牌、实例密钥或云端密钥。
+- Bridge 可提供插件身份、设置、独立数据、统计及凭据可用性探测。L0 限制为筛选后的状态与遥测，可包含运行相位、布尔值等。L1 的 `statistics.workspace.read` 和 `sessions.metadata.read` 按规范化主工作区路径哈希分别授权。标题和模型信息可能敏感，正则掩码不能保证消除所有秘密。
+- 桌面挂件需要对应权限。停靠面板移出使用单独的窗口机制。受控外部工具还需启用、内容受信和 `tools.execute`。运行时复核摘要及授权代次，通过受限进程执行。工具输出作为不可信数据使用。自研 `exec` 引擎由普通进程路径启动，不能套用插件工具的沙箱保证。
+
+## 5. Agent 工具和目录
+
+`read`、`directory`、`custom` 和 `full` 对工具的开放程度不同。桌面新 Agent 会话通常选择工作区权限，API 省略权限时按只读默认处理。预设不能自行扩大授权。`full` 可跳过 Harness 工具审批并直接运行命令或安装插件，仍需满足插件自身的执行与隐私授权。
+
+- 内置文件工具根据规范化路径及授权根检查操作。受限终端使用 Low IL、`WRITE_RESTRICTED`、环境过滤与 Job Object。外部工作区按命令尝试创建临时授权并在结束时清理，受原有 ACL 和系统状态影响。临时目录 `sandbox-tmp` 为共享区域。
+- 终端升级、插件外部工具、跨区 `session_search` 等审批没有可授予的目录根时，只能单次允许或拒绝。即使界面给出会话级选项，也应按后端校验结果判断。升级执行可能重复产生副作用，先核实此前尝试。
+- **图片目录例外**。`imageDir` 可供后续纯文本追问定位附件。当前 [路径解析](../src/harness/policy.rs) 在读、写根分支之后都追加该目录。具备写入工具权限的运行不能依赖这个目录只读。临时目录的过期与清理依赖启动、会话清理等生命周期节点。
+
+## 6. 停止与恢复
+
+取消、禁用、撤权不会撤销已经完成的外部修改或付费请求。Core 重启时，活动运行可转为 `interrupted`。核实未知副作用后再确认继续。详情见[运行时序](RUNTIME.md)。
+
+使用 `--safe-mode` 启动新 Core 时会阻止插件激活、工具使用及开发监听。已有后台 Core 时新桌面可能只唤起或附着已有实例，恢复进程也可能未传递此参数。请核实实际服务返回的 `safeMode`。安全模式不会删除持久配置。
+
+## 7. 跨平台移植时需要重新验证的机制
 
 移植到 Linux / macOS / 移动端时，以下安全原语需建立语义等价物：
 
@@ -93,4 +83,4 @@ ModuHelm 是**本机工具**：HTTP / SSE 服务只监听 `127.0.0.1`，不做�
 | 命名管道管理通道 | Unix domain socket + `SO_PEERCRED` | 以对等凭据校验替代管道 ACL |
 | Job Object `KILL_ON_JOB_CLOSE` | 进程组 + `PR_SET_PDEATHSIG` / cgroup | 需确保多层子进程彻底回收 |
 
-模块耦合清单见 [ARCHITECTURE.md](ARCHITECTURE.md#7-平台耦合清单跨平台移植参考)。
+平台差异见[架构说明](ARCHITECTURE.md)。以上为移植候选，当前发行版仅支持 Windows x64。

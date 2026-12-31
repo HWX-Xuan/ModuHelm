@@ -5,7 +5,7 @@
 - official 为 https://raw.githubusercontent.com/HWX-Xuan/ModuHelm-Plugins/main/registry.json
 - mirror 为 https://cdn.jsdelivr.net/gh/HWX-Xuan/ModuHelm-Plugins@main/registry.json
 
-客户端只在显式请求时拉取。索引、bundle、update 均为无 BOM 的 UTF-8 JSON。公网仅接受无用户信息、无查询参数和片段的 HTTPS，禁止重定向。不依赖外部包管理器或安装期脚本。使用 Windows 静态 HTTPS 代理和 bypass，未启用 PAC/WPAD。连接检查会先解析目的主机并拒绝非公网地址，使用代理时还依赖代理对目标域名的解析和访问控制。请求 20 秒超时。下载中断、来源不可达或校验失败均不执行安装。
+客户端只在显式请求时拉取。索引、bundle、update 均为无 BOM 的 UTF-8 JSON。公网仅接受无用户信息、无查询参数和片段的 HTTPS，禁止重定向。不依赖外部包管理器或安装期脚本。使用 Windows 静态 HTTPS 代理和 bypass，未启用 PAC/WPAD。地址字面量先检查公网范围。系统代理路径依赖代理解析和访问控制。直连路径检查域名解析结果，允许公网地址及 TUN 使用的 198.18.0.0/15 映射地址。请求 20 秒超时。下载中断、来源不可达或校验失败均不执行安装。
 
 ## 发布仓库示例
 
@@ -105,6 +105,6 @@ input 接受插件 ID、owner/repo、owner/repo@ref、https://github.com/owner/r
 
 预览保存在进程内，10 分钟有效，最多 16 份、合计约 48 MiB。网络安装不会重新下载。列表点击安装时一并传 sourceId 和已展示的 sha256，切换镜像时保留原预期摘要。verified 仅表示预期文件摘要匹配。安装后根据用户明确选择依次 trust、grant、enable。授权与启用均独立，不可因 publisher 字符串或官方来源自动勾选。隐私权限使用 workspace.grant。Agent 的 full 本地直装和 directory/custom 提案策略保持原样。
 
-origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest 和明确 confirm。回滚后插件禁用，重新授权。重新选择目录不会偷偷改变已有更新来源。
+origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest 和明确 confirm。update.apply 可能继承旧摘要的执行信任。手动回滚后插件禁用，重新授权。详见[来源更新](LIFECYCLE.md#来源更新)。重新选择目录不会偷偷改变已有更新来源。
 
 隔离测试设置 MODUHELM_PLUGIN_TEST_LOOPBACK=1，MODUHELM_PLUGIN_REGISTRY 和 MODUHELM_PLUGIN_MIRROR 可覆盖为 HTTP 127.0.0.1 或 [::1]。这个开关仅影响插件下载器，测试中所有公网下载在 DNS 前拒绝。正常运行不要设置。tests/remote.cjs 自动提供这些设置。

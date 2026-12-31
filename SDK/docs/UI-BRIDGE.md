@@ -1,6 +1,6 @@
 # UI Bridge v1
 
-管理端调用 activate 或 widget.open 获得实例。声明式 panel 的 title 和 text 作为纯文本渲染。Web 贡献使用宿主返回的 assetUrl。两个入口可同时存在。示例见 [hello-plugin](../examples/hello-plugin/index.html) 和原生窗口的[宿主转发器](../../src/widget.html)。
+管理端调用 activate 或 widget.open 获得实例。声明式 panel 的 title 和 text 作为纯文本渲染。Web 贡献使用宿主返回的 assetUrl。两个入口可同时存在。示例见 [hello-plugin](../examples/hello-plugin/index.html) 和原生窗口的宿主转发器（源码仓库 `src/widget.html`）。
 
 ## 嵌入约束
 
@@ -24,12 +24,13 @@ async function receive(e) {
 
 |method|params|result|
 |---|---|---|
-|mh.context|空对象|id、version、grants、desktop|
+|mh.context|空对象|id、version、grants、surface、instanceId、binding、desktop|
 |mh.data.get|key|value，缺失为 null|
 |mh.data.set|key、value|ok|
 |mh.settings.get|空对象|id、instanceId、values|
 |mh.settings.set|values 对象补丁|id、instanceId、values|
 |mh.credentials.probe|ref 为授权的 mh://local/default/provider/ID|available|
+|mh.statistics.get|view、可选 limit 等，见[统计与隐私授权](HOST-ENV.md)|schemaVersion、scope、quality、data|
 
 key 使用小写字母开头，余下为小写 ASCII 字母、数字或连字符，总长 1 至 40。每个插件的 JSON 数据上限为 65536 字节。见 [bridge.v1.json](../schema/bridge.v1.json)。
 

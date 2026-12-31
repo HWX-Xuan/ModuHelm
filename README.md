@@ -5,106 +5,76 @@
 <h1 align="center">ModuHelm 万象坞</h1>
 
 <p align="center">
-  由 Rust 核心驱动的可扩展 AI 工作平台 · 零脚本插件生态、并发 Agent、多模态分支与音频制作<br>
-  <strong>Windows x64</strong> · v0.5.0 · MIT
+  把你的模型、工具和 Agent 放进同一个工作台<br>
+  <strong>Windows x64 · v0.5.0 · MIT</strong>
 </p>
 
 <p align="center">
-  <a href="#架构总览">架构总览</a> ·
-  <a href="#v050-设计取舍">设计取舍</a> ·
+  <a href="README.en.md">English</a> ·
+  <a href="https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#插件平台与创造模式">插件生态</a> ·
-  <a href="docs/ARCHITECTURE.md">架构说明</a> ·
-  <a href="docs/SECURITY.md">安全边界</a>
+  <a href="AGENT-API.md">外部 Agent</a> ·
+  <a href="SDK/START-HERE.md">SDK</a> ·
+  <a href="docs/ARCHITECTURE.md">架构</a> ·
+  <a href="docs/SECURITY.md">安全边界</a> ·
+  <a href="docs/VISION.md">愿景与决策</a>
 </p>
 
-**ModuHelm v0.5.0** 已从桌面模型客户端重构为**四层解耦的可扩展 AI 工作平台**：独立的 Rust 核心（`45` 个模块，入口仅 82 行）统一承载状态存储、资源调度、Agent Harness 与 Extension Runtime；Tauri 桌面 Docking 外壳、隔离插件界面、独立原生窗口、CLI 与外部 Agent 全部经同一套本地 HTTP + SSE 事件流协议接入，底层操作系统原语收口于单一的平台门面 `src/platform.rs`。
+你可以在万象坞里并排比较两个模型，切换本机与云端服务，给文章配音，或让 Agent 在指定工作区里处理文件。如果工作台还缺一个工具，可以直接描述它，让内置 Agent 编写插件、校验并提交安装预览。
 
-<sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，2-3个GPT Plus周额度，30% AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>
+**Agent 原生**是万象坞从一开始的设计目标。外部 Agent 也可以通过随包的 CLI、MCP 和本机 API 查询模型、提交任务、跟踪运行。自研引擎可通过声明式适配器接入。不同入口目前能做的事有差异，详见[接入指南](SDK/START-HERE.md)。
 
 <p align="center">
-  <img src="docs/screenshots/workbench-overview.png" alt="ModuHelm 万象坞全景工作台与上下文管理" width="100%">
-</p>
-<p align="center">
-  <sub>全景工作台：左侧会话检索与置顶管理、中间对话分支与本地文件链接、右侧上下文分析及底部硬件监视器。<br>注：以下所有界面截图中的模型名称与示例内容均为展示效果，非真实模型或内置权重。</sub>
+  <img src="docs/screenshots/workbench-overview.png" alt="万象坞桌面，左侧是会话检索，中间是分支对话，右侧是上下文分析，底部是硬件监视器">
 </p>
 
-## 架构总览
-
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│  多端外壳与客户端                                                     │
-│  Tauri Docking 桌面 · 隔离插件 iframe / 独立原生窗 · agent.cjs · /v1  │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                │ 统一本地 HTTP + SSE (/api/events) + mh:// 资源 URI
-┌───────────────────────────────▼──────────────────────────────────────┐
-│  ModuHelm Rust Core 控制面 (service / routes / access / events / store)│
-│  三层鉴权 · 256 槽共享 SSE 环 · SQLite WAL + FTS5 · 显存基线调度 · 上下文校准 │
-├──────────────────────────────────┬───────────────────────────────────┤
-│  Extension Runtime (插件运行时)   │  Agent Harness & 执行引擎         │
-│  多文件包 v2 · SHA-256 远程目录   │  6 路只读并发 + 写入屏障 + 保序提交│
-│  四表面 UI · 32 KiB 独立窗交接    │  多目录工作区 · FTS5 会话检索      │
-│  声明式槽位 · UI Kit v1 · 统计聚合│  内置插件创造模式 · 本机/云端/语音  │
-└──────────────────────────────────┴───────────────────────────────────┘
-                                │
-┌───────────────────────────────▼──────────────────────────────────────┐
-│  Platform Services 平台门面 (src/platform.rs)                         │
-│  files · process · notifications · credentials · ipc · sandbox       │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-## v0.5.0 设计取舍
-
-这些架构决定比功能列表更能说明 ModuHelm 是如何设计的。完整机制见 [架构说明](docs/ARCHITECTURE.md) 与 [安全边界](docs/SECURITY.md)。
-
-| 设计取舍 | 工程落地与解决的问题 |
-| --- | --- |
-| **四层平台解耦与自描述能力面** | `src/platform.rs` 统一封装 OS 原语，以 `mh://local/default/{kind}/{id}` 标识资源、以 `GET /api/capabilities` 声明真实能力（含沙箱真假布尔值与并发支持）；外部先起 `--serve` 核心时桌面直接 `Core::attach` 接管窗口而不中断任务，同时为多端外壳与跨设备远程操控奠定协议基线 |
-| **零安装脚本的插件平台** | 远程插件市场与 URL 安装仅静态解析 v2 JSON 包（≤8 MiB），以单次 `previewId` + 内容 SHA-256 锁定，**绝不执行 npm / postinstall**；更新源信任与执行信任分离，首次激活失败自动回滚到上一快照 |
-| **四表面隔离与 32 KiB 视图交接** | 插件在 `sandbox="allow-scripts"` + 严格 CSP 下经 `/api/bridge`（≤128 KiB 白名单方法）与宿主通信，绝不接触管理令牌或 API Key；任意停靠面板可直接移出为隔离原生独立窗口并交接视图状态，无需申请 `widget.desktop` 权限 |
-| **分级脱敏投影与按工作区授权** | Rust 侧 `src/statistics.rs` 统一聚合指标：L0 仅输出纯数值遥测（无标题/路径/模型名）；L1 工作区统计与跨会话概览按工作区路径哈希独立授权并对敏感标题自动掩码；Agent `full` 权绝不替代插件隐私授权 |
-| **平台即开发环境（插件创造模式）** | 内置 `builtin-plugin-creator` 预设，Agent 通过 `plugin_get_schema` 实时读取宿主包规范与 `ModuHelm-UI Kit v1` 设计指南，经 `plugin_validate` 获结构化诊断后以 `plugin_install_preview` 提交单次提案，普通用户用自然语言即可产出合规插件 |
-| **并发读、写屏障与无重复副作用** | `src/harness/*` 将连续只读工具自动 6 路并发，遇写入/终端/外部工具立即触发写入屏障并按 `commitSeq` 保序写回；核心崩溃重启进入 `interrupted` 强制人工局部核实，绝不自动重放未知副作用工具；执行证据与对话树投影严格分离 |
-| **多目录受限沙箱与诚实安全边界** | 按工作区目录动态分配 Windows 能力 SID + `WRITE_RESTRICTED` + Low IL + Job Object，并在能力接口与文档中诚实标明 `read/network: not-isolated`、`appContainer: false` 与 UAC 静默提权状态 |
-| **事件驱动的零空闲空转与资源防超卖** | 256 槽共享 SSE 环（慢读者无私有堆积）、无开发插件监听休眠、`idx_active_jobs` 部分索引、JSON 统一 `Cache-Control: no-store` 与按 `revision` 增量拉取让空闲磁盘归零；调度器按首次重叠基线 + RAII guard 防止多模型超卖显存 |
+**长期目标是个人 AI 万象坞。** 从老模型、研究组的专用模型到未来的新模态，都能找到合适的运行方式和界面。电脑、服务器、手机与平板可以各自部署、相互操控。当前发布版在 Windows 本机运行，尚未提供多设备管理和手机远控。
 
 ## 快速开始
 
-1. 在 [GitHub Releases](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0) 下载 `ModuHelm-0.5.0-Windows-x64.zip` 和 `ModuHelm-0.5.0-SHA256.txt`，核对 SHA-256：
+1. 从 [v0.5.0 发布页](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.5.0) 下载 Windows x64 ZIP 和同版本的 SHA-256 清单。用 PowerShell 计算文件摘要，与清单中的 ZIP 条目核对。
 
    ```powershell
    Get-FileHash .\ModuHelm-0.5.0-Windows-x64.zip -Algorithm SHA256
    ```
 
-2. 完整解压，双击 **ModuHelm.exe**（需要 WebView2 Runtime，日常使用无需 Node.js；便携包未签名，不含模型权重、推理引擎或 FFmpeg）。
-3. 按手头环境接入能力：
+2. 完整解压并打开 **ModuHelm.exe**。需要 WebView2 Runtime。日常桌面使用无需 Node.js。便携包未代码签名，不含模型权重、推理引擎或 FFmpeg。
+3. 按手头资源选择入口。
 
-| 入口 | 做什么 |
+| 想做的事 | 从哪里开始 |
 | --- | --- |
-| **扩展 → 插件市场** | 从 [HWX-Xuan/ModuHelm-Plugins](https://github.com/HWX-Xuan/ModuHelm-Plugins)（支持 GitHub 官方源与 jsDelivr 中国大陆镜像源）按需预览安装官方插件，或点 **+ 添加插件** 导入本地目录 / JSON 包 / 呼出创造模式 |
-| **模型坞 → 添加模型** | 登记本地 `llama-server.exe` + GGUF 权重、本机 OpenAI 兼容 HTTP 服务，或从 [适配器接入指南](SDK/START-HERE.md) 接入自研运行器 |
-| **设置 → 云端模型** | 接入 OpenAI、DeepSeek、OpenRouter、阿里云百炼、Kimi、MiniMax、Google Gemini 或自定义 OpenAI 兼容接口（配置存 `cloud.json`，密钥经 Windows DPAPI 加密） |
-
-[v0.5.0 完整更新日志](CHANGELOG-0.5.0.md) · [官方插件仓库（ModuHelm-Plugins）](https://github.com/HWX-Xuan/ModuHelm-Plugins) · [开发者组件中心](docs/ui/index.html)
-
-## 插件平台与创造模式
-
-核心程序保持轻量，官方示范插件均托管在独立仓库 [ModuHelm-Plugins](https://github.com/HWX-Xuan/ModuHelm-Plugins)，由用户按需显式安装与信任：
-
-- **`context-insights`（上下文洞察）**：基于 ModuHelm UI Kit v1 的自适应仪表盘，展示 12 项上下文分项、步进趋势、`p50/p95` 耗时、工作区 7/14/28 天用量热力图与跨会话概览卡片，支持 `/insights` 快捷入口与用户主动接管内置「上下文」按钮。
-- **`jiqimao-widget`（极其猫桌面挂件）**：12 态星光小猫立绘与动图挂件，支持应用内直拖贴边翻面、交互音效、声明式设置与独立桌面窗。
-- **`stats`（Local text statistics）**：受限子进程 MCP / JSON-RPC 外部工具最小参考范本。
-
-在会话模式切到 **预设 → 插件创造模式**，直接描述想要的小工具或面板，Agent 即可自主查阅 Schema 与设计规范、在工作区生成源码、通过结构化自检并向你提交安装预览卡片。
-
-## Agent 工作流、多模态与桌面体验
-
-- **Agent Harness（`directory` 默认 / `read` / `full` / `custom`）**：支持单会话最多 32 个授权目录与会话级临时授权根；内置 SQLite FTS5 中文与代码路径全文检索（`session_search` 默认仅限当前工作区，跨区需审批）；提供 `edit_file` 精确替换、正则搜索、跨轮 `imageDir` 延续、外部 MCP 工具按需加载、`Enter` 排队 / **插话** 与独立思考计时。
-- **云端多模态与文件协作**：思考强度滑块支持按配置顺序调节（含可选 `Fast` 映射与 `Ultra` 动效）；拖放、粘贴或选择最多 8 个任意文件/图片作为行内胶囊混排，Agent 可通过 `read_image` 局部原像素放大；回复中的本地文件链接左键直接打开（脚本/可执行文件降级为资源管理器定位），右键支持复制文件（CF_HDROP）、复制路径与定位。
-- **分支对话、多模型对比与音频制作**：支持原位编辑提问生成 `x / y` 分支、双模型并排对比、会话置顶/归档/未读/快速定位条、后台回复与审批系统通知、底部 CPU/RAM/GPU 实时监视，以及多角色配音、ASR 转写与多轨音频时间线（需另备 `voice-studio` 环境与 FFmpeg）。
+| 运行本地模型 | 在 **模型坞 → 添加模型** 登记 llama-server 和 GGUF 权重，或连接本机 OpenAI 兼容服务。自研运行器见[适配器指南](SDK/START-HERE.md)。 |
+| 调用云端模型 | 在 **设置 → 云端模型** 配置 OpenAI、DeepSeek、OpenRouter、百炼、Kimi、MiniMax、Gemini 或兼容服务。先了解数据去向和计费规则。 |
+| 比较两个模型 | 使用 **双模型对比** 布局，在两个会话窗口分别选择模型。参数中心支持查看参数来源与会话覆盖。 |
+| 处理音频 | 使用多角色配音、ASR 转写和多轨时间线。相关任务需另备适用的语音环境与 FFmpeg。 |
+| 添加插件 | 从 **扩展 → 插件市场** 预览[官方插件](https://github.com/HWX-Xuan/ModuHelm-Plugins)，或通过添加入口使用本地 JSON、开发目录、GitHub 仓库及 HTTPS 包。 |
 
 > [!IMPORTANT]
-> Agent 在 **工作区内修改** 下以 Windows 受限令牌约束写入，但**读取与网络未隔离**，且 Windows UAC 静默提权不受当前沙箱阻断；**完全权限**不加目录、沙箱与工具审批限制；普通 **聊天** 模式不注入默认提示词、不执行工具。完整安全声明见 [docs/SECURITY.md](docs/SECURITY.md)。
+> 本机 API 默认只监听 `127.0.0.1`。不要对外转发管理端口，或把令牌写进提示词。受限终端主要限制写入，**读取与网络未隔离**。完全权限可免去工具审批并直接运行命令。陌生插件、引擎和脚本应先审查。详见[安全边界](docs/SECURITY.md)。
+
+## 从一句话开始创建插件
+
+在会话中选择 **预设 → 插件创造模式**，选用能调用工具的模型。可以先试这个请求。
+
+> 做一个能停靠在右侧的上下文仪表盘，显示本次对话的预算和使用趋势。只申请必要权限，先给我看安装预览。
+
+内置 Agent 可以查询宿主规范、创建多文件插件、校验并提交提案。查看权限和内容后再决定是否安装、信任及启用。插件可以提供界面、桌面挂件或受限外部工具，也可以独立完成与 AI 无关的工作。分享插件可使用本地目录、JSON 包或网络分发。
+
+| 想了解的实现 | 随包示例 |
+| --- | --- |
+| 最小界面与宿主通信 | [hello-plugin](SDK/examples/hello-plugin/plugin.json) |
+| 上下文分析、槽位和工作区授权 | [context-insights](SDK/examples/context-insights/README.md) |
+| 应用内和独立桌面挂件 | [jiqimao-widget](SDK/examples/jiqimao-widget/README.md) |
+| 进程外 JSON-RPC 或 MCP 工具 | [local-tool](SDK/examples/local-tool/README.md) |
+
+## 为什么这样设计
+
+| 用户需要 | v0.5.0 的实现与边界 |
+| --- | --- |
+| 让已有设备和模型继续发挥作用 | 模型、引擎、运行实例分开登记。可以直连已有服务，也可以按任务启动自研适配器。新类型的原生工作台仍需专门支持。 |
+| 在界面和自动化之间切换 | Rust Core 持有模型、作业、会话和运行记录。桌面结合事件与轮询显示变化。CLI 能提交作业，完整窗口布局仍由桌面管理。 |
+| 看懂 Agent 做了什么 | 普通聊天不执行工具。Harness 记录模型调用、工具和审批，可排队、插话或暂停。部分只读工具并发运行，写入与外部调用形成屏障。重启后有些副作用需要人工核对。 |
+| 用户掌握扩展权限 | 插件安装包静态解析。网页经宿主 Bridge 访问有限能力。工具执行另需信任与授权。SHA-256 用于核对内容，当前没有发布者验签。 |
 
 ### 界面一览
 
@@ -122,25 +92,27 @@
 
 ## 给开发者与外部 Agent
 
-桌面、CLI、插件与外部适配器共用同一个本地核心。独立无头运行使用 `.\ModuHelm.exe --serve`（默认 `127.0.0.1:17846`，可通过 `MODUHELM_HOME` 与 `MODUHELM_PORT` 隔离多实例）；便携包内的 `agent.cjs` 需要 Node.js 20+：
+在完整解压目录里使用 Node.js 20+。下面的命令会按需启动本机 Core，状态输出可能含本地路径和模型信息。
 
 ```powershell
+node .\agent.cjs request /api/capabilities
 node .\agent.cjs state
-node .\agent.cjs providers
 node .\agent.cjs engines
 node .\agent.cjs show
 ```
 
-| 文档与契约 | 内容 |
+如需无窗口运行，可单独启动 `.\ModuHelm.exe --serve`。默认端口为 `17846`。`MODUHELM_HOME` 与 `MODUHELM_PORT` 可用于隔离实例。请给每个独立 Core 使用专用数据目录和端口。
+
+| 你要解决的问题 | 读这里 |
 | --- | --- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 四层架构、45 个 Rust 模块布局、八大核心机制、SSE 环与跨平台移植耦合清单 |
-| [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、三层鉴权、插件沙箱与供应链校验、多目录 ACL、明确不隔离项与 Linux 安全等价 |
-| [SDK/docs/BACKEND-V2.md](SDK/docs/BACKEND-V2.md) | 插件包 v2、声明式设置、更新回滚、创造模式与后端接口契约 |
-| [SDK/docs/UI-SLOTS.md](SDK/docs/UI-SLOTS.md) | `contributions.v2` 槽位、内置入口接管、会话绑定与原生独立窗口 |
-| [SDK/docs/UI-KIT.md](SDK/docs/UI-KIT.md) | ModuHelm-UI Kit v1 注入同步与 [脱敏只读统计接口](SDK/docs/HOST-ENV.md) |
-| [SDK/docs/PLUGIN-CATALOG.md](SDK/docs/PLUGIN-CATALOG.md) | 官方索引源、镜像模板、单次预览 SHA-256 校验与更新协议 |
-| [SDK/START-HERE.md](SDK/START-HERE.md) · [AGENT-API.md](AGENT-API.md) | 推理引擎适配器接入与完整 HTTP / OpenAI / Agent Harness API |
-| [docs/ui/index.html](docs/ui/index.html) | 离线开发者组件中心（14 组、43 个示例，六套主题与 L0–L5 层级；规范见 [基础](docs/ui/BASIC.md) / [推荐](docs/ui/RECOMMENDED.md)） |
+| 产品想走向哪里，哪些决定已经确认 | [愿景与架构决策](docs/VISION.md) |
+| 目标架构改造与长期演进路线 | [目标架构与改造方案](docs/TARGET-ARCHITECTURE.md) · [详细路线图](docs/ROADMAP.md) |
+| 现版如何启动、鉴权、运行和存储 | [架构说明](docs/ARCHITECTURE.md) · [关键链路](docs/RUNTIME.md) · [安全边界](docs/SECURITY.md) |
+| 如何从外部调用或接入引擎 | [SDK 入口](SDK/START-HERE.md) · [Agent API](AGENT-API.md) |
+| 如何创建、授权和分发插件 | [插件 API](SDK/docs/PLUGIN-API.md) · [v2 契约](SDK/docs/BACKEND-V2.md) · [权限](SDK/docs/PERMISSIONS.md) · [目录与更新](SDK/docs/PLUGIN-CATALOG.md) |
+| 如何开发插件 UI | [槽位](SDK/docs/UI-SLOTS.md) · [Bridge](SDK/docs/UI-BRIDGE.md) · [宿主环境](SDK/docs/HOST-ENV.md) · [UI Kit](SDK/docs/UI-KIT.md) · [组件示例](docs/ui/index.html) |
+
+上表中的 `docs/` 和截图位于源码仓库。已发布的 v0.5.0 便携包包含 `AGENT-API.md` 和 `SDK/`。可在[项目仓库](https://github.com/HWX-Xuan/ModuHelm)查阅其他资料，注意核对所在版本。
 
 ### 从源码构建
 
@@ -153,16 +125,19 @@ cargo build --release --locked
 .\target\release\moduhelm.exe
 ```
 
-前端由 `ui/desk/build.cjs` 将 27 个模块、24 枚插件白名单 Lucide 图标、esbuild 打包的 Markdown / Lexical 编辑器与 Dockview 合并为单文件 `dist/desk.html` 并由 `include_str!` 嵌入 Rust 二进制；修改 `ui/desk/` 后请先执行 `npm run build` 再编译 Rust。
+`ui/desk/build.cjs` 将工作台脚本、样式、编辑器与 Dockview 打包到 `dist/desk.html`，再由 Rust 嵌入。修改桌面前端后先构建前端，再编译 Rust。
 
-## 长期路线图
+## 后续方向
 
-- **v0.5.x 插件与安全深化**：开放消息操作区 / 输入区等更多 UI 槽位、插件发布者签名、更细粒度的活动分析权限与安全边界加固。
-- **超长上下文内核**：引入分层上下文折叠与按需召回内核，面向超长多轮协作会话。
-- **跨平台外壳与跨端互联**：基于 `src/platform.rs` 门面与解耦核心协议，Windows 首发稳定后依次推进 Linux（Ubuntu）、Android 手机（简洁外壳）与平板（完整 Docking 外壳，功能不阉割）、macOS 及 iOS / iPadOS，并逐步支持局域网 / 公网手机远程操控桌面核心。
+- **插件与上下文**。补齐外部 Agent 开发体验，推进发布者签名、插件服务组合和长上下文按需召回。逐步允许替换 Harness、上下文引擎、调度策略和整个工作台。
+- **跨平台与多设备**。Windows 之后先推进 Linux 和 Android。先做多主机管理和远程操作，再逐步支持移动端本机执行。Android 手机和平板共享实现并自适应。macOS、iOS、iPadOS 分别规划。
 
 ## 数据目录、备份与许可
 
 默认数据目录为 `%LOCALAPPDATA%\ModuHelm`（`console.sqlite`、`cloud.json`、`plugin-data/`、`jobs/`、`token`、`startup.log`）。关闭主窗后程序驻留托盘继续后台任务；备份前请结束任务并从托盘退出。本地会话历史与全文索引未加密，请勿将本机端口暴露到公网。
 
 代码采用 [MIT 许可证](LICENSE)，便携包中的 `THIRD_PARTY.txt` 列出第三方依赖声明；另行安装的引擎、模型权重、插件与音频工具适用其各自许可。
+
+[v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
+
+<sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，3-4个GPT Plus周额度，60% Google AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>

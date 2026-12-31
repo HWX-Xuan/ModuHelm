@@ -1,4 +1,4 @@
-# 插件后端接力契约
+# 插件包与宿主管理接口 v2 · ModuHelm v0.5.0
 
 所有 /api/plugins 和 /api/plugin-dev/* 请求携带 Bearer 与 X-ModuHelm-Management。除图片、列表外均 POST JSON。不要把管理凭据或实例密钥传给 iframe。
 
@@ -13,8 +13,8 @@
 * manifest.settingsSchema={groups:[{title,description?,fields:[{key,title,description?,scope?,type,default,min?,max?,options?}]}]}。scope 默认 plugin，instance 按稳定 instanceId 分开。类型 boolean、select（字符串 options）、number、slider、string、textarea、color（#RRGGBB）。最多 128 项。无效旧值回退默认，旧值保留到重设。
 * activate/widget.open 可传 instanceId（1–64 位字母数字或连字符，省略为 default，多个独立挂件请分别指定）。/api/plugins 的 settings.get、settings.set、settings.reset 均传 id、instanceId?，set 传 values 对象补丁，reset 可传 scope，返回 {id,instanceId,values}。Bridge mh.settings.get({})、mh.settings.set({values}) 固定在当前实例。SSE plugin.settings.changed 数据 {action,instanceId}，按 source 让该插件全部实例重读，以覆盖共享字段。
 * 独立安装可传 origin:{kind,url,trusted}，或 source.set 携带同级 id,kind,url,trusted。kind=official|github|url 是用户标记，不能作为官方认证。github 用 raw.githubusercontent.com 地址。手工导入默认 local，开发目录 local-dev。get/list 的 origin 含 version、digest。仅显式检查或应用访问无认证、无查询串的 HTTPS 静态 JSON 源（允许回环 HTTP），禁止跳转。源响应 {bundle,notes?}。
-* update.check 传 id，返回预览加 {available,currentDigest,notes,needsConfirmation}。仅支持现有三段数字版本。update.apply 传 id,currentDigest,digest，需确认时先展示 added，用户认可后加 confirm:true。未确认只返回预览，内容变动须重新检查。成功返回插件记录，保留原授权交集和已确认新增权限。来源信任与执行信任分开。
-* 更新后宿主重建实例，首次加载完成或失败调用 activation.result 传 id,digest,ok。失败自动恢复上一快照，SSE plugin.changed 的 data.action=autoRollback。首次工具调用失败亦自动恢复。切换前失败不改安装，手动 rollback 沿用禁用并清授权语义。用户数据与设置独立，插件内部数据格式迁移由作者负责。
+* update.check 传 id，返回预览加 {available,currentDigest,notes,needsConfirmation}。仅支持现有三段数字版本。update.apply 传 id,currentDigest,digest，需确认时先展示 added，用户认可后加 confirm:true。未确认只返回预览，内容变动须重新检查。成功返回插件记录，保留原授权交集和已确认新增的普通权限。需单独核对工作区授权。来源信任与执行信任分别记录，update.apply 在旧版受信时将执行信任转到新摘要。
+* 更新后宿主重建实例，首次加载完成或失败调用 activation.result 传 id,digest,ok。失败自动恢复上一快照，SSE plugin.changed 的 data.action=autoRollback。待激活时某些进程或协议错误也会触发恢复，不能依赖 MCP 业务错误自动回滚。切换前失败不改安装，手动 rollback 沿用禁用并清授权语义。用户数据与设置独立，插件内部数据格式迁移由作者负责。
 
 ## 创造与授权
 * GET /api/harness/presets 首项 builtin-plugin-creator，启动 mode=preset,preset=builtin-plugin-creator，显式传 permission。内置默认 directory，传入 full 保持完全权限。creator 工具包预加载，其他运行可 load_toolset。plugin_get_schema({})、plugin_validate({directory|bundle})、plugin_install_preview({directory|bundle,develop?})、plugin_install（同参，仅 full）、plugin_dev_reload({id})、plugin_get_logs/plugin_get_errors({id})。目录默认取快照，develop:true 绑定本地目录。直接安装默认禁用，启用与授予能力沿用管理接口。
@@ -40,7 +40,7 @@
 3. 插件管理结果沿用 {id,manifest,source,digest,trusted,enabled,available,active,grants,canRollback,failures}，增加 origin 和 pendingActivation。source 是原身份分类，origin 是更新源。加载失败需先 report 再 activation.result，切换或回滚会撤销实例。用户主动修改来源、信任或授权会结束待确认状态，避免恢复旧权限。
 4. 工具调用的 output.error.code 包括 INVALID_ARGS、UNKNOWN_TOOL、TOOL_NOT_LOADED、PERMISSION_DENIED、DENIED、TOOL_ERROR、CANCELLED。审批期间不要额外触发新工具。所有 Markdown、日志、外部工具及检索摘要都按不可信数据展示。
 
-## 0.5.0 第一棒补充协议
+## v0.5.0 扩展契约
 
 - [槽位、接管、会话绑定与独立窗口](UI-SLOTS.md)
 - [可选设计组件与减动效](UI-KIT.md)
@@ -51,13 +51,13 @@
 
 digest 是插件快照经后端 JSON 序列化再计算 SHA-256 的结果，客户端原样回传。首次使用新版时对旧十六进制编码快照和 previous 核对后迁移，内容不符的记录失去信任并禁用。插件更新后重新获取状态。下载文件 sha256 与 currentDigest 分别表示下载字节和当前已装快照。开发监听只对启用的开发目录做元数据轮询，mtime、长度与文件名均未变化时可用 plugin_dev_reload 强制读取。
 
-### 极其猫第二棒验收顺序
+### 客户端联调建议
 
-1. 先切换旧 host-env 广播，移除未授权标题、会话列表和静态包内嵌。不要把入站 iframe 消息直接透传到插件管理路由。保留来源 Window 与 null origin 校验。收到失效或撤权事件立即清除界面缓存。
-2. 扩展中心接 catalog.*、remote.*、workspace.*、slots.*。先安装后信任，开启权限与接管另行明确选择。原生上下文快览保留，新建菜单和 /context 清理硬编码优先级。
-3. 以逻辑实例区分固定和跟随，接入独立窗口、停靠占位、关闭重挂、状态恢复。未声明 widget 的普通面板也可移出。用两会话同时验收，切焦点不改变专属对象。
-4. 升级 SDK/examples/context-insights 和 jiqimao-widget，测试窄栏、六主题、键盘、动效、跨屏、DPI、网络失败、断流以及无权限展示。官方插件目录条目与已安装状态分开。
-5. 源码不变时可用下列命令复测。设置 BIN 指向本次离线构建或独立副本，测试数据和回环服务由夹具创建。原生模式短暂创建真实插件窗口。
+1. 按 [宿主环境](HOST-ENV.md) 区分状态投影和工作区隐私授权。确认来源窗口和 null origin，失效或撤权时清除缓存。
+2. 安装、信任、授权和入口接管分别核对。测试独立窗口重挂、专属会话绑定和焦点切换。
+3. 参考 SDK/examples 中的 context-insights 和 jiqimao-widget，检查窄栏、主题、键盘、减动效、跨屏、DPI、断流和无权限展示。
+
+以下命令仅用于有完整源码和离线依赖的开发环境。便携包不包含这些测试。
 
 ```powershell
 $env:CARGO_HOME = (Resolve-Path .cargo-local).Path

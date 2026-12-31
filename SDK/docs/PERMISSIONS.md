@@ -9,13 +9,15 @@
 
 ## 插件授权
 
-[权限清单](../schema/permissions.v1.json) 是允许申请的上限。安装不自动批准。展示本次需要的权限，让用户确认后提交 grant。后续调用和正常重启沿用该授权。新需求逐项 grant，revoke 立即撤销。禁用保留记录。内容变化的更新、回滚和热重载清空授权及信任，需重新核对。摘要是 Core 对 JSON 包内容的 SHA-256，包含 id、版本、声明和文件。没有发布者签名验证。
+[权限清单](../schema/permissions.v1.json) 是允许申请的上限。安装不自动批准。展示本次需要的权限，让用户确认后提交 grant。后续调用和正常重启沿用该授权。新需求逐项 grant，revoke 立即撤销。禁用保留记录。直接 update、手动回滚和开发内容变更需要重新授权。update.apply 可继承执行信任和仍适用的普通授权。详见[更新规则](LIFECYCLE.md)。摘要是 Core 对 JSON 包内容的 SHA-256，包含 id、版本、声明和文件。没有发布者签名验证。
 
 |权限|可执行的动作|
 |---|---|
 |data.read|按 key 读取本插件存储|
 |data.write|写入本插件存储，不附带读权|
-|widget.desktop|允许可信宿主为该插件打开独立受控窗口|
+|statistics.workspace.read|读取对应主工作区的统计，需要 workspace.grant|
+|sessions.metadata.read|读取对应主工作区的会话元数据，需要独立 workspace.grant|
+|widget.desktop|允许可信宿主为该插件打开桌面挂件。停靠面板移出走独立机制|
 |credentials.probe@mh://local/default/provider/ID|仅代理到所选提供商配置的 GET /models，返回 available 布尔值。不能设置地址、请求头或读取响应正文|
 |tools.execute|允许经信任确认的入口在受限子进程中运行|
 
@@ -23,4 +25,4 @@
 
 ## Windows 证据范围
 
-受限进程使用 Low IL、WRITE_RESTRICTED、环境白名单、标准句柄白名单和 Job Object。启动前验证完整性级别及 TokenIsAppContainer 为零。敏感文件还依赖应用目录 ACL 和完整性标签。一般文件读取及网络仍可用，共享 sandbox-tmp 不用于存放秘密。实际验证见[报告](../../docs/reports/plugins-050.md)。请只为审查过的代码开启工具执行。Web 内容的 sandbox 与 CSP 不能替代 OS 隔离。错误与工具输入输出按常见敏感字段和令牌模式脱敏，无法识别所有自定义秘密。
+受限进程使用 Low IL、WRITE_RESTRICTED、环境白名单、标准句柄白名单和 Job Object。启动前验证完整性级别及 TokenIsAppContainer 为零。敏感文件还依赖应用目录 ACL 和完整性标签。一般文件读取及网络仍可用，共享 sandbox-tmp 不用于存放秘密。源码仓库的 `docs/reports/plugins-050.md` 记录了历史验证范围。请只为审查过的代码开启工具执行。Web 内容的 sandbox 与 CSP 不能替代 OS 隔离。错误与工具输入输出按常见敏感字段和令牌模式脱敏，无法识别所有自定义秘密。

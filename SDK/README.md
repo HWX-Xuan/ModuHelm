@@ -1,4 +1,6 @@
-# ModuHelm SDK resources
+# ModuHelm SDK · v0.5.0
+
+[接入指南](START-HERE.md) · [插件开发](docs/PLUGIN-API.md) · [权限](docs/PERMISSIONS.md) · [English plugin guide](docs/PLUGIN-API.en.md)
 
 - `START-HERE.md` – 使用入口、真实 API、适配器声明与校验命令。
 - `schema/agent-api.v1.json` – Schema 1.0，同时由 `GET /api/sdk/schema.json` 返回。
@@ -18,7 +20,7 @@ See `SDK/examples/echo-adapter.cjs` for the generic stdin/stdout `protocol:"exec
 
 ## Harness (v0.4.0)
 
-Persistent permission-checked tool runs are available at `/api/harness/*`; see [START-HERE.md](START-HERE.md#8-harness-runs-v040) for the quick contract and [AGENT-API.md](../AGENT-API.md#v040-harness) for every route, permission/preset/memory field and the explicit v0.4.0 limits. `agent.cjs mcp` includes Harness start/get/events/approve/inbox/stop/resume tools. Evidence and unfinished P1/P2 items are in `docs/reports/v0.4.0.md`.
+Persistent permission-checked tool runs are available at `/api/harness/*`; see [START-HERE.md](START-HERE.md#8-harness-runs-v040) for the quick contract and [AGENT-API.md](../AGENT-API.md#v040-harness) for every route, permission/preset/memory field and the explicit v0.4.0 limits. `agent.cjs mcp` includes Harness start/get/events/approve/inbox/stop/resume tools. For actual permission boundaries see [PERMISSIONS.md](docs/PERMISSIONS.md).
 
 ## v0.4.1 context additions
 

@@ -1,13 +1,18 @@
 # ModuHelm SDK · START HERE
 
-This directory is the entry point for external Agents and adapters. The legacy local API uses loopback HTTP and a per-home Bearer token. For plugins start with [Plugin API v1](docs/PLUGIN-API.md) and [UI Bridge](docs/UI-BRIDGE.md). Keep host credentials out of plugins.
+For v0.5.0 on Windows x64, start with the bundled SDK and an authorized local client. [Agent guide](../AGENT-API.en.md) · [Plugin guide](docs/PLUGIN-API.en.md) · [中文接口说明](../AGENT-API.md)
+
+1. Use `node agent.cjs request /api/capabilities` from the application directory with Node.js 20+. This can start a background Core. The SDK CLI expects a running Core.
+2. For inference, inspect `/api/state` and `/api/instances`. Verify IDs and paths before using `integrate`, which may reuse names and run a real model request. A successful registration alone says nothing about model output.
+3. For plugins, inspect [package v2](schema/plugin.v2.json) and [examples](examples/hello-plugin/plugin.json). Use a trusted management client for `/api/plugin-dev/*` and `/api/plugins`. The bundled generic CLI request cannot add the required management header to those routes. Never provide host credentials to an iframe or a model.
+4. Discovery lists are partial. Historical MCP descriptions may still mention ask and plan. New Harness runs accept only agent and preset.
 
 ## 1. Start / discover
 
 - Portable EXE: `ModuHelm.exe --serve` starts the local core without a window. `--background` starts hidden with tray/window support. Environment:
   - `MODUHELM_HOME` (defaults to `%LOCALAPPDATA%\ModuHelm`) – use an isolated temporary directory for tests/agents.
   - `MODUHELM_PORT` (default `17846`).
-- Read `%MODUHELM_HOME%\token` and send `Authorization: Bearer <token>` to `http://127.0.0.1:<port>/api/...`.
+- In a trusted client, read the token from the selected application data root and send `Authorization: Bearer <token>` to the local Core. Do not print it.
 - If the core already owns the port, launching `ModuHelm.exe` normally attaches a GUI window to that core; it does not create a second server or mark running jobs interrupted.
 - `GET /api/state` is the discovery snapshot. `GET /api/sdk` returns SDK metadata and schema URL. `GET /api/sdk/schema.json` returns the versioned JSON Schema (`SDK/schema/agent-api.v1.json`).
 
@@ -32,7 +37,7 @@ The script reads the token from `MODUHELM_HOME`, calls the real `/api/state`, `/
 | GET | `/api/params/schema` | common parameter schema merged with registered adapter parameters |
 | POST | `/api/params/validate` | `{values:{...}}` → `{valid, errors}` |
 | GET | `/api/adapters` | registered declarative/external adapter manifests |
-| POST | `/api/adapters` | `{action: validate|register|update|rollback, adapter:{...}}` or `{action:"rollback", id:"..."}` |
+| POST | `/api/adapters` | `{action: validate\|register\|update\|rollback, adapter:{...}}` or `{action:"rollback", id:"..."}` |
 
 Use `node agent.cjs providers` to inspect configured connections. Models marked `cloud: true` are billed by an external service. Obtain user consent before sending any conversation, attachments or tool results. Select the local model ID explicitly for a chat job or Harness run. See [cloud configuration and token counts](../AGENT-API.md#cloud-providers).
 
@@ -86,20 +91,20 @@ Each schema entry carries `evidence` (`verified`, `engine-declared`, `manual`, `
 
 ## 6. Generic exec adapters and CLI
 
-Set `"protocol":"exec"` in a manifest whose `command` runs a plain script per job: stdin = JSON request, stdout = JSON result (`text`/`reasoning`/`usage`). It works for chat and non-chat kinds and requires no OpenAI endpoint. Run `node SDK/moduhelm.mjs --help` for the full CLI (discover/validate/register/update/rollback/engine/model/test/integrate/--check).
+Use `"protocol":"exec"` for a trusted program that reads one JSON request from stdin and returns JSON on stdout. Chat results need text or reasoning. Dispatch still depends on supported job kinds. The program runs outside the plugin tool sandbox. See [echo-adapter.cjs](examples/echo-adapter.cjs) and `node SDK/moduhelm.mjs --help`.
 
 ## 7. Hosted HTTP manifest options (v0.3.2)
 
 - `hosting:"hosted"` or `"partial"` with `protocol:"http"` (or omitted) gets a loopback port for **any model file extension** when the model is saved; the model extension no longer has to be `.gguf`. `hosting:"connect"` is external connect-only; `protocol:"exec"` is stateless (instance state `ready`/`stateless:true`, no load/unload).
 - Optional boolean `"stream": false` requests a non-streaming chat reply. Otherwise ModuHelm requests SSE with `stream_options.include_usage:true`. Adapters can answer with ordinary `application/json` `chat.completion` (`choices[0].message.content` plus optional `reasoning_content`, `usage`, `timings`) or SSE whose final chunk before `[DONE]` carries `usage`; both produce normalized job usage. Missing cache/token data stays null, never invented.
 - Register the same hosted model idempotently with `externalKey` (`POST /api/models` or CLI `model ... --external-key <key>` without `id`): the existing model id and session bindings are preserved.
-- Adapter/engine manifests may both declare parameters. Matching keys appear once, with engine declaration overriding adapter declaration; built-in schema keys cannot be overridden. Rows carry `source:"engine"|"adapter"` and `declaredBy`.
+- Adapter/engine manifests may both declare parameters. Matching keys appear once, with engine declaration overriding adapter declaration; built-in schema keys cannot be overridden. Rows carry `source:"engine"|"adapter"` and `declaredBy`. The merged schema is global. A key shared by unrelated engines can collide. Verify that a setting reaches the intended engine.
 
 ## 8. Harness runs (v0.4.0)
 
-Harness uses the loopback Bearer API. Privileged Harness POSTs also require the in-memory X-ModuHelm-Management header described in AGENT-API.md. Use the bundled agent.cjs for trusted Windows clients. Terminal escalation accepts only allow_once or deny. Start a persistent run with `POST /api/harness/runs` (`session`, chat `model`, `mode:"ask"|"plan"|"agent"|"preset"`, `prompt`/`messages`, `permission`, optional `preset`), then poll `GET /api/harness/runs/{id}` or `GET /api/harness/runs/{id}/events?after=<seq>`. A run can pause for `waiting_approval`; inspect `pendingApproval`, then `POST /api/harness/approvals/{id}` with `allow_once`, `allow_session` or `deny`. Add `queue`/`steer` via `/messages`, manage pending items via `/inbox`, stop via `/cancel`, and resume with explicit `confirm_unknown:true` after an interrupted run only when the user has verified unknown side effects.
+Harness uses the loopback Bearer API. Privileged Harness POSTs also require the in-memory X-ModuHelm-Management header described in AGENT-API.md. Use the bundled agent.cjs for trusted Windows clients. Terminal escalation accepts only allow_once or deny. Start a persistent run with `POST /api/harness/runs` (`session`, chat `model`, `mode:"agent"|"preset"`, `prompt`/`messages`, `permission`, optional `preset`), then poll `GET /api/harness/runs/{id}` or `GET /api/harness/runs/{id}/events?after=<seq>`. A run can pause for `waiting_approval`; inspect `pendingApproval`, then `POST /api/harness/approvals/{id}` with `allow_once`, `allow_session` or `deny`. Add `queue`/`steer` via `/messages`, manage pending items via `/inbox`, stop via `/cancel`, and resume with explicit `confirm_unknown:true` after an interrupted run only when the user has verified unknown side effects.
 
-`agent.cjs mcp` now exposes Harness tools (`harness_start`, `harness_get`, `harness_events`, `harness_stop`, `harness_resume`, `harness_approve`, `harness_inbox`) in addition to the existing model/job tools; direct CLI callers can use `node agent.cjs request /api/harness/runs body.json`. The full endpoint, permission, preset and memory contract is in [AGENT-API.md](../AGENT-API.md#v040-harness). Safety defaults: read-only permission, a preset is only a ceiling (never a grant), directory writes are confined to canonical roots, terminal commands require approval under directory/custom permission, and imported presets are saved with a read-only cap in the desktop UI.
+`agent.cjs mcp` now exposes Harness tools (`harness_start`, `harness_get`, `harness_events`, `harness_stop`, `harness_resume`, `harness_approve`, `harness_inbox`) in addition to the existing model/job tools; direct CLI callers can use `node agent.cjs request /api/harness/runs body.json`. The full endpoint, permission, preset and memory contract is in [AGENT-API.md](../AGENT-API.md#v040-harness). Omitted API permission defaults to read. Desktop Agent sessions normally select directory permission. A permitted restricted terminal command can run without a prompt. Escalation needs one-time approval. Terminal reads and network access remain possible.
 
 ## 9. Agent sessions and context budget (v0.4.1)
 
