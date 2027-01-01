@@ -12,7 +12,7 @@ const server=http.createServer((req,res)=>{
 })
 server.listen(0,'127.0.0.1',async()=>{
  try{
- await start(async({base,call,token,pause,dir,job})=>{
+ await start(async({base,call,token,pause,dir,job,management})=>{
   assert.equal((await fetch(base+'/api/timeline')).status,401)
   await assert.rejects(call('/api/timeline',{timeline:{clips:[],marks:[-1],lanes:[1]}}))
   const model=await call('/api/models',{name:'Local Test',base:'http://127.0.0.1:'+server.address().port+'/v1',remote:'test'})
@@ -25,6 +25,7 @@ server.listen(0,'127.0.0.1',async()=>{
    p.setDefaultTimeout(5500)
    const act=a=>p.locator('[data-a="'+a+'"]:visible').first().click()
    const preset=async n=>{await act('views');await act('preset:'+n);await pause(280)}
+   await p.addInitScript(k=>window.__mhAdmin=Promise.resolve(k),await management())
    await p.goto(base+'/#'+token)
    assert(await p.evaluate(async()=> (await document.fonts.load('16px KaTeX_Main')).length>0),'embedded formula font loads under desktop CSP')
    await preset(1)

@@ -32,6 +32,24 @@
     },
     "settingsSchema": {
       "$ref": "settings.v2.json"
+    },
+    "dataSchema": {
+      "type": "object",
+      "required": [
+        "version",
+        "rollbackSafe"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]{1,9}$",
+          "maxLength": 9
+        },
+        "rollbackSafe": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "required": [

@@ -97,6 +97,7 @@
 
 /* Floating In-App Widget Slot */
 .mhAppWidget{
+ box-sizing:border-box;max-width:calc(100vw - 12px);max-height:calc(100vh - 76px);
  position:fixed;right:22px;bottom:52px;width:296px;height:276px;z-index:9400;
  border-radius:14px;border:1px solid var(--line);background:var(--panel);
  box-shadow:0 16px 38px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;
@@ -127,3 +128,16 @@
 
 body.still .extRow,body.still .extTabBtn{transition:none!important}
 @media (max-width:780px){.extSplit{grid-template-columns:1fr;overflow:auto}}
+
+.dailyShell #app{grid-template-rows:48px minmax(0,1fr)}
+.dailyShell #top{display:flex;gap:12px;background:var(--panel);border-bottom:1px solid var(--line)}
+.dailyShell #top span{flex:1}
+.dailyShell #foot{display:none}
+.dailyShell #dock iframe{width:100%;height:100%;display:block;border:0}
+
+.extSecurity{display:grid;gap:8px;min-width:0}
+.extSecurity>div{display:grid;grid-template-columns:minmax(120px,30%) minmax(0,1fr);gap:8px;align-items:start}
+.extSecurity span,.extReview .extFacts span{font-size:13px;line-height:20px;color:var(--muted)}
+.extSecurity code,.extReview b{font-size:13px;line-height:20px;overflow-wrap:anywhere;white-space:normal;user-select:text}
+.extReview .extFacts{grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr))}
+.extReview+.row{margin:12px 0}

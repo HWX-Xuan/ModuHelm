@@ -375,7 +375,7 @@ function runtime(modal=false){
   return `<div class="runtime"><div class="between wrap"><b>${ids().length} 个在线实例</b><div class="row">${modal?btn('utility:instances','停靠','PanelLeft','mini'):''}${ids().some(n=>live[n].managed)?btn('batch','批量卸载','Unplug','mini'):''}${btn('models','选择模型','Plus','mini box')}</div></div>${ids().map(i=>`<div class="item between wrap" data-model="${i}"><div><b>${name(i)}</b><small class="block">${modelStatus(i)}${modelStatus(i)===device(i)?'':' · '+device(i)} · ${usage(i).length} 个任务</small></div><div class="row">${btn('use:'+i,'使用','','mini box')}${live[i].managed?ico('pin:'+i,S.pins[i]?'PinOff':'Pin',S.pins[i]?'解除常驻':'常驻锁定')+ico('instanceConf:'+i,'Settings2','配置此实例')+loadButton(i):''}</div></div>`).join('')||'<small>尚无在线实例</small>'}</div>`
 }
 function addModel(){
- dialog('addModel','添加模型',`<label>名称<input id="modelName" placeholder="自定义显示名"></label><div class="row wrap">${btn('onlineSearch','在线搜索','Search','box')}<a data-hf-search hidden target="_blank" rel="noopener noreferrer"></a></div><label>接入方式<select id="source"><option value="gguf">本地 GGUF 文件</option><option value="dir">本地语音模型目录</option><option value="http">本机 OpenAI 兼容服务（外部）</option></select></label><div id="localFields"><label>模型文件或目录<input id="endpoint" placeholder="完整 GGUF 路径或模型目录"></label><div class="row wrap">${btn('browseGGUF','选择 GGUF 文件','FolderOpen','box')+btn('browseDir','选择模型目录','Folder','box')}</div><label>用途<select id="modelKind"><option value="chat">对话（GGUF）</option><option value="tts">配音 / 音色设计</option><option value="asr">转写 / 字幕</option></select></label><label>引擎<select id="engineSel"><option value="">稍后选择引擎</option></select></label><small id="engineHint"></small></div><div id="httpFields"><label>服务地址<input id="base" placeholder="本机 http://127.0.0.1:端口/v1"></label><label>服务模型 ID<input id="remote"></label><small>由外部程序启动和管理；ModuHelm 只连接，不加载或卸载其权重。</small></div><label>权重量化标注（可选）<input id="modelQuant" placeholder="留空则按文件名推测或保持未知"></label><div class="row actions">${btn('tool:settings','管理引擎','Settings2','box')+btn('register','登记模型','Plus','primary')}</div>`)
+ dialog('addModel','添加模型',`<label>名称<input id="modelName" placeholder="自定义显示名"></label><div class="row wrap">${btn('onlineSearch','在线搜索','Search','box')}<a data-hf-search hidden target="_blank" rel="noopener noreferrer"></a></div><label>接入方式<select id="source"><option value="gguf">本地 GGUF 文件</option><option value="dir">本地语音模型目录</option><option value="http">本机 OpenAI 兼容服务（外部）</option></select></label><div id="localFields"><label>模型文件或目录<input id="endpoint" placeholder="完整 GGUF 路径或模型目录"></label><div class="row wrap">${btn('browseGGUF','选择 GGUF 文件','FileText','box')+btn('browseDir','选择模型目录','Folder','box')}</div><label>用途<select id="modelKind"><option value="chat">对话（GGUF）</option><option value="tts">配音 / 音色设计</option><option value="asr">转写 / 字幕</option></select></label><label>引擎<select id="engineSel"><option value="">稍后选择引擎</option></select></label><small id="engineHint"></small></div><div id="httpFields"><label>服务地址<input id="base" placeholder="本机 http://127.0.0.1:端口/v1"></label><label>服务模型 ID<input id="remote"></label><small>由外部程序启动和管理；ModuHelm 只连接，不加载或卸载其权重。</small></div><label>权重量化标注（可选）<input id="modelQuant" placeholder="留空则按文件名推测或保持未知"></label><div class="row actions">${btn('tool:settings','管理引擎','Settings2','box')+btn('register','登记模型','Plus','primary')}</div>`)
  const w=winMap.get('addModel');if(!w)return
  const source=w.querySelector('#source'),kind=w.querySelector('#modelKind'),eng=w.querySelector('#engineSel'),hint=w.querySelector('#engineHint')
  const sync=()=>{
@@ -620,7 +620,6 @@ function chatRequest(r,q){
  const val=(k,d)=>S.opts[r.id+'_'+k]??d
  const messages=[{role:'user',content:currentContent(r,q)}]
  const req={messages,conversation:conversationOptions(r),temperature:+val('温度',.7),top_p:+val('Top P',.95),presence_penalty:+val('存在惩罚',0)}; const maxOut=String(val('最大输出','')).trim(); if(maxOut!=='')req.max_tokens=Math.max(1,+maxOut)
- if(S.schemaOpts)for(const [sk,v] of Object.entries(S.schemaOpts)){if(!sk.startsWith(r.id+'/'))continue;const k=sk.slice(r.id.length+1);if(k.startsWith('context_')||k==='reserve_output'||k==='image_max_side'||v==null)continue;let x=v;if(k==='stop'&&typeof x==='string')x=x.split('\n').map(z=>z.trim()).filter(Boolean);if(k==='response_format'&&typeof x==='string'){if(x==='text')continue;x={type:x}}if(k==='enable_thinking'){if(x==='engine')continue;req.chat_template_kwargs={...(req.chat_template_kwargs||{}),enable_thinking:x==='on'};continue}req[k]=x}
  if(services[r.model].reasoningProfile){
   req.reasoningLevel=effortFor(r,services[r.model])
   if(fastFor(r,services[r.model]))req.fast=true
@@ -657,7 +656,7 @@ async function send(r=cur(),config=null){
  if(r.sending||tasks.some(j=>j.row===r.id))return say('此会话的上一项任务还在进行')
  if(!t&&!live[i]&&!config&&!m.stateless&&m.source!=='http')return initLoad(i,true,false,r)
  const kind=['chat','synth','asr','design'][t]
- const payload={kind,model:m.id,session:r.id,title:r.msg.length?r.title:(q||r.file).slice(0,32),...policyFor(i),...config}
+ const payload={kind,model:m.id,parameterLayers:pcLayers(r,m),session:r.id,title:r.msg.length?r.title:(q||r.file).slice(0,32),...policyFor(i),...config}
  if(t===0){Object.assign(payload,chatRequest(r,q))}
  if(t===1){
   const voice=field('音色',voices[0]?.id)
@@ -775,7 +774,7 @@ function desktopAct(a,raw,i,x,e){
   a.textContent='在 Hugging Face 搜索 '+(q||'所有模型')+' ↗';break
  }
  case 'native':api('window',{action:raw});break
- case 'browseGGUF':api('picker',{}).then(r=>{if(r.path)get7(w,'endpoint').value=r.path});break
+ case 'browseGGUF':api('picker',{gguf:true}).then(r=>{if(r.path)get7(w,'endpoint').value=r.path});break
  case 'register':register(w);break
  case 'effortMenu':openEffortMenu(raw,x);break
  case 'removeFile':{

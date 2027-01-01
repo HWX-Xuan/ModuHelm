@@ -1,0 +1,65 @@
+{
+  "long": {
+    "beforeTokens": 4075,
+    "afterTokens": 1704,
+    "removedTurns": 32,
+    "unknownImages": 0,
+    "planMedianMs": 2.67,
+    "actualUsage": null,
+    "cost": null
+  },
+  "tool": {
+    "beforeTokens": 8032,
+    "afterTokens": 1259,
+    "removedTurns": 0,
+    "unknownImages": 0,
+    "planMedianMs": 0.74,
+    "actualUsage": null,
+    "cost": null
+  },
+  "image": {
+    "beforeTokens": 22,
+    "afterTokens": 22,
+    "removedTurns": 0,
+    "unknownImages": 1,
+    "planMedianMs": 0.61,
+    "actualUsage": null,
+    "cost": null
+  },
+  "branchA": {
+    "beforeTokens": 52,
+    "afterTokens": 52,
+    "removedTurns": 0,
+    "unknownImages": 0,
+    "planMedianMs": 0.55,
+    "actualUsage": null,
+    "cost": null
+  },
+  "branchB": {
+    "beforeTokens": 52,
+    "afterTokens": 52,
+    "removedTurns": 0,
+    "unknownImages": 0,
+    "planMedianMs": 0.62,
+    "actualUsage": null,
+    "cost": null
+  },
+  "pronoun": {
+    "beforeTokens": 47,
+    "afterTokens": 47,
+    "removedTurns": 0,
+    "unknownImages": 0,
+    "planMedianMs": 0.53,
+    "actualUsage": null,
+    "cost": null
+  },
+  "deleted": {
+    "beforeTokens": 31,
+    "afterTokens": 31,
+    "removedTurns": 0,
+    "unknownImages": 0,
+    "planMedianMs": 0.71,
+    "actualUsage": null,
+    "cost": null
+  }
+}

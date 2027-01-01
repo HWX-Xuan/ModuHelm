@@ -171,6 +171,9 @@ pub(super) async fn decide_approval(a: &App, id: &str, req: &Value) -> Result<Va
     ensure!(ap.is_object(), "审批不存在");
     ensure!(s(&ap, "state") == "pending", "审批已处理或已取消");
     let run_id = s(&ap, "run").to_string();
+    if let Some(expected) = req.get("run") {
+        ensure!(expected == &ap["run"], "审批与运行不匹配")
+    }
     let session = s(&ap, "session").to_string();
     let scope = s(&ap, "scope").to_string();
     ensure!(

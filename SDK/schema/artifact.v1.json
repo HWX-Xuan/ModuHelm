@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "artifactId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "contentType": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "owner": {
+      "const": "local-manager"
+    },
+    "retention": {
+      "const": "manual"
+    }
+  },
+  "required": [
+    "artifactId",
+    "contentType",
+    "revision",
+    "bytes",
+    "sha256",
+    "owner",
+    "retention"
+  ]
+}

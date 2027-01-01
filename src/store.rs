@@ -20,9 +20,11 @@ pub struct Core {
     pub scheduler: scheduler::Scheduler,
     pub gpu: Mutex<Value>,
     pub system: Mutex<Value>,
-    pub window: platform::WindowSlot,
-    pub show: std::sync::atomic::AtomicBool,
-    pub ui_ready: std::sync::atomic::AtomicBool,
+    // Held through all database and scheduler operations, even if the listener changes.
+    _writer: fs::File,
+    pub instance: String,
+    pub desk: Mutex<workbench::Desk>,
+    pub ui_ready: std::sync::atomic::AtomicU32,
     pub operations: tokio::sync::Mutex<()>,
 }
 pub fn read(path: impl AsRef<Path>) -> Value {
@@ -109,41 +111,23 @@ impl Core {
         Ok(())
     }
 
-    /// Attach a GUI process to an already-running core without touching jobs or migrations.
-    /// The core keeps its children, scheduler and HTTP listener; this handle only serves
-    /// window/tray lifecycle for the attaching frontend.
-    pub fn attach(root: PathBuf, base: String, safe: bool) -> Result<App> {
-        let token = std::fs::read_to_string(root.join("token"))?;
-        let db = Connection::open(root.join("console.sqlite"))?;
-        let mut plugins = plugins::Registry::new();
-        plugins.safe = safe;
-        Ok(Arc::new(Core {
-            plugins,
-            events: Default::default(),
-            db: Mutex::new(db),
-            root,
-            token,
-            management: uid() + &uid(),
-            catalog: Default::default(),
-            base,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(4))
-                .build()?,
-            children: Default::default(),
-            audio: Default::default(),
-            voice: Default::default(),
-            scheduler: Default::default(),
-            gpu: Mutex::new(Value::Null),
-            system: Default::default(),
-            window: Default::default(),
-            show: Default::default(),
-            ui_ready: Default::default(),
-            operations: Default::default(),
-        }))
-    }
     pub fn open(root: PathBuf, base: String) -> Result<App> {
+        fs::create_dir_all(&root)?;
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Let contenders observe the lock but never delete or replace its inode.
+            options.share_mode(3);
+        }
+        let writer = options
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("core.writer"))?;
+        writer
+            .try_lock()
+            .context("此应用数据目录已有运行中的 Core")?;
         security::setup(&root)?;
         platform::sandbox::prepare(&root)?;
         let existed = root.join("console.sqlite").exists();
@@ -184,8 +168,9 @@ impl Core {
             scheduler: Default::default(),
             gpu: Mutex::new(Value::Null),
             system: Default::default(),
-            window: Default::default(),
-            show: Default::default(),
+            _writer: writer,
+            instance: uid(),
+            desk: Default::default(),
             ui_ready: Default::default(),
             operations: Default::default(),
         });
@@ -248,14 +233,6 @@ impl Core {
         tx.commit()?;
         drop(db);
         for (b, v) in records {
-            let session = if *b == "jobs" {
-                s(&v["input"], "session")
-            } else {
-                s(v, "session")
-            };
-            if !session.is_empty() && !matches!(s(v, "state"), "running" | "queued" | "waiting") {
-                bridge::changed(self, session);
-            }
             self.events.record(b, v);
         }
         Ok(())

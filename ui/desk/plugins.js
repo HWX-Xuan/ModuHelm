@@ -18,7 +18,7 @@ const pluginState = {
  catalogSources: { selected: 'official', sources: {} },
  catalog: null,            // { sourceId, registryUrl, offline, code, message, plugins }
  catalogLoading: false,
- lastSeq: '',
+ lastSeq: jobSnapshot.cursor||'',
  sseAbort: null,
  sseTimer: 0,
  happyUntil: 0,
@@ -119,10 +119,16 @@ function currentThemeId() {
  return S.ui?.theme === '跟随系统' ? (systemDark.matches ? '深灰' : '云白') : (S.ui?.theme || '深灰')
 }
 
+function pluginFonts() {
+ const cs=getComputedStyle(document.documentElement)
+ return {'--mh-font-sans':cs.getPropertyValue('--ui').trim(),'--mh-font-mono':cs.getPropertyValue('--mono').trim()}
+}
+
 function currentThemeVars() {
  const cs = getComputedStyle(document.documentElement)
  const pick = (k, fb) => cs.getPropertyValue(k).trim() || fb
  return {
+  ...pluginFonts(),
   '--mh-bg': pick('--bg', '#12151c'),
   '--mh-surface': pick('--panel', '#181c26'),
   '--mh-card': pick('--surface', '#1d2230'),
@@ -137,10 +143,11 @@ function syncPluginAppearance(force = false) {
  if (nativeChild) return
  const themeId = currentThemeId()
  const reducedMotion = document.body.classList.contains('still')
- const sig = themeId + '|' + (reducedMotion ? '1' : '0')
+ const fonts = pluginFonts()
+ const sig = JSON.stringify([themeId,reducedMotion,fonts])
  if (!force && sig === pluginState.appearanceSig) return
  pluginState.appearanceSig = sig
- api('plugins', { action: 'appearance.set', themeId, reducedMotion }).catch(() => {})
+ api('plugins', { action: 'appearance.set', themeId, reducedMotion, fonts }).catch(() => {})
  pushAllPluginEnvs(false)
 }
 
@@ -180,6 +187,7 @@ function buildRedactedL0Overlay() {
   theme: currentThemeVars(),
   reducedMotion,
   appearance: {
+   fonts: pluginFonts(),
    themeId,
    colorScheme: ['云白', '暖砂'].includes(themeId) ? 'light' : 'dark',
    reducedMotion,
@@ -216,7 +224,7 @@ async function pushPluginInstanceEnv(win, entry, includeStatsSignal = false) {
   const payload = {
    type: 'mh:host-env',
    ...overlay,
-   ...(env && typeof env === 'object' ? { appearance: { ...overlay.appearance, ...(env.appearance || {}) }, context: env.context ?? null } : {}),
+   ...(env && typeof env === 'object' ? { appearance: { ...(env.appearance || {}), ...overlay.appearance }, context: env.context ?? null } : {}),
   }
   win.postMessage(payload, '*')
   if (includeStatsSignal) {
@@ -272,14 +280,15 @@ window.addEventListener('message', async (e) => {
  }
 
  // Host-mediated safe UI messages (non-Bridge)
+ if(msg.type==='mh:activation'&&typeof msg.ok==='boolean'){
+  if(entry.pendingActivation)entry.finishActivation(msg.ok)
+  return
+ }
  if (msg.type === 'mh:plugin-error') {
   const lvl = msg.level === 'info' ? 'info' : 'error'
   const text = String(msg.message || '').slice(0, 1000)
   api('plugins', { action: 'report', id: entry.pluginId, instance: entry.instance, level: lvl, message: text }).catch(() => {})
-  if (lvl === 'error' && entry.pendingActivation) {
-   entry.pendingActivation = false
-   api('plugins', { action: 'activation.result', id: entry.pluginId, digest: entry.digest, ok: false }).catch(() => {})
-  }
+  if(lvl==='error'&&entry.pendingActivation)entry.finishActivation(false)
   return
  }
  // Plugin may ask host to open Extensions Center's Permissions tab so user can review & explicitly authorize workspace stats.
@@ -298,6 +307,7 @@ window.addEventListener('message', async (e) => {
    const height = Math.max(200, Math.min(720, Number(msg.height) || 380))
    w.el.style.width = width + 'px'
    w.el.style.height = height + 'px'
+   layoutWidget(w)
   }
   return
  }
@@ -332,43 +342,52 @@ window.addEventListener('message', async (e) => {
 })
 
 // ===== Mascot Direct Drag & Edge Snap =====
+// Ratios span the available travel, excluding the widget and reserved bars.
+const widgetRatio = n => Math.min(1,Math.max(0,Number.isFinite(n)?n:1))
+function widgetArea(el) {
+ const {width,height}=el.getBoundingClientRect()
+ return {x:Math.max(0,innerWidth-width-12),y:Math.max(0,innerHeight-height-76)}
+}
+function widgetPosition(el,left,top,snap) {
+ const {x,y}=widgetArea(el)
+ const rx=widgetRatio((left-6)/x), ry=widgetRatio((top-44)/y)
+ if(snap){
+  const nearest=[['left',left-6,ry],['right',x+6-left,ry],['top',top-44,rx],['bottom',y+44-top,rx]]
+   .sort((a,b)=>a[1]-b[1])[0]
+  if(nearest[1]<28)return {anchor:nearest[0],ratio:nearest[2]}
+ }
+ return {rx,ry}
+}
+function layoutWidget(w) {
+ const pos=w.position
+ if(!pos || w.drag?.active || w.el.classList.contains('dragging'))return
+ const {x,y}=widgetArea(w.el), r=widgetRatio(pos.ratio)
+ const [rx,ry]=({left:[0,r],right:[1,r],top:[r,0],bottom:[r,1]})[pos.anchor] || [widgetRatio(pos.rx),widgetRatio(pos.ry)]
+ Object.assign(w.el.style,{left:'auto',top:'auto',right:(6+x*(1-rx))+'px',bottom:(32+y*(1-ry))+'px'})
+}
+function parkWidget(w,position) {
+ w.position=position
+ layoutWidget(w)
+ try {localStorage.setItem('mh_widget_pos_'+w.el.dataset.pluginWidget,JSON.stringify(position))}catch{}
+}
+let widgetResizeFrame
+window.addEventListener('resize',()=>{
+ if(widgetResizeFrame)return
+ widgetResizeFrame=requestAnimationFrame(()=>{
+  widgetResizeFrame=0
+  for(const w of appWidgets.values())layoutWidget(w)
+ })
+})
 function finishMascotWidgetDrag(pluginId, edgeSnap = true) {
  const w = appWidgets.get(pluginId)
  if (!w?.el || !w.drag) return
- const host = w.el
- if (w.drag.cleanup) { try { w.drag.cleanup() } catch {} }
- host.classList.remove('dragging')
- const rect = host.getBoundingClientRect()
- let flipped = false
- let right = Math.max(6, Math.round(innerWidth - rect.right))
- let bottom = Math.max(32, Math.round(innerHeight - rect.bottom))
- if (edgeSnap !== false) {
-  const centerX = rect.left + rect.width / 2
-  if (centerX < innerWidth * 0.45) {
-   flipped = true
-   host.style.left = '6px'
-   host.style.right = 'auto'
-   host.style.top = 'auto'
-   host.style.bottom = bottom + 'px'
-  } else {
-   flipped = false
-   right = 6
-   host.style.left = 'auto'
-   host.style.right = right + 'px'
-   host.style.top = 'auto'
-   host.style.bottom = bottom + 'px'
-  }
- } else {
-  host.style.left = 'auto'
-  host.style.right = right + 'px'
-  host.style.top = 'auto'
-  host.style.bottom = bottom + 'px'
- }
- w.drag = null
- try {
-  w.frame?.contentWindow?.postMessage({ type: 'mh:widget-flip', flipped }, '*')
-  localStorage.setItem('mh_widget_pos_' + pluginId, JSON.stringify({ flipped, right, bottom }))
- } catch {}
+ w.drag.cleanup()
+ w.el.classList.remove('dragging')
+ const rect=w.el.getBoundingClientRect()
+ const position=widgetPosition(w.el,rect.left,rect.top,edgeSnap!==false && w.drag.edgeSnap!==false)
+ w.drag=null
+ parkWidget(w,position)
+ w.frame?.contentWindow?.postMessage({type:'mh:widget-flip',flipped:position.anchor==='left'},'*')
 }
 
 function handleMascotWidgetDrag(pluginId, msg) {
@@ -430,8 +449,10 @@ function handleMascotWidgetDrag(pluginId, msg) {
   host.style.left = w.drag.left + 'px'
   host.style.top = w.drag.top + 'px'
  } else if (msg.phase === 'cancel') {
-  if (w.drag?.cleanup) { try { w.drag.cleanup() } catch {} }
-  w.drag = null
+  w.drag?.cleanup()
+  w.drag=null
+  host.classList.remove('dragging')
+  layoutWidget(w)
  } else if (msg.phase === 'end') {
   if (w.drag?.active) finishMascotWidgetDrag(pluginId, msg.edgeSnap)
   else { if (w.drag?.cleanup) { try { w.drag.cleanup() } catch {} } w.drag = null }
@@ -448,7 +469,13 @@ function attachSandboxedFrame(container, activation, target, pluginRow = null, e
  container.replaceChildren(frame)
  let boundWin = null
  const p = pluginRow || pluginState.list.find(x => x.id === activation.pluginId)
- const pendingAct = !!p?.pendingActivation
+ let pendingAct = !!p?.pendingActivation
+ const finishActivation=ok=>{
+  if(!pendingAct)return
+  pendingAct=false
+  api('plugins',{action:'activation.result',id:activation.pluginId,digest,ok})
+   .then(()=>refreshPlugins(false)).catch(reportError)
+ }
  const digest = p?.digest || ''
  const bind = () => {
   if (boundWin && pluginFrames.get(boundWin)?.instance === activation.instance) pluginFrames.delete(boundWin)
@@ -460,6 +487,7 @@ function attachSandboxedFrame(container, activation, target, pluginRow = null, e
     instanceId: activation.instanceId || extra.instanceId || 'default',
     digest,
     pendingActivation: pendingAct,
+    finishActivation,
     assetUrl: activation.assetUrl,
     target,
     binding: activation.binding || extra.binding || 'follow',
@@ -478,16 +506,11 @@ function attachSandboxedFrame(container, activation, target, pluginRow = null, e
   if (entry && extra.restoreState !== undefined && extra.restoreState !== null) {
    try { boundWin.postMessage({ type: 'mh:restore-view-state', state: extra.restoreState }, '*') } catch {}
   }
-  if (entry?.pendingActivation && digest) {
-   entry.pendingActivation = false
-   api('plugins', { action: 'activation.result', id: activation.pluginId, digest, ok: true }).catch(() => {})
-  }
+
  })
  frame.addEventListener('error', () => {
   api('plugins', { action: 'report', id: activation.pluginId, instance: activation.instance, level: 'error', message: 'iframe 资源加载失败' }).catch(() => {})
-  if (pendingAct && digest) {
-   api('plugins', { action: 'activation.result', id: activation.pluginId, digest, ok: false }).catch(() => {})
-  }
+  finishActivation(false)
  })
  bind()
  frame.src = activation.assetUrl
@@ -664,6 +687,7 @@ function mountActivatedPluginIntoDock(panelId, row, actRes, labelTitle, sessionI
   para.textContent = actRes.panel.text || ''
   box.append(h, para)
   body.replaceChildren(box)
+  if(row.pendingActivation)api('plugins',{action:'activation.result',id:row.id,digest:row.digest,ok:true}).then(()=>refreshPlugins(false)).catch(reportError)
   dockPlugins.set(panelId, {
    pluginId: row.id, instanceId, instance: actRes.instance, binding, sessionId,
    title: labelTitle, source: row.source, frame: null, dispose: () => { box.remove() },
@@ -824,23 +848,18 @@ async function openPluginAppWidget(pluginId, instanceId = 'default') {
   : `<div class="mhWidgetBar" title="按住拖动挂件位置"><span class="mhWidgetGrip">⋮⋮</span><span class="ellipsis">${esc(p.manifest?.name || pluginId)}</span>${canDesktop ? `<button class="mhWidgetAct" data-a="plugDesktopWidget:${esc(pluginId)}" title="弹出为独立原生桌面窗口">${I('ExternalLink')}</button>` : ''}<button class="mhWidgetAct" data-a="plugCloseAppWidget:${esc(pluginId)}" title="收起挂件">${I('X')}</button></div><div class="mhWidgetStage"></div>`
  document.body.append(host)
 
- let restoredFlipped = false
- const posKey = 'mh_widget_pos_' + pluginId
- try {
-  const saved = JSON.parse(localStorage.getItem(posKey) || 'null')
-  if (saved) {
-   restoredFlipped = !!saved.flipped
-   if (isMascot && restoredFlipped) {
-    host.style.left = '6px'
-    host.style.right = 'auto'
-   } else if (Number.isFinite(saved.right)) {
-    host.style.right = Math.max(6, Math.min(innerWidth - 180, saved.right)) + 'px'
-   }
-   if (Number.isFinite(saved.bottom)) {
-    host.style.bottom = Math.max(32, Math.min(innerHeight - 180, saved.bottom)) + 'px'
-   }
-  }
- } catch {}
+ const widget={el:host,drag:null}
+ const rect=host.getBoundingClientRect()
+ let saved
+ try {saved=JSON.parse(localStorage.getItem('mh_widget_pos_'+pluginId))}catch{}
+ if(saved && (['left','right','top','bottom'].includes(saved.anchor) || [saved.rx,saved.ry].every(Number.isFinite))){
+  widget.position=saved
+  layoutWidget(widget)
+ }else{
+  const left=saved?.flipped?6:Number.isFinite(saved?.right)?innerWidth-rect.width-saved.right:rect.left
+  const top=Number.isFinite(saved?.bottom)?innerHeight-rect.height-saved.bottom:rect.top
+  parkWidget(widget,widgetPosition(host,left,top,isMascot && (!saved || saved.flipped || saved.right===6 || [32,innerHeight-rect.height-44].includes(saved.bottom))))
+ }
 
  const bar = host.querySelector('.mhWidgetBar')
  if (bar) {
@@ -864,7 +883,7 @@ async function openPluginAppWidget(pluginId, instanceId = 'default') {
     bar.removeEventListener('pointerup', onUp)
     bar.removeEventListener('pointercancel', onUp)
     const r2 = host.getBoundingClientRect()
-    try { localStorage.setItem(posKey, JSON.stringify({ right: Math.round(innerWidth - r2.right), bottom: Math.round(innerHeight - r2.bottom) })) } catch {}
+    parkWidget(widget,widgetPosition(host,r2.left,r2.top,false))
    }
    bar.addEventListener('pointermove', onMove)
    bar.addEventListener('pointerup', onUp)
@@ -876,16 +895,18 @@ async function openPluginAppWidget(pluginId, instanceId = 'default') {
  const { frame, dispose: disposeFrame } = attachSandboxedFrame(stage, actRes, 'app', p, {
   binding: 'follow', sessionId, instanceId: actRes.instanceId || instanceId,
  })
- if (isMascot && restoredFlipped) {
+ if (isMascot && widget.position.anchor==='left') {
   frame.addEventListener('load', () => {
    try { frame.contentWindow?.postMessage({ type: 'mh:widget-flip', flipped: true }, '*') } catch {}
   })
  }
  const dispose = () => {
+  widget.drag?.cleanup()
   disposeFrame()
   host.remove()
  }
- appWidgets.set(pluginId, { instance: actRes.instance, instanceId: actRes.instanceId || instanceId, el: host, frame, dispose, drag: null })
+  Object.assign(widget,{instance:actRes.instance,instanceId:actRes.instanceId || instanceId,frame,dispose})
+ appWidgets.set(pluginId,widget)
  say('已打开挂件 · ' + (p.manifest?.name || pluginId))
 }
 
@@ -1201,12 +1222,13 @@ function handleCoreEvent(evt) {
   }
   const hadApp = appWidgets.has(pid)
   const hadDocks = [...dockPlugins.values()].filter(d => d.pluginId === pid).map(d => ({ binding: d.binding, sessionId: d.sessionId }))
-  if (pid && ['disable', 'reload', 'uninstall', 'quarantine', 'revoke', 'update', 'updated', 'rollback', 'autoRollback', 'workspace.grant', 'workspace.revoke'].includes(act)) {
+  if (pid && ['publisher.trust', 'disable', 'reload', 'uninstall', 'quarantine', 'revoke', 'update', 'updated', 'rollback', 'autoRollback', 'workspace.grant', 'workspace.revoke'].includes(act)) {
    invalidatePluginInstances(pid)
    pluginState.detailCache.delete(pid)
    pluginState.settingsCache.delete(pid)
    pluginState.workspacePerms.delete(pid)
   }
+  if(act==='reviewRequired')say('开发目录已变化，请在来源与更新页审查 · '+pid)
   if (act === 'autoRollback') say('插件更新后首次激活失败，已自动回滚到上一可用版本 · ' + pid)
   refreshPlugins().then(() => {
    if ((act === 'reload' || act === 'update' || act === 'updated' || act === 'workspace.grant' || act === 'workspace.revoke') && pid) {
@@ -1618,7 +1640,7 @@ function renderPermsAndDiagTabHTML(p) {
    <pre class="extToolOut" id="extToolOut" hidden></pre>
   </div>` : ''}
   <div class="extCard">
-   <div class="between"><b>运行诊断与开发重载</b><div class="row">${btn('extReload:' + p.id, '重新加载', 'RefreshCw', 'mini box')}${btn('extRefreshDiag:' + p.id, '刷新日志', 'Activity', 'mini box')}</div></div>
+   <div class="between"><b>运行诊断与开发重载</b><div class="row">${btn('extReload:' + p.id, '预览开发变更', 'RefreshCw', 'mini box')}${btn('extRefreshDiag:' + p.id, '刷新日志', 'Activity', 'mini box')}</div></div>
    <p class="muted extTiny">捕获插件 iframe 的运行异常与诊断日志，Agent 创造模式可通过 <code>plugin_get_errors</code> 自动读取并修复。</p>
    ${diag.errors.length ? `<div class="extDiagList">${diag.errors.slice(-8).reverse().map(e => `<div class="extDiagRow err"><code>${esc(e.level || 'error')}</code><span>${esc(e.message)}</span></div>`).join('')}</div>` : '<small class="muted">暂无运行错误记录。</small>'}
    ${diag.logs.length ? `<details><summary>最近日志（${diag.logs.length} 条）</summary><div class="extDiagList">${diag.logs.slice(-10).reverse().map(e => `<div class="extDiagRow"><code>${esc(e.level || 'info')}</code><span>${esc(e.message)}</span></div>`).join('')}</div></details>` : ''}
@@ -1626,37 +1648,57 @@ function renderPermsAndDiagTabHTML(p) {
  `
 }
 
-function renderUpdatesTabHTML(p) {
- const origin = p.origin || { kind: p.source === 'development' ? 'local-dev' : 'local', url: '', trusted: false }
- const upd = pluginState.updateCache.get(p.id)
- return `
-  <div class="extCard">
-   <div class="between"><b>版本与检查更新</b>${btn('extCheckUpdate:' + p.id, '检查更新', 'RefreshCw', 'mini primary')}</div>
-   <div class="extFacts">
-    <div><span>当前版本</span><b>v${esc(p.manifest?.version || '1.0.0')}</b></div>
-    <div><span>来源类型</span><b>${esc(ORIGIN_LABELS[origin.kind] || origin.kind || '本地')}</b></div>
-    <div><span>安装摘要</span><b><code>${esc((p.digest || '').slice(0, 14))}…</code></b></div>
-    <div><span>更新状态</span><b>${upd ? (upd.available ? `发现新版 v${esc(upd.manifest?.version || '')}` : '已是最新') : '尚未检查'}</b></div>
-   </div>
-   ${origin.bundleUrl || origin.url ? `<p class="muted extTiny">更新端：<code>${esc(origin.updateUrl || origin.url || origin.bundleUrl)}</code></p>` : ''}
-   ${upd?.available ? `<div class="extUpdateBox">
-    <div class="between"><b>可升级至 v${esc(upd.manifest?.version || '')}</b>${btn('extApplyUpdate:' + p.id, '确认更新', 'Download', 'mini primary')}</div>
-    <p>更新后插件将禁用并清空信任与授权，请重新核对。</p>
-    ${upd.notes ? `<p class="muted extTiny">${esc(upd.notes)}</p>` : ''}
-    ${Array.isArray(upd.added) && upd.added.length ? `<p class="extTiny warnText">新增权限：${esc(upd.added.join(', '))}</p>` : '<p class="muted extTiny">权限无新增；若激活失败将自动回滚至当前版本。</p>'}
-   </div>` : ''}
-  </div>
-  <div class="extCard">
-   <b>配置更新来源（显式检查，绝不静默联网）</b>
-   <div class="extGrid2">
-    <label>来源类型<select id="extOriginKind">${[['official', '官方源'], ['github', 'GitHub Raw 源'], ['url', 'HTTPS 静态 JSON 源'], ['local', '本地导入']].map(([k, l]) => `<option value="${k}" ${origin.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label class="row extTrustToggle" style="align-self:end;padding-bottom:6px"><input id="extOriginTrust" type="checkbox" ${origin.trusted ? 'checked' : ''}><span>信任该更新来源</span></label>
-   </div>
-   <label>更新清单地址（仅无认证 HTTPS 或回环 HTTP）<input id="extOriginUrl" value="${esc(origin.updateUrl || origin.url || '')}" placeholder="https://raw.githubusercontent.com/HWX-Xuan/ModuHelm-Plugins/main/context-insights/update.json"></label>
-   <div class="row">${btn('extSaveOrigin:' + p.id, '保存来源设置', 'Save', 'mini box')}</div>
-  </div>
- `
+function publisherFacts(p,installed=false){
+ const o=p.delivery||p.origin||{},fp=p.publisher?.fingerprint
+ const fact=(label,v)=>'<div><span>'+label+'</span><code>'+esc(v||'无')+'</code></div>'
+ return '<div class="extSecurity">'+
+  fact('目录索引',o.registryUrl)+fact('镜像或下载地址',o.lastDownload||o.bundleUrl||o.url||(o.kind==='local-dev'?'开发目录':'本地包'))+
+  fact('下载字节 SHA-256',p.downloadSha256||p.sha256||o.downloadSha256)+fact('包内容摘要 SHA-256',p.digest)+
+  fact('发布者公钥 · '+(p.publisher?.status==='invalid'?'验签失败':fp?'Ed25519 验签通过 · '+(p.publisherTrusted?'已核实':'尚未信任'):'未签名'),fp||'无公钥身份')+
+  fact('执行授权',installed?(p.trusted?'已信任当前摘要':'未信任当前摘要')+(p.enabled?' · 已启用':' · 已停用'):p.installed&&!p.resetsAuthorization?'仅保留现有授权范围':'默认无授权')+'</div>'
 }
+function updateReview(v){
+ const perm=names=>esc(names?.map(x=>describePerm(x)[0]+' ('+x+')').join('、')||'无')
+ const data=v.data||{}
+ return `<div class="extCard extReview">
+  <b>更新审查 · v${esc(v.currentVersion)} → v${esc(v.manifest.version)}</b>
+  <div class="extFacts">
+   <div><span>新版已请求权限</span><b>${perm(v.requested)}</b></div>
+   <div><span>过去实际授予（含工作区）</span><b>${perm(v.granted)}</b></div>
+   <div><span>新版新增权限</span><b>${perm(v.added)}</b></div>
+   <div><span>数据结构与回退</span><b>${data.changed?esc(data.before??'未声明')+' → '+esc(data.after??'未声明')+' · '+(data.rollbackSafe?'发布者声明可回退':'不可安全回退，已阻止'):'未声明变化 · 可回退代码'}</b></div>
+  </div>
+  <p>${v.resetsAuthorization?'公钥未受信、已更换或缺签。手动更新将停用插件并清空执行信任和全部权限。':'受信公钥一致。仅保留仍在范围内的现有授权，新增权限需另行授予。'}</p>
+  ${publisherFacts(v)}
+  ${v.notes?'<small>'+esc(v.notes)+'</small>':''}
+ </div>`
+}
+function renderUpdatesTabHTML(p) {
+ const origin=p.origin||{},upd=pluginState.updateCache.get(p.id),fp=p.publisher?.fingerprint
+ const state=({invalidSignature:'存储签名无效，已停用',pendingActivation:'待激活验证，重启前未完成将恢复旧版',recovered:'中断后已恢复旧版，执行授权已清空',rolledBack:'已回滚，执行授权已清空',active:'已验证激活'})[p.updateState]||'已安装'
+ return `
+  ${upd?.available?`${updateReview(upd)}
+    <div class="row wrap">${btn('extRejectUpdate:'+p.id,'保留旧版','X','box')}
+    ${upd.data.rollbackSafe?btn('extApplyUpdate:'+p.id,upd.needsConfirmation?'确认更新':'直接更新','Download','primary'):''}</div>`:''}
+  <div class="extCard">
+   <div class="between wrap"><b>v${esc(p.manifest.version)} · ${state}</b>
+    ${p.source==='development'||origin.url?btn('extCheckUpdate:'+p.id,'检查更新','RefreshCw','mini primary'):btn('extAddJsonPkg','导入本地更新包','FileText','mini box')}</div>
+   ${upd&&!upd.available?'<p>'+(upd.replay?'版本重复或低于已验签版本，未应用':'没有可用更新')+'</p>':''}
+   ${publisherFacts(p,true)}
+   ${fp?(p.publisherTrusted?btn('extPublisher:'+p.id,'撤销发布者信任','ShieldOff','box'):
+    `<label>通过独立渠道核对后，输入完整公钥指纹<input id="extFingerprint" autocomplete="off" spellcheck="false" maxlength="64"></label>
+    <small>仅在本插件内信任该密钥。来源名称和目录标记不能证明身份，不授予执行权限。</small>
+    ${btn('extPublisher:'+p.id,'已核对并信任此公钥','ShieldCheck','box')}`):''}
+  </div>
+  ${p.source==='thirdParty'?`<div class="extCard">
+   <b>配置更新来源</b>
+   <p class="muted">仅在主动检查时联网。下载地址不授予发布者信任。</p>
+   <label>来源类型<select id="extOriginKind">${[['url','HTTPS 静态 JSON 源'],['github','GitHub Raw 源'],['official','官方源']].map(([k,l])=>`<option value="${k}" ${origin.kind===k?'selected':''}>${l}</option>`).join('')}</select></label>
+   <label>更新清单地址<input id="extOriginUrl" value="${esc(origin.updateUrl||origin.url||'')}"></label>
+   <div class="row">${btn('extSaveOrigin:'+p.id,'保存来源设置','Save','mini box')}</div>
+  </div>`:''}`
+}
+
 
 function renderMarketViewHTML() {
  const srcs = pluginState.catalogSources?.sources || {}
@@ -1929,7 +1971,7 @@ async function openRemotePreview({ input, sourceId, sha256, title = '安装插�
 async function openInstallPreview({ bundle, directory, title = '安装插件' }) {
  close()
  try {
-  const payload = directory ? { action: 'preview', directory } : { action: 'preview', bundle }
+  const payload = directory ? { action:'preview',directory } : typeof bundle==='string'?{action:'preview',bundleText:bundle}:{action:'preview',bundle}
   const prev = await api('plugins', payload)
   showInstallPreviewDialog({ bundle, directory, prev, remote: false, title })
  } catch (e) {
@@ -1952,6 +1994,15 @@ function describeInstallSourceBadge(prev, directory) {
 }
 
 function showInstallPreviewDialog({ bundle, directory, prev, remote, title }) {
+ if(prev.installed){
+  const allowed=prev.available&&prev.data.rollbackSafe
+  prefSizes.extPreview=[660,680]
+  dialog('extPreview','更新与权限确认',updateReview(prev)+(allowed?'':'<p>版本重复、回退或数据不兼容，已阻止更新。</p>')+
+   '<div class="row actions">'+btn('extPreviewCancel','保留旧版','X','box')+(allowed?btn('extPreviewCommit','确认更新','ShieldCheck','primary'):'')+'</div>')
+  const w=winMap.get('extPreview')
+  if(w)w._installDraft={bundle,directory,prev,remote}
+  return
+ }
  const m = prev.manifest || {}
  const perms = m.permissions || []
  const regularPerms = perms.filter(x => !WORKSPACE_PERMS.has(x))
@@ -1964,7 +2015,7 @@ function showInstallPreviewDialog({ bundle, directory, prev, remote, title }) {
      ...regularPerms.map(p => {
       const [label, desc] = describePerm(p)
       const isNew = added.has(p)
-      return `<label class="extCheckRow"><input type="checkbox" class="extPermPick" value="${esc(p)}" ${remote ? '' : 'checked'}><div><b>${esc(label)}${isNew ? ' <span class="chip accent">新增</span>' : ''}</b><small>${esc(desc)} (<code>${esc(p)}</code>)</small></div></label>`
+      return `<label class="extCheckRow"><input type="checkbox" class="extPermPick" value="${esc(p)}" ><div><b>${esc(label)}${isNew ? ' <span class="chip accent">新增</span>' : ''}</b><small>${esc(desc)} (<code>${esc(p)}</code>)</small></div></label>`
      }),
      ...wsPerms.map(p => {
       const [label, desc] = describePerm(p)
@@ -1990,18 +2041,19 @@ function showInstallPreviewDialog({ bundle, directory, prev, remote, title }) {
    <p class="muted extSub">ID: <code>${esc(m.id)}</code> · 版本 <code>v${esc(m.version || '1.0.0')}</code> · Schema v${esc(m.schemaVersion || 1)} · 快照摘要 <code>${esc((prev.digest || '').slice(0, 16))}…</code></p>
    ${originUrl ? `<p class="muted extTiny">包下载源　<code>${esc(originUrl)}</code></p>` : ''}
   </div>
+  ${publisherFacts(prev)}
   ${prev.resetsAuthorization ? '<div class="extSafeBanner">检测到版本内容或摘要已变化：安装后将重置旧授权，请核对下方权限。</div>' : ''}
   <div class="extCard"><b>此插件希望获得以下能力</b>${permHTML}</div>
   ${slotsHTML}
-  <label class="row extTrustToggle"><input type="checkbox" id="extPreviewTrust" ${remote ? '' : 'checked'}><span>信任此插件当前版本摘要</span></label>
-  <label class="row extTrustToggle"><input type="checkbox" id="extPreviewEnable" ${remote ? '' : 'checked'}><span>安装后立即启用（不自动接管内置按钮）</span></label>
+  <label class="row extTrustToggle"><input type="checkbox" id="extPreviewTrust" ><span>信任此插件当前版本摘要</span></label>
+  <label class="row extTrustToggle"><input type="checkbox" id="extPreviewEnable" ><span>安装后立即启用（不自动接管内置按钮）</span></label>
   <div class="row actions">
    ${btn('extPreviewCancel', '取消', 'X', 'box')}
    ${btn('extPreviewCommit', '确认安装', 'ShieldCheck', 'primary')}
   </div>
  </div>`
  prefSizes.extPreview = [600, 560]
- dialog('extPreview', '安装与权限确认 · ' + (m.name || m.id), html)
+ dialog('extPreview', '安装与权限确认 · ' + esc(m.name || m.id), html)
  const w = winMap.get('extPreview')
  if (w) w._installDraft = { bundle, directory, prev, remote }
 }
@@ -2026,10 +2078,18 @@ async function commitInstallPreview(w) {
  try {
   if (remote && prev.previewId) {
    await api('plugins', { action: 'remote.install', previewId: prev.previewId, digest, confirm: true })
+  } else if (prev.installed) {
+   await api('plugins',{action:'update',id,...(typeof bundle==='string'?{bundleText:bundle}:{bundle}),currentDigest:prev.currentDigest,digest,confirm:true})
   } else if (directory) {
    await api('plugins', { action: 'develop', directory, digest })
   } else {
-   await api('plugins', { action: 'install', bundle, digest })
+   await api('plugins', { action:'install', ...(typeof bundle==='string'?{bundleText:bundle}:{bundle}),digest })
+  }
+  if(prev.installed){
+   end7(w)
+   pluginState.selected=id;pluginState.detailTab='updates';pluginState.view='installed'
+   pluginState.updateCache.delete(id)
+   await refreshPlugins(false);say('已应用，首次运行时验证激活。');return
   }
   if (selectedPerms.length) {
    await api('plugins', { action: 'grant', id, digest, permissions: selectedPerms })
@@ -2210,7 +2270,7 @@ function pluginAct(a, raw, i, x, e) {
    const txt = winMap.get('extJsonImport')?.querySelector('#extJsonArea')?.value.trim()
    if (!txt) { say('请先粘贴或选择 JSON 插件包'); return true }
    try {
-    const bundle = JSON.parse(txt)
+    const bundle = txt
     end7(winMap.get('extJsonImport'))
     openInstallPreview({ bundle, title: 'JSON 插件包' })
    } catch (err) { say('JSON 格式无效：' + err.message) }
@@ -2228,25 +2288,37 @@ function pluginAct(a, raw, i, x, e) {
   case 'extCreatorLaunchAgent': launchPluginCreator(x.closest('.win7'), false); return true
   case 'extEnable': api('plugins', { action: 'enable', id: raw }).then(() => refreshPlugins(false)).then(() => say('已启用插件 · ' + raw)).catch(reportError); return true
   case 'extDisable': api('plugins', { action: 'disable', id: raw }).then(() => { invalidatePluginInstances(raw); return refreshPlugins(false) }).then(() => say('已禁用插件 · ' + raw)).catch(reportError); return true
-  case 'extReload': api('plugins', { action: 'reload', id: raw }).then(() => refreshPlugins(false)).then(() => say('已重新加载插件 · ' + raw)).catch(reportError); return true
+  case 'extReload':
+   api('plugins',{action:'reload',id:raw}).then(v=>{pluginState.updateCache.set(raw,v);pluginState.detailTab='updates';renderExtensionsCenter()}).catch(reportError)
+   return true
   case 'extRefreshDiag': loadPluginDiagnostics(raw).then(() => renderExtensionsCenter()).then(() => say('已刷新运行诊断日志')); return true
   case 'extResetSettings':
    api('plugins', { action: 'settings.reset', id: raw })
     .then(res => { pluginState.settingsCache.set(raw, { instanceId: res.instanceId || 'default', values: res.values || {} }); notifyPluginSettingsChanged(raw); renderExtensionsCenter(); say('已恢复默认设置') })
     .catch(reportError)
    return true
+  case 'extPublisher': {
+   const row=pluginState.list.find(v=>v.id===raw)
+   const fingerprint=winMap.get('plugins')?.querySelector('#extFingerprint')?.value.trim().toLowerCase()
+   if(!row.publisherTrusted&&fingerprint!==row.publisher?.fingerprint){say('公钥指纹不一致，请重新核对');return true}
+   api('plugins',{action:'publisher.trust',id:raw,digest:row.digest,fingerprint,confirm:true,trusted:!row.publisherTrusted})
+    .then(()=>{pluginState.updateCache.delete(raw);return refreshPlugins(false)}).catch(reportError)
+   return true
+  }
+  case 'extRejectUpdate': pluginState.updateCache.delete(raw);renderExtensionsCenter();return true
   case 'extSaveOrigin': {
    const w = winMap.get('plugins')
    const kind = w?.querySelector('#extOriginKind')?.value || 'local'
    const url = w?.querySelector('#extOriginUrl')?.value?.trim() || ''
-   const trusted = !!w?.querySelector('#extOriginTrust')?.checked
-   api('plugins', { action: 'source.set', id: raw, kind, url, trusted })
+   pluginState.updateCache.delete(raw)
+   api('plugins', { action: 'source.set', id: raw, kind, url })
     .then(() => refreshPlugins(false))
     .then(() => say('已保存插件更新来源'))
     .catch(reportError)
    return true
   }
   case 'extCheckUpdate':
+   pluginState.updateCache.delete(raw)
    api('plugins', { action: 'update.check', id: raw })
     .then(res => {
      pluginState.updateCache.set(raw, res)
@@ -2258,13 +2330,13 @@ function pluginAct(a, raw, i, x, e) {
   case 'extApplyUpdate': {
    const upd = pluginState.updateCache.get(raw)
    if (!upd) return true
-   api('plugins', { action: 'update.apply', id: raw, currentDigest: upd.currentDigest, digest: upd.digest, confirm: true })
+   api('plugins', { action: 'update.apply', id: raw, currentDigest: upd.currentDigest, digest: upd.digest, downloadSha256:upd.downloadSha256, confirm: true })
     .then(() => {
      pluginState.updateCache.delete(raw)
      pluginState.detailCache.delete(raw)
      return refreshPlugins(false)
     })
-    .then(() => say('已更新并禁用，请重新核对信任与授权'))
+    .then(() => say('已应用，首次运行时验证激活。请核对执行授权。'))
     .catch(reportError)
    return true
   }

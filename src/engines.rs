@@ -673,6 +673,7 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
     let bench = j["input"]["kind"] == "benchmark";
     let eng = a.engine(s(m, "engineId")).ok();
     let kint = eng.as_ref().is_some_and(|e| s(e, "adapter") == "kintsugi") || m["id"] == "kintsugi";
+    context_engine::verify(a, j)?;
     let mut body = j["input"].clone();
     if body["context"]["messages"].is_array() {
         body["messages"] = body["context"]["messages"].clone();
@@ -1662,8 +1663,12 @@ async fn run_voice_task(
 }
 
 async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<Value> {
-    let req = j["input"].clone();
+    let mut req = j["input"].clone();
     let kind = s(&req, "kind").to_string();
+    if kind == "chat" && req["context"]["messages"].is_array() {
+        context_engine::verify(a, j)?;
+        req["messages"] = req["context"]["messages"].clone();
+    }
     j["state"] = json!("running");
     j["started"] = json!(now());
     j["progress"] = json!({"stage":"运行外部适配器"});
@@ -1770,6 +1775,9 @@ async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<
 }
 
 async fn run(a: &App, j: &mut Value) -> Result<Value> {
+    if j["binding"].is_object() {
+        return capabilities::execute(a, j).await;
+    }
     let req = j["input"].clone();
     let kind = s(&req, "kind");
     if kind == "load" {
@@ -2078,6 +2086,106 @@ pub fn submit(a: App, req: Value, retry: Option<String>) -> Result<Value> {
 pub(crate) fn submit_summary(a: App, req: Value, retry: Option<String>) -> Result<Value> {
     submit_for(a, req, retry, context::Purpose::Summary)
 }
+fn configure(a: &App, req: &mut Value) -> Result<Value> {
+    let Some(mut layers) = req
+        .as_object_mut()
+        .and_then(|m| m.remove("parameterLayers"))
+    else {
+        return Ok(Value::Null);
+    };
+    ensure!(layers.is_object(), "无效参数层");
+    layers["model"] = req["model"].clone();
+    let mut resolved = params::scoped(a, &layers)?;
+    // An explicitly supplied top-level adapter key is a request override.
+    for d in resolved["params"].as_array().unwrap() {
+        let key = s(d, "key");
+        if d["declaredBy"].is_string()
+            && d["appliesAt"] != "load"
+            && d["appliesAt"] != "startup"
+            && !matches!(
+                key,
+                "kind"
+                    | "model"
+                    | "internal"
+                    | "session"
+                    | "agentRun"
+                    | "messages"
+                    | "text"
+                    | "voice"
+                    | "file"
+                    | "tools"
+                    | "stream"
+                    | "context"
+                    | "conversation"
+                    | "policy"
+                    | "scopedContext"
+                    | "parameterLayers"
+            )
+        {
+            if let Some(v) = req.as_object_mut().unwrap().remove(key) {
+                if layers["requestOverride"].get(key).is_none() {
+                    layers["requestOverride"][key] = v;
+                }
+            }
+        }
+    }
+    if layers["requestOverride"].is_object() {
+        resolved = params::scoped(a, &layers)?;
+    }
+
+    for d in resolved["params"].as_array_mut().unwrap() {
+        let k = s(d, "key").to_owned();
+        let v = &d["effective"];
+        if v.is_null() {
+            continue;
+        }
+        if req["kind"] == "load" && d["requiresReload"] != true {
+            continue;
+        }
+        // Never allow an engine declaration to replace job identity, controls or user content.
+        if d["declaredBy"].is_string() {
+            ensure!(
+                !matches!(
+                    k.as_str(),
+                    "model"
+                        | "kind"
+                        | "session"
+                        | "internal"
+                        | "agentRun"
+                        | "file"
+                        | "messages"
+                        | "context"
+                        | "conversation"
+                        | "policy"
+                        | "tools"
+                        | "stream"
+                        | "text"
+                        | "voice"
+                        | "parameterLayers"
+                        | "scopedContext"
+                ) && req.get(&k).is_none(),
+                "参数与任务字段冲突 {k}"
+            );
+        }
+        match k.as_str() {
+            "context_limit" | "context_policy" | "reserve_output" => {
+                req["scopedContext"][&k] = v.clone()
+            }
+            "image_max_side" => continue,
+            "stop" if v.is_string() => {
+                req["stop"] = json!(s(d, "effective").lines().collect::<Vec<_>>())
+            }
+            "enable_thinking" if v != "engine" => {
+                req["chat_template_kwargs"]["enable_thinking"] = json!(v == "on")
+            }
+            "enable_thinking" => continue,
+            "response_format" => req["response_format"] = json!({"type":v}),
+            _ => req[&k] = v.clone(),
+        }
+        d["status"] = json!("submitted");
+    }
+    Ok(resolved)
+}
 fn submit_for(
     a: App,
     mut req: Value,
@@ -2092,8 +2200,15 @@ fn submit_for(
     if req["kind"] == "chat" && req["internal"] != true {
         conversations::rebuild(&a, &mut req, "chat")?;
     }
+    let resolution = configure(&a, &mut req)?;
     let plan = context::prepare_for(&a, &mut req, purpose);
+    if let Some(obj) = req.as_object_mut() {
+        obj.remove("scopedContext");
+    }
     let mut j = json!({"id":id,"input":req,"state":"queued","created":now()});
+    if !resolution.is_null() {
+        j["parameters"] = resolution;
+    }
     if plan.is_object() {
         j["context"] = plan.clone();
         if plan["over"].as_bool() == Some(true) {
@@ -2105,13 +2220,26 @@ fn submit_for(
             return Ok(j);
         }
     }
+    schedule(a, j)
+}
+pub(crate) fn schedule(a: App, j: Value) -> Result<Value> {
+    ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
+    let id = s(&j, "id").to_owned();
     a.remove("cancel", &id)?;
     a.save("jobs", &j)?;
     let mut copy = j.clone();
     tokio::spawn(async move {
         let result = tokio::select! {
-        r=run(&a,&mut copy)=>r,
-        _=async{loop{sleep(Duration::from_millis(150)).await;if a.get("cancel",&id).is_ok_and(|v|v.is_object()){break}}}=>Err(anyhow::anyhow!("CANCELLED"))
+            r = async {
+                let _permit = scheduler::admit(&a, &mut copy).await?;
+                run(&a, &mut copy).await
+            } => r,
+            _ = async {
+                loop {
+                    sleep(Duration::from_millis(150)).await;
+                    if a.get("cancel", &id).is_ok_and(|v| v.is_object()) { break }
+                }
+            } => Err(anyhow::anyhow!("CANCELLED"))
         };
         match result {
             Ok(mut out) => {

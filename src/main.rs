@@ -1,7 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod access;
+mod artifacts;
 mod basalt;
 mod bridge;
+mod capabilities;
 mod catalog;
 mod cloud;
 mod context;
@@ -19,6 +21,8 @@ mod package;
 mod params;
 mod pixels;
 mod plugins;
+mod publisher;
+mod recovery;
 mod remote;
 mod rpc;
 mod runtime;
@@ -31,6 +35,7 @@ mod statistics;
 mod store;
 mod updates;
 mod voice;
+mod workbench;
 #[cfg(windows)]
 mod wsandbox;
 use anyhow::{bail, ensure, Context, Result};
@@ -61,9 +66,13 @@ fn loopback_port_free(port: u64) -> bool {
 }
 mod hardware;
 use hardware::*;
+mod context_engine;
+mod folds;
 mod platform;
 mod routes;
 mod service;
+mod services;
+mod templates;
 mod viewer;
 use routes::*;
 use service::*;

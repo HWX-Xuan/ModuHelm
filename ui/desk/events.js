@@ -132,7 +132,15 @@ let x=e.target,z=x.dataset,d=draftLoad
 if(z.option){S[z.option]=x.checked;setScale()}
 if(z.custom)S.custom[z.custom]=x.checked
  if(z.tool){S.opts[z.tool]=x.checked;params()}
- if(z.preset&&x.value!==''){let p=S.profiles[+x.value];for(let [a,v] of p.opts)S.opts[z.preset+a]=v;params()}
+ if(z.preset&&x.value!==''){
+  const p=S.profiles[+x.value],m=services[entry(z.preset)?.model]
+  if(p.target&&Object.keys(p.userPreset||{}).length){
+   if(!m||pcKey('',pcTarget(m))!==pcKey('',p.target))return say('此预设包含其他目标的参数，请先切换模型')
+   ;(S.scopedPresets??={})[pcKey(z.preset,p.target)]={...p.userPreset}
+  }
+  for(let [a,v] of p.opts)S.opts[z.preset+a]=v
+  save();params()
+ }
  if(z.ctxCustomKey){const box=x.closest('[data-ctx-custom]');if(box)ctxCustomToggle(z.ctxCustomKey,x.checked,box)}
 if(z.device){d[z.device]=x.value;refreshBudget()}
 if(x.id==='sort'){sortBy=x.value;paintChoices()}
@@ -144,7 +152,7 @@ doc.addEventListener('keydown',e=>{
 if(e.isComposing)return
 eventDoc=doc
 if(e.key==='Escape'&&doc.querySelector('.modelMenu')){dismissCtx();e.stopImmediatePropagation();return}
-if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();commands()}
+if(e.ctrlKey&&!e.altKey&&e.key.toLowerCase()==='p'){e.preventDefault();commands()}
 if(e.ctrlKey&&['+','=','-','0'].includes(e.key)){e.preventDefault();setScale(e.key==='0'?0:e.key==='-'?-1:1)}
 if(popup==='models'&&['ArrowUp','ArrowDown','Enter'].includes(e.key)&&e.target.tagName!=='SELECT'){
 e.preventDefault();if(e.key==='Enter'){if(selection.length)pick(selection[selected],e.ctrlKey);return}

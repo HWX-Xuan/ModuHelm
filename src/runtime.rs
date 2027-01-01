@@ -363,3 +363,18 @@ pub fn mark_probe_stale(engines: &mut [Value]) {
         }
     }
 }
+
+/// Stable scope for the built-in v1 operations. An HTTP model can have no engine row.
+pub fn parameter_target(m: &Value) -> Value {
+    let op = match s(m, "kind") {
+        "tts" => "synth",
+        "asr" => "asr",
+        _ => "chat",
+    };
+    let provider = m["engineId"]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .or(m["providerId"].as_str())
+        .unwrap_or("builtin");
+    json!({"contractMajor":format!("moduhelm.{op}@1"),"provider":provider,"model":m["id"],"operation":op})
+}

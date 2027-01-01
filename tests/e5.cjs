@@ -1,0 +1,118 @@
+const {boot,until,home,pause}=require('./checkpoint.cjs')
+const assert=require('node:assert/strict')
+const dir=home()
+let checkpoint,unknown,official,lost,provider,model,complete
+const server=require('node:http').createServer(async(req,res)=>{
+ if(req.method==='GET')return res.end('{"data":[{"id":"local"}]}')
+ let raw='';for await(const x of req)raw+=x
+ const text=JSON.parse(raw).messages.at(-1).content
+ if(text==='slow')await pause(5000)
+ res.writeHead(200,{'Content-Type':'text/event-stream'})
+ res.end('data: '+JSON.stringify({choices:[{delta:{content:'已验证 '+text},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n')
+})
+const get=(api,id)=>api('harness/runs/'+id)
+const poll=(api,id,expected)=>until(async()=>{
+ const {run:r}=await get(api,id)
+ if(r.state==='failed')throw Error(JSON.stringify(r.error))
+ return (typeof expected==='function'?expected(r):r.state===expected)&&r
+})
+const start=(api,session,prompt)=>api('harness/runs',{session,model,prompt,messages:[{role:'user',content:prompt}],conversation:{},mode:'agent',permission:{mode:'read'}})
+const bind=(api,session)=>api('harness/providers',{action:'bind',session,id:provider.id,generation:provider.generation})
+const allow=(api,r)=>api('harness/approvals/'+r.pendingApproval,{run:r.id,decision:'allow_once'})
+async function main(){
+ await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+ await boot(dir,async({api,native,proc})=>{
+  const p=await native()
+  await p.locator('#foot [data-a=settings]').click()
+  await p.locator('#deskFollow').selectOption('follow')
+  await p.locator('[data-win=settings] [data-a=winX]').click()
+  model=(await api('models',{name:'Shared offline fixture',base:'http://127.0.0.1:'+server.address().port+'/v1',remote:'local'})).id
+  const registration={action:'register',provider:require('../SDK/examples/harness/provider.v1.json'),script:require.resolve('../SDK/examples/harness/adapter.cjs'),executable:process.execPath}
+  await api('harness/providers',registration,400)
+  provider=await api('harness/providers',{...registration,trustNative:true})
+  const sessions=['cbase','cfold','cindependent']
+  for(let i=0;i<5;i++)await Promise.all(sessions.map(async s=>poll(api,(await start(api,s,'北港记录'+i+'进度'.repeat(24))).id,'done')))
+  for(const session of sessions.slice(1)){
+   await api('context/folds',{session,action:'grant',confirm:true})
+   await api('context/engine',{session,action:'bind',engine:'official-folded'})
+  }
+  await bind(api,sessions[2])
+  const ids=await Promise.all(sessions.map(async s=>(await start(api,s,'北港记录')).id))
+  const waiting=await poll(api,ids[2],'waiting_approval')
+  await api('harness/approvals/'+waiting.pendingApproval,{run:ids[1],decision:'allow_once'},400)
+  await allow(api,waiting)
+  const all=await Promise.all(ids.map(id=>poll(api,id,'done')))
+  const bindings=(await api('recovery',{action:'state'})).bindings
+  assert.deepEqual(bindings.context.map(c=>c.session).sort(),sessions.slice(1).sort())
+  assert(bindings.context.every(c=>c.engine.id==='official-folded'&&c.active))
+  assert.deepEqual(bindings.harness[0].sessions,[sessions[2]])
+  complete=ids[2]
+  for(const [i,r] of all.entries()){
+   assert.equal(r.provider.id,i===2?provider.id:'official-harness')
+   assert.equal(r.context.engine.id,i?'official-folded':'official-default')
+   assert.equal(!!r.context.engine.folds.length,i!==0)
+   assert(r.events.every(e=>e.run===r.id)&&r.events.length)
+   assert.equal(r.result.text,'已验证 北港记录')
+  }
+  console.log('PASS three combinations',ids,all.map(r=>r.context.afterTokens))
+  const desk=body=>api('workbench',body)
+  const actions=[...sessions.map(session=>({action:'bind_model',session,model})),{action:'apply_layout_preset',session:sessions[0],peer:sessions[1],third:sessions[2],preset:'triple'}]
+  await pause(1400)
+  const ack=await desk({actions,display:'follow'})
+  const receipt=await until(async()=>{const r=await desk({receipt:ack.id});return r.status!=='accepted'&&r})
+  assert.equal(receipt.status,'applied',receipt.reason)
+  for(const [i,s] of sessions.entries()){
+   const panel=p.locator('[data-panel="'+s+'"]')
+   await panel.locator('[data-harness="'+all[i].provider.id+'"]').waitFor()
+   await panel.locator('[data-engine="'+all[i].context.engine.id+'"]').waitFor()
+  }
+  await p.locator('#toast').waitFor({state:'hidden'})
+  await p.screenshot({path:'artifacts/e5-triple.png'})
+  const panel=p.locator('[data-panel=cindependent]')
+  await panel.locator('[data-harness]').click()
+  await p.locator('#pickProvider').waitFor()
+  assert.equal(await p.locator('#pickProvider').inputValue(),provider.id)
+  await p.locator('#layer .quickBox').screenshot({animations:'disabled',path:'artifacts/bf-provider.png'})
+  await p.locator('#pickProvider').selectOption('official-harness')
+  await p.locator('#bindProvider').click()
+  await panel.locator('[data-harness=official-harness]').waitFor()
+  await bind(api,sessions[2])
+  await panel.locator('[data-harness="'+provider.id+'"]').waitFor()
+  await panel.locator('[data-engine]').click()
+  const diag=p.locator('#layer details')
+  assert.equal(await diag.evaluate(el=>el.open),false)
+  await diag.locator('summary').click()
+  assert.doesNotMatch(await diag.innerText(),/within-budget|kept|request-overhead/)
+  await p.locator('#layer .quickBox').screenshot({animations:'disabled',path:'artifacts/bf-budget.png'})
+  await p.keyboard.press('Escape')
+  console.log('PASS WebView2 triple')
+  for(const sid of ['cstop','ccheck','clost'])await bind(api,sid)
+  const stop=await poll(api,(await start(api,'cstop','slow')).id,'waiting_approval')
+  checkpoint=await poll(api,(await start(api,'ccheck','checkpoint')).id,'waiting_approval')
+  await allow(api,stop)
+  const running=await poll(api,stop.id,r=>r.activeJob)
+  await api('harness/runs/'+stop.id+'/cancel',{})
+  await poll(api,stop.id,'cancelled')
+  await until(async()=>(await api('jobs/'+running.activeJob)).state==='cancelled')
+  assert.equal((await get(api,checkpoint.id)).run.state,'waiting_approval')
+  await allow(api,checkpoint);await poll(api,checkpoint.id,'paused')
+  lost=await poll(api,(await start(api,'clost','slow')).id,'waiting_approval')
+  official=await poll(api,(await start(api,'cofficial','slow')).id,r=>r.activeJob)
+  proc.kill();await until(()=>proc.exitCode!==null||proc.signalCode)
+ },['--test-window'])
+ await boot(dir,async({api})=>{
+  assert.equal((await get(api,checkpoint.id)).recovery,'checkpoint')
+  assert.equal((await get(api,lost.id)).recovery,'unavailable')
+  assert.equal((await get(api,official.id)).recovery,'review-required')
+  await api('harness/runs/'+lost.id+'/resume',{confirm_unknown:true},400)
+  await api('harness/runs/'+checkpoint.id+'/resume',{})
+  const done=await poll(api,checkpoint.id,'done')
+  assert.equal(done.steps.filter(x=>x.type==='model').length,1)
+  await api('harness/providers',{action:'disable',id:provider.id,generation:provider.generation})
+  assert.equal((await get(api,complete)).run.result.text,'已验证 北港记录')
+  const ok=await poll(api,(await start(api,'cnew','official')).id,'done')
+  assert.equal(ok.provider.id,'official-harness')
+  console.log('PASS cancellation, restart, no replay, disable and retained history')
+ })
+}
+main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close())

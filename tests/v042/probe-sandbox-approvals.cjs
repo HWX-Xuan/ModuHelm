@@ -14,9 +14,9 @@ const server = http.createServer((req, res) => {
     const emitCall = (command, escalate = false, id = 'c1') => { send({ tool_calls: [{ index: 0, id, type: 'function', function: { name: 'run_terminal', arguments: JSON.stringify(escalate ? { command, escalate_to: 'full', reason: '需要写入工作区外的验收文件' } : { command, timeout_ms: 15000 }) } }] }, 'tool_calls', usage); res.end('data: [DONE]\n\n'); };
     if (tools.length === 0) return emitCall(cmd1);
     const last = String(tools.at(-1).content || '');
-    if (last.includes('SANDBOX_DENIED') && !last.includes('PERMISSION_DENIED'))
+    if (/"permissionDenied"\s*:\s*true/.test(last) && !last.includes('PERMISSION_DENIED'))
       return emitCall(tools.length === 3 ? cmd2 : cmd1, true, 'esc' + tools.length);
-    if (tools.length === 1 && scenario === 'session') return emitCall(cmd2,false,'c2');
+    if (tools.length === 2 && scenario === 'session') return emitCall(cmd2,false,'c2');
     return final(res, send);
   });
 });
@@ -43,7 +43,7 @@ server.listen(0, '127.0.0.1', async () => {
       let r = await waitState(call, id, ['waiting_approval', 'done', 'failed']);
       assert.equal(r.state, 'waiting_approval'); assert(!fs.existsSync(out1)); assert.equal((await call('/api/harness/approvals')).approvals.find(x => x.id === r.pendingApproval)?.scope, 'terminal:full:set-content');
       const url='/api/harness/approvals/' + r.pendingApproval;
-      await assert.rejects(call(url,{decision:'allow_session'}),/仅允许/);
+      await assert.rejects(call(url,{decision:'allow_session'}),/仅支持单次批准/);
       const race=await Promise.allSettled([1,2].map(()=>call(url,{decision:'allow_once'})));
       assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
       do {await sleep(120);r=await waitState(call,id,['waiting_approval','failed','done'])} while(url.endsWith(r.pendingApproval));
@@ -52,10 +52,12 @@ server.listen(0, '127.0.0.1', async () => {
       r = await waitState(call, id, ['done', 'failed']);
       assert.equal(r.state, 'done', JSON.stringify(r.error)); assert(fs.existsSync(out1)); assert(fs.existsSync(out2), 'separate approval');
       const attempts = r.steps.filter(s => s.type === 'tool')
-      assert.equal(attempts.length,2)
-      for(const s of attempts){
-        assert.equal(s.firstAttempt.sandboxDenied,true)
-        assert.equal(s.output.sandboxEnforced,false)
+      assert.equal(attempts.length,4)
+      for(const i of [0,2]){
+        assert.equal(attempts[i].output.sandboxEnforced,true)
+        assert.equal(attempts[i].output.permissionDenied,true)
+        assert.equal(attempts[i+1].output.sandboxEnforced,false)
+        assert.equal(attempts[i+1].output.exitCode,0)
       }
       // 2) same session, different command prefix -> must wait for a NEW approval.
       const out3 = path.join(dir, 'session-out-3.txt');

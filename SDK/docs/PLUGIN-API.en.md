@@ -1,8 +1,10 @@
-# Plugin developer guide · ModuHelm v0.5.0
+# Plugin developer guide · ModuHelm v0.6.0
 
 [中文](PLUGIN-API.md) · [External agents](../../AGENT-API.en.md) · [SDK entry](../START-HERE.md) · [Manifest](../schema/plugin.v2.json) · [Contributions](../schema/contributions.v2.json)
 
-Use this guide with the bundled schemas and examples. Plugins can add independent utilities as well as AI features. In this release they can contribute panels, web pages, widgets, UI slots and out-of-process tools. A complete replacement of the workspace, Harness or context algorithm is a future goal.
+Use this guide with the bundled schemas and examples. Plugins can add independent utilities as well as AI features. In this release they can contribute panels, web pages, widgets, UI slots and out-of-process tools. Daily shells use isolated web frames with a retained host recovery bar. [Declarative services and context strategies](STAGE-DE.md) and scheduler policies remain subject to Core checks. Native capability providers and external Harnesses require separate trustNative consent and run unsandboxed as the current user.
+
+For UI changes review the [basics](../../docs/ui/BASIC.md), [recommendations](../../docs/ui/RECOMMENDED.md), [stylesheet](../../docs/ui/moduhelm.css) and [showcase](../../docs/ui/index.html). The [Bridge](UI-BRIDGE.md) supplies --mh-font-sans and --mh-font-mono through mh:host-env in theme and appearance.fonts.
 
 ## 1. Start with a minimal package
 
@@ -26,14 +28,14 @@ The following JSON bundle declares a static panel with no requested permissions.
 
 For interactive examples see [hello-plugin](../examples/hello-plugin/plugin.json), [context-insights](../examples/context-insights/plugin.json), [jiqimao-widget](../examples/jiqimao-widget/plugin.json) and [local-tool](../examples/local-tool/plugin.json).
 
-- IDs start with a lowercase ASCII letter and contain up to 40 lowercase letters, digits or hyphens. The host reserves `mh-`. Versions have three numeric components.
-- The bundle contains `manifest` and `files`. Keys are relative paths with forward slashes. Text is UTF-8. For binary assets use `{"base64":"…"}`. Keep `plugin.json` out of the files map. The schemas resolve locally.
+- IDs start with a lowercase ASCII letter and contain up to 40 lowercase letters, digits or hyphens. The host reserves `mh-`. Versions have three ASCII decimal components, at most 32 characters including dots. Suffixes fail with INVALID_PLUGIN_VERSION.
+- The bundle contains `manifest`, `files` and an optional `signature`. Keys are relative paths with forward slashes. Text is UTF-8. For binary assets use `{"base64":"…"}`. Keep `plugin.json` out of the files map. The schemas resolve locally.
 - Limits include 256 files, 4 MiB per file, 256 KiB per Markdown file, 128 KiB for the manifest and 8 MiB decoded in total. Tool scripts have a separate 10,000-byte limit. A network package may occupy up to 16 MiB before decoding.
 - Use the validator for file type, path, slot and cross-field constraints. The host parses packages statically. It does not install runtime dependencies through package scripts.
 
 ## 2. Choose the authoring path
 
-**Desktop.** Use the plugin center to import a package or select a trusted development directory. A bound directory can be watched for changes. Development reload can invalidate grants and close old instances.
+**Desktop.** Use the plugin center to import a package or select a trusted development directory. A bound directory can be watched for changes. Development reload previews changes for review before application.
 
 **Internal agent.** Use the `builtin-plugin-creator` preset with an explicit permission selection. The built-in `plugin_get_schema`, `plugin_validate` and `plugin_install_preview` tools can produce an installation proposal. Full permission also allows direct installation. These tool names belong to the internal Harness. An external MCP client does not automatically receive them.
 
@@ -93,9 +95,13 @@ The Windows process restrictions constrain writes. General file reads and networ
 
 ## 6. Distribution, updates and recovery
 
-A host may accept a plugin ID, GitHub repository, HTTPS bundle URL or absolute development directory. A network preview returns a single-use `previewId` and digest. Confirm with `remote.install` and the same values, or use `remote.cancel`. Network previews expire after ten minutes. Installation consumes cached package content. A local directory is checked again. A matching download SHA-256 verifies expected bytes. The installed snapshot digest identifies parsed package content. Neither proves publisher identity.
+A host may accept a plugin ID, GitHub repository, HTTPS bundle URL or absolute development directory. A network preview returns a single-use `previewId` and digest. Confirm with `remote.install` and the same values, or use `remote.cancel`. Network previews expire after ten minutes. First installation consumes cached package content. Replacements recheck downloaded bytes. A local directory is checked again. A matching download SHA-256 verifies expected bytes. The installed snapshot digest identifies parsed package content. Neither proves publisher identity.
 
-Both update paths and both rollback paths disable the plugin and clear trust and grants. Confirm the current digest, new digest and added permissions before applying an unsigned feed update. Publisher signing remains planned.
+Use Node.js 22 and [publisher.cjs](../publisher.cjs) offline. Development signatures use plugin.signature.json. Review publisher, publisherTrusted, requested, granted, added, removed, data, needsConfirmation and replay. Independently compare the full fingerprint before using publisher.trust with id, digest, fingerprint, trusted and confirm set to true for the last two flags. Pinning applies to this installation.
+
+For update.check pass id. For update.apply echo id, currentDigest, digest and the network downloadSha256. Local update requires both snapshot digests and the bundle. Supply confirm=true when required. Unsafe data changes block application. Grant new permissions separately. Report activation.result with id, digest and ok. Restart during pending activation restores the previous disabled snapshot and clears grants. Read back get.
+
+A verified pinned key can preserve existing in-scope grants. Other signers or unsigned bundles require manual confirmation and reset execution grants. Broken signatures block application. Rollback clears execution grants. See [publisher workflow](PUBLISHING.en.md).
 
 While activation is pending, a reported failure or certain process failures can restore the previous snapshot. Do not assume an MCP application error triggers rollback. Disable or revoke to invalidate old instances. Uninstall retains private plugin data. A new installation receives a separate store.
 

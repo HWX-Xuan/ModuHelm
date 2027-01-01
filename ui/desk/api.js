@@ -6,7 +6,7 @@ const recoveredLoad=/[?&]recover=/.test(location.search)
 history.replaceState(null,'',location.pathname)
 async function api(path,body,blob=false){
  if(path==='window'&&body&&nativeChild&&!body.label)body={...body,label:nativeChild.label}
- const needsAdmin=(path==='plugins'||path.startsWith('plugin-dev/')||path==='clients'||path==='sessions/search')||(body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path)))
+ const needsAdmin=path==='recovery'||path==='context/engine'||path==='context/folds'||path==='workbench-ui'||path.startsWith('capability/')||(path==='plugins'||path.startsWith('plugin-dev/')||path==='clients'||path==='sessions/search')||(body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path)))
  const management=needsAdmin&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
  const res=await fetch('/api/'+path,{redirect:'error',headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  if(!res.ok){
@@ -19,7 +19,8 @@ async function api(path,body,blob=false){
  if(body&&(path==='jobs'||path==='harness/runs'||path.startsWith('harness/approvals/')))schedulePoll(true)
  return blob?res.blob():res.json()
 }
-const [initialState,project,initialJobs]=await Promise.all([api('state'),api('timeline'),api('jobs')])
+const [initialState,project,jobSnapshot]=await Promise.all([api('state'),api('timeline'),api(window.moduHelmNative?'jobs?snapshot=1':'jobs')])
+const initialJobs=jobSnapshot.jobs||jobSnapshot
 let hw=initialState,voices=[],jobs=[],revision=-1,lastTime='',pendingSave=Promise.resolve(),startComplete=false,stateSeq=0
 function reportError(e){say(e.message||String(e));console.error(e)}
 function timeData(){return {marks:S.marks,lanes:S.lanes,clips:S.clips,heights:S.heights}}
@@ -203,6 +204,7 @@ async function poll(){
 }
 async function boot(){
  setState(initialState)
+ if(window.moduHelmNative&&!nativeChild&&await bootDailyShell())return
  if(!S.defaultWorkspace)S.defaultWorkspace=initialState.workspaceDefault||''
  for(const row of S.history.flat())if(!row.workspace)row.workspace=S.defaultWorkspace
  await refreshTrees();reconcile(initialJobs)
@@ -232,6 +234,7 @@ async function boot(){
  addEventListener('unhandledrejection',e=>{reportError(e.reason);e.preventDefault()})
  node('top').addEventListener('dblclick',e=>{if(window.moduHelmNative&&!e.target.closest('button,input'))api('window',{action:'max'}).catch(reportError)})
  await api('ready',{})
+ if(window.moduHelmNative&&!nativeChild)startDeskControl()
  if(typeof initPluginsUI==='function')initPluginsUI()
  document.addEventListener('visibilitychange',()=>schedulePoll(!document.hidden))
  schedulePoll()

@@ -438,6 +438,12 @@ impl SandboxProcess {
     }
 }
 
+impl SandboxOutput {
+    // collect maps an unknown exit to a nonzero sentinel. Diagnostic bytes are untrusted.
+    pub fn success(&self) -> bool {
+        self.exit_code == 0 && !self.timed_out
+    }
+}
 struct LaunchFiles(Vec<PathBuf>, Option<PathBuf>);
 impl Drop for LaunchFiles {
     fn drop(&mut self) {

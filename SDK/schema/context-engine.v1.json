@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModuHelm declarative context engine",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["major","recent","recallLimit"],
+  "properties": {
+    "major": {"const": 1},
+    "recent": {"type": "integer", "minimum": 1, "maximum": 64},
+    "recallLimit": {"type": "integer", "minimum": 0, "maximum": 1024}
+  }
+}

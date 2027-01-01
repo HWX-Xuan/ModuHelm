@@ -1,6 +1,8 @@
 # ModuHelm SDK · START HERE
 
-For v0.5.0 on Windows x64, start with the bundled SDK and an authorized local client. [Agent guide](../AGENT-API.en.md) · [Plugin guide](docs/PLUGIN-API.en.md) · [中文接口说明](../AGENT-API.md)
+See [local capabilities and artifacts](docs/CAPABILITIES.md) for v0.6.0. Check agent.capabilityActions first.
+
+For v0.6.0 on Windows x64, start with the bundled SDK and an authorized local client. [Agent guide](../AGENT-API.en.md) · [Plugin guide](docs/PLUGIN-API.en.md) · [中文接口说明](../AGENT-API.md)
 
 1. Use `node agent.cjs request /api/capabilities` from the application directory with Node.js 20+. This can start a background Core. The SDK CLI expects a running Core.
 2. For inference, inspect `/api/state` and `/api/instances`. Verify IDs and paths before using `integrate`, which checks identity before reuse and can run a real model request. A successful registration alone says nothing about model output.

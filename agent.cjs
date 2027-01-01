@@ -86,7 +86,15 @@ async function pluginAction(name,args) {
       required.some(k=>!Object.hasOwn(args,k))) throw Error('需要 '+Object.keys(fields).join(', '))
   return call('/api/plugin-dev/'+op,args,true)
 }
+const capActions=require('./SDK/schema/capability-actions.v1.json')
+async function capabilityAction(name,body={},mcp=false){
+  if(name==='workbench')return call('/api/workbench',body,true)
+  const action=capActions.find(x=>x.name===name&&(!mcp||x.mcp))
+  if(!action||!/^capability_(list|resolve|invoke|job|cancel|read|register|disable|delete)$/.test(name))throw Error('Unknown capability action')
+  return call('/api/capability/'+name.slice(11),body,true)
+}
 const tools = [
+  ...capActions.filter(x=>x.mcp).map(x=>[x.name,x.description,{body:{type:'object'}},x.name==='capability_list'?[]:['body']]),
   ...Object.entries(pluginTools).map(([name,[,description,fields,required]])=>[name,description,fields,required]),
   [
     'state',
@@ -204,6 +212,7 @@ const tools = [
   },
 }))
 async function invoke(name, args) {
+  if(name==='workbench'||name.startsWith('capability_'))return capabilityAction(name,args.body,true)
   if (Object.hasOwn(pluginTools,name)) return pluginAction(name,args)
   const { id, job, policy } = args
   if (!['state', 'submit', 'harness_start'].includes(name) && !/^[a-z0-9-]+$/i.test(id || ''))
@@ -254,7 +263,7 @@ async function serve() {
         result = {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: 'moduhelm', version: '0.5.1' },
+          serverInfo: { name: 'moduhelm', version: '0.6.0' },
         }
       else if (method === 'ping') result = {}
       else if (method === 'tools/list') result = { tools }
@@ -296,13 +305,21 @@ async function main() {
   if (verb === 'mcp') return serve()
   if (verb === 'help')
     return console.log(
-      'node agent.cjs state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
+      'node agent.cjs workbench <body.json> | capability_list | capability_<action> [body.json] | state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
     )
   const read = (f) =>
     JSON.parse(
       fs.readFileSync(f === '-' ? 0 : f, 'utf8').replace(/^\uFEFF/, ''),
     )
   await ensure()
+  if(verb==='capability_register'||(verb==='request'&&arg==='/api/capability/register'))
+    console.error('trustNative · 无沙箱 · 等同本机用户权限（摘要仅防篡改，不拦截恶意行为）')
+  if(verb==='request'&&arg==='/api/harness/providers'&&extra){
+    const body=read(extra)
+    if(body.action==='register')console.error('trustNative · 无沙箱 · 等同本机用户权限（摘要仅防篡改，不拦截恶意行为）')
+    return console.log(JSON.stringify(await call(arg,body),null,2))
+  }
+  if(verb==='workbench'||verb.startsWith('capability_'))return console.log(JSON.stringify(await capabilityAction(verb,arg?read(arg):{}),null,2))
   if (Object.hasOwn(pluginTools,verb))
     return console.log(JSON.stringify(await pluginAction(verb,arg ? read(arg) : {}),null,2))
   if (verb === 'harness_start') return console.log(JSON.stringify(await invoke(verb,{body:read(arg)}),null,2))
@@ -323,7 +340,7 @@ async function main() {
         )
   console.log(JSON.stringify(v, null, 2))
 }
-module.exports = { pluginAction }
+module.exports = { pluginAction, capabilityAction }
 if (require.main === module) main().catch((err) => {
   console.error(JSON.stringify({ error: err.message }))
   process.exitCode = 1

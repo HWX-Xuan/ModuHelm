@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "type": "string"
+    },
+    "major": {
+      "const": 1
+    },
+    "provider": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "text/plain"
+        },
+        "revisionRequired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "revisionRequired"
+      ]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "number",
+              "integer",
+              "boolean",
+              "string",
+              "enum",
+              "string_list"
+            ]
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "default": {},
+          "scope": {
+            "enum": [
+              "startup",
+              "load",
+              "request",
+              "generation"
+            ]
+          },
+          "requiresReload": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "type",
+          "scope"
+        ]
+      }
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "placement": {
+          "const": "local"
+        },
+        "cancel": {
+          "const": "process"
+        }
+      },
+      "required": [
+        "placement",
+        "cancel"
+      ]
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "contract",
+    "major",
+    "provider",
+    "operation",
+    "input",
+    "output",
+    "parameters",
+    "execution",
+    "views"
+  ]
+}

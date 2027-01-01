@@ -1,0 +1,21 @@
+{
+  "contract": "example.mesh",
+  "major": 1,
+  "provider": "local-grid",
+  "operation": "render",
+  "input": {
+    "type": "text/plain",
+    "revisionRequired": false
+  },
+  "output": {
+    "type": "model/stl"
+  },
+  "parameters": [],
+  "execution": {
+    "placement": "local",
+    "cancel": "process"
+  },
+  "views": [
+    "mesh"
+  ]
+}

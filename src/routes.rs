@@ -1,6 +1,8 @@
 use super::*;
 pub(super) async fn index(uri: Uri) -> impl IntoResponse {
-    let page = if uri.path() == "/classic" {
+    let page = if uri.path() == "/recovery" {
+        concat!("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>ModuHelm · 宿主恢复</title><style>",include_str!("../docs/ui/moduhelm.css"),include_str!("../ui/recovery.html"))
+    } else if uri.path() == "/classic" {
         include_str!("../dist/index.html")
     } else {
         include_str!("../dist/desk.html")
@@ -193,6 +195,10 @@ fn route_methods(path: &[&str]) -> Option<(bool, bool)> {
             | ["api", "engines", "discover"]
             | ["api", "engines", "probe"]
             | ["api", "instances"]
+            | ["api", "workbench" | "workbench-ui"]
+            | ["api", "services" | "templates" | "recovery" | "scheduler"]
+            | ["api", "capability", _]
+            | ["api", "params", "resolve"]
             | ["api", "params", "validate"]
             | ["api", "adapters"]
             | ["api", "conversations"]
@@ -204,7 +210,7 @@ fn route_methods(path: &[&str]) -> Option<(bool, bool)> {
             | ["api", "notify"]
             | ["api", "context", "summarize"]
             | ["api", "context", "policy"]
-            | ["api", "context", "plan"]
+            | ["api", "context", "plan" | "folds" | "engine"]
             | ["v1", "chat", "completions"]
             | ["api", "harness", ..]
     ) || (p.len() == 4
@@ -336,7 +342,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         && !manager
         && matches!(
             path.as_slice(),
-            ["api", "sessions", "search"]
+            ["api", "workbench" | "workbench-ui"]
+                | ["api", "services" | "templates" | "recovery" | "scheduler"]
+                | ["api", "capability", _]
+                | ["api", "sessions", "search"]
+                | ["api", "context", "folds" | "engine"]
                 | ["api", "conversations"]
                 | ["api", "attachments"]
                 | ["api", "local-file"]
@@ -361,7 +371,19 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             "请从桌面设置中操作".into(),
         ));
     }
+    if let ["api", "jobs", id, ..] = path.as_slice() {
+        if a.get("jobs", id)?["binding"].is_object() {
+            return Ok(access::denied());
+        }
+    }
     let out = match (path.as_slice(), post) {
+        (["api", "workbench"], true) => workbench::request(&a, &req)?,
+        (["api", "workbench-ui"], true) => workbench::desktop_action(&a, &req)?,
+        (["api", "scheduler"], true) => scheduler::bind(&a, &req)?,
+        (["api", "recovery"], true) => recovery::action(&a, &req).await?,
+        (["api", "templates"], true) => templates::action(&a, &req)?,
+        (["api", "services"], true) => services::manage(&a, &req).await?,
+        (["api", "capability", op], true) => capabilities::action(&a, op, &req).await?,
         (["api", "state"], false) => {
             if uri.query() == Some("refresh") {
                 refresh_gpu(&a).await;
@@ -647,6 +669,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         (["api", "context", "versions"], true) => context::version_action(&a, &req)?,
         (["api", "context", "summarize"], true) => context::summarize(&a, &req).await?,
         (["api", "context", "policy"], true) => context::set_policy(&a, &req)?,
+        (["api", "context", "engine"], true) => {
+            let _op = a.operations.lock().await;
+            context_engine::action(&a, &req)?
+        }
+        (["api", "context", "folds"], true) => folds::action(&a, &req)?,
         (["api", "context", "plan"], true) => {
             let mut r = if req["request"].is_object() {
                 req["request"].clone()
@@ -665,6 +692,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         (["api", "instances"], false) => json!({"instances":runtime::list(&a).await?}),
         (["api", "instances"], true) => runtime::action(&a, &req).await?,
         (["api", "params", "schema"], false) => params::with_declared(&a, params::schema()),
+        (["api", "params", "resolve"], true) => params::scoped(&a, &req)?,
         (["api", "params", "validate"], true) => params::validate(
             &params::with_declared(&a, params::schema()),
             if req.get("values").is_some() {
@@ -684,16 +712,31 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         (["api", "metadata"], true) => desktop::metadata(&a, &req)?,
         (["api", "notify"], true) => {
             platform::notifications::validate_notification(&req)?;
-            if !platform::has_window(&a) {
+            if !platform::has_window() {
                 return proxy_window(&a, &json!({"action":"nativeNotification","payload":req}))
                     .await;
             }
-            platform::notifications::notify(&a, &req).await?
+            platform::notifications::notify(&a.base, &req).await?
         }
         (["api", "window"], true) => {
+            if req["action"] == "detach" {
+                if !manager {
+                    return Ok(error(
+                        StatusCode::FORBIDDEN,
+                        "MANAGEMENT_REQUIRED",
+                        "需要本机管理权限".into(),
+                    ));
+                }
+                ensure!(!platform::has_window(), "仅可关闭独立附着的桌面");
+                let response = proxy_window(&a, &req).await?;
+                if response.status().is_success() {
+                    workbench::disconnect(&a);
+                }
+                return Ok(response);
+            }
             ensure!(s(&req, "action") != "nativeNotification", "请使用通知接口");
-            if platform::has_window(&a) {
-                window_action(&a, &req)?
+            if platform::has_window() {
+                window_action(&Viewer::local(&a), &req)?
             } else {
                 return proxy_window(&a, &req).await;
             }
@@ -966,6 +1009,9 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                     "externalKey「{key}」已被其他模型使用"
                 );
                 model["externalKey"] = json!(key);
+            }
+            if req["parameterDefaults"].is_object() {
+                model["parameterDefaults"] = req["parameterDefaults"].clone();
             }
             let source = s(&model, "source").to_string();
             let kind = s(&model, "kind").to_string();
@@ -1323,7 +1369,21 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             let _op = a.operations.lock().await;
             submit(a.clone(), req, None)?
         }
-        (["api", "jobs"], false) => json!(a.list("jobs")?),
+        (["api", "jobs"], false) => {
+            // Capture the cursor before reading. A racing write is visible in the snapshot,
+            // the replay ring, or both. Events only invalidate state, so duplicates are safe.
+            let cursor = a.events.cursor();
+            let jobs = a
+                .list("jobs")?
+                .into_iter()
+                .filter(|j| j["binding"].is_null())
+                .collect::<Vec<_>>();
+            if uri.query() == Some("snapshot=1") {
+                json!({"instance":a.instance,"cursor":cursor.to_string(),"jobs":jobs})
+            } else {
+                json!(jobs)
+            }
+        }
         (["api", "jobs", id, "log"], false) => {
             let j = a.get("jobs", id)?;
             ensure!(j.is_object(), "任务不存在");
@@ -1437,8 +1497,13 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             return Ok(response.body(Body::from_stream(body))?);
         }
         (["api", "picker"], true) => {
+            if viewer::display_pid(&a).is_none() {
+                return Ok(viewer::no_display());
+            }
             let script = if req["folder"] == true {
                 "$d=New-Object System.Windows.Forms.FolderBrowserDialog; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write($d.SelectedPath)}"
+            } else if req["gguf"] == true {
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='GGUF 模型 (*.gguf)|*.gguf|所有文件 (*.*)|*.*'; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write($d.FileName)}"
             } else if req["multiple"] == true {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; if($d.ShowDialog($w) -eq 'OK'){[Console]::Write(($d.FileNames -join [char]10))}"
             } else {
@@ -1463,15 +1528,23 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             }
         }
         (["api", "ready"], true) => {
-            a.ui_ready.store(true, Ordering::Relaxed);
+            if let Some(pid) = viewer::display_pid(&a) {
+                a.ui_ready.store(pid, Ordering::Relaxed);
+            }
             json!({"ok":true})
         }
         (["api", "status"], false) => {
-            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"ui":a.ui_ready.load(Ordering::Relaxed),"revision":a.revision()})
+            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"instance":a.instance,"ui":viewer::display_pid(&a)==Some(a.ui_ready.load(Ordering::Relaxed)),"revision":a.revision()})
         }
         (["api", "show"], true) => {
-            a.show.store(true, Ordering::Relaxed);
-            json!({"ok":true})
+            if platform::has_window() {
+                window_action(&Viewer::local(&a), &json!({"action":"activate"}))?;
+                json!({"ok":true})
+            } else if viewer::display_pid(&a).is_some() {
+                return proxy_window(&a, &json!({"action":"activate"})).await;
+            } else {
+                json!({"ok":false,"status":"no_ui"})
+            }
         }
         (["api", "exit"], true) => {
             ensure!(begin_exit(&a).await, "还有任务执行中，请先等待完成或取消");
@@ -1481,7 +1554,6 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 a.root.join("core.exiting"),
                 json!({"at": now(), "pid": std::process::id()}).to_string(),
             );
-            a.show.store(false, Ordering::Relaxed);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 cleanup(&a).await;

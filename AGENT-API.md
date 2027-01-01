@@ -1,6 +1,4 @@
-# ModuHelm 万象坞 · 外部 Agent 接入（v0.5.0）
-
-> 本文对应 0.5.1 Stage A 候选构建，程序仍显示 0.5.0。旧版 0.5.0 发布包不含本轮修复。
+# ModuHelm 万象坞 · 外部 Agent 接入（v0.6.0）
 
 [English integration guide](AGENT-API.en.md)
 
@@ -13,6 +11,10 @@
 | 提交和跟踪 | `/api/jobs` 或 [Harness 运行](#v040-harness) | 运行可包含多个内部作业。普通聊天不执行工具。审批必须尊重实际授权 |
 | 编写插件 | [插件接口](SDK/docs/PLUGIN-API.md)与 [v2 契约](SDK/docs/BACKEND-V2.md) | 可直接阅读随包 Schema 和示例。使用具名插件命令，确认留在可信桌面 |
 | 检查插件结果 | 管理端 `GET /api/plugins`，按需查看日志和错误 | 分别核对内容、授权、启用与实例状态。不能根据安装请求成功推断所有后续步骤成功 |
+
+## Stage C 开发接口
+
+见 [本机能力与产物](SDK/docs/CAPABILITIES.md)。通过 agent.capabilityActions 发现本机构建支持的动作。参数按模型与操作解析。新能力通过独立管理入口提交和追踪，共用 Core 作业状态机。已发布版本请按实际发现结果使用。
 
 ## 开放扩展开发接口
 
@@ -106,9 +108,9 @@ node agent.cjs exit
 | `GET /api/hardware` | 无 | — | `{gpu:{devices:[...],...},system:{cpus:[...],total,...}}`，容量 MiB；首次采样前可能为空。 |
 | `GET /api/status` | 无 | — | `{revision,ui,...}` 桌面连接标记与数据库修订计数。 |
 | `GET /api/capabilities` | 无 | — | 真实路由、策略、任务类型列表。 |
-| `POST /api/show` | 无（可发 `{}`） | — | 唤回托盘窗口；`{"ok":true}`。CLI：`node agent.cjs show`。无桌面时也只设置标记。 |
+| `POST /api/show` | 无（可发 `{}`） | — | 唤回托盘窗口；`{"ok":true}`。CLI：`node agent.cjs show`。无桌面时返回 `{"ok":false,"status":"no_ui"}`。 |
 | `POST /api/exit` | 无（可发 `{}`） | — | 空闲时结束本机核心；有活跃任务会返回错误提示。CLI：`node agent.cjs exit`。 |
-| `POST /api/window` | `action`：`min\|max\|hide\|drag\|activate\|state`；可选 `label` | — | 需要可用的桌面窗口。附着模式下可代理部分动作。`activate` 显示/取消最小化/置前并返回 `{ok,pid}`；`state` 返回 `{pid,visible,focused,minimized,foreground}`。 |
+| `POST /api/window` | `action`：`min\|max\|hide\|drag\|activate\|state\|detach`；可选 `label` | — | 需要可用的桌面窗口。附着模式下可代理部分动作。`activate` 显示/取消最小化/置前并返回 `{ok,pid}`；`state` 返回 `{pid,visible,focused,minimized,foreground}`。 |
 
 以下是 `GET /api/state` 的历史 v0.3.0 精简样例，仅用于说明结构。调用时请读取实际返回版本。
 
@@ -486,7 +488,7 @@ Non-success provider responses whose text mentions context window/length now bec
 
 ## Cloud providers
 
-ModuHelm 0.5.0 supports OpenAI-compatible Chat Completions through the authenticated loopback core. Use Settings → 云端模型 or `node agent.cjs providers`. The local bearer token authorizes access to the core and can trigger billable requests. Keep it private.
+ModuHelm 0.6.0 supports OpenAI-compatible Chat Completions through the authenticated loopback core. Use Settings → 云端模型 or `node agent.cjs providers`. The local bearer token authorizes access to the core and can trigger billable requests. Keep it private.
 
 - `GET /api/providers` returns provider state, catalog information and configuration diagnostics. A configured provider still needs an actual connection check.
 - `POST /api/providers` accepts `action` and a stable lowercase `id`. See [provider_request](SDK/schema/agent-api.v1.json). Use `discover` with the base and credential to query `GET {base}/models`. This returns model IDs only. A service without a catalog can use manual model entries.
@@ -550,6 +552,33 @@ GET/POST /api/providers 的 models[].reasoningProfile 和 GET /api/state 的云�
 
 会话图片仅为同会话自动增加读权限。session_search.limit 可省略，显式值仅接受 1–100 的整数。受限 PowerShell 的 partialFailure 和 permissionDenied 仅为诊断提示，不自动申请升级。工作区临时应用 Low NW 与写入权限，界外 Low 且 Everyone 可写的目录仍存在写入风险。
 
-GET /api/status 和 /api/state 的 safeMode 来自实际 Core，异常恢复沿用该模式。常规 JSON 含错误均 no-store。update.apply 以及新增权限的直接 update 需要 currentDigest、digest 与 confirm:true。两条更新路径及自动和手动回滚均清空信任与授权并禁用。
+GET /api/status 和 /api/state 的 safeMode 来自实际 Core，异常恢复沿用该模式。常规 JSON 含错误均 no-store。update.apply 回传 currentDigest、digest 和更新源 downloadSha256。同一受信公钥只继承仍在请求范围内的有效授权，新增权限与数据格式变化先确认。其他发布者或缺签仅可手动更新并清权，验签失败拒绝。回滚停用并清空执行授权。见[发布者与更新](SDK/docs/PUBLISHING.md)。
 
 所有 /api/harness/ 下的 POST 均要求本机 Bearer 与 X-ModuHelm-Management，包含取消、记忆和预设变更。sessionReadFiles 和 sessionWriteFiles 只覆盖指定文件的规范路径。sessionDirectoryReads 单独授权目录读取。三者均不传给终端 ACL。deny 可附带 note 引导模型。内置工具拒绝访问应用私有目录，默认 workspace 与当前会话只读图片除外。
+
+## v0.6.0 管理接口
+
+以下 POST 需要本机 Bearer 及 X-ModuHelm-Management。通用 CLI request 只带 Bearer。具名能力操作可按设计获取管理凭据，注册和停用不作为 MCP 工具暴露。协议编号独立，capabilities.version 仍为 3。
+
+| 路径 | 操作与核对项 |
+|---|---|
+| `/api/recovery` | `{"action":"state"}` 返回 tasks、plugins、safeMode 和 bindings。bindings 内 capabilities、harness、context、scheduler、shell 显示提供者、会话例外、代次、摘要或回退状态。区分已登记与实际可用。export 包含明文会话与产物，请先征得同意 |
+| `/api/capability/list` | 检查 authorized、runnable、verified 和 generation。调用、查询产物和停用见[能力契约](SDK/docs/CAPABILITIES.md) |
+| `/api/harness/providers` | list、register、bind、disable。按 session 和 generation 绑定，恢复使用 official-harness。外部程序与原生能力均需独立确认 trustNative，无沙箱，与本机用户同权限 |
+| `/api/context/engine`、`/api/context/folds` | 核对会话授权后再切换策略。展开引用需匹配当前分支与修订，恢复默认引擎使用 official-default |
+| `/api/scheduler`、`/api/templates`、`/api/services` | 分别处理策略绑定、可分享模板与服务契约。核对用户确认、依赖和实际生效代次，见[组合协议](SDK/docs/STAGE-DE.md) |
+
+插件更新通过[发布契约](SDK/docs/PUBLISHING.md)核实 Ed25519 指纹、权限差异和回滚条件。请勿把 /recovery 的 URL 片段、令牌或明文导出交给模型。
+
+## 工作台动作
+
+通过 `node agent.cjs workbench request.json` 或 MCP `workbench` 提交语义动作。只有 `applied` 且 `presented` 为真才表示桌面确认已展示。详见[工作台与上下文协议](SDK/docs/STAGE-DE.md)。
+
+## 单写者 Core 与桌面重连
+
+每个 MODUHELM_HOME 只允许一个 Core 持有写锁，包括不同端口启动的进程。先以 --serve 无头启动，再用相同数据目录与端口正常启动即可附着桌面。附着端不打开 SQLite。托盘的「关闭桌面，保留后台任务」或管理端 POST /api/window 的 {"action":"detach"} 只退出独立桌面。普通同进程桌面的关闭按钮仍隐藏窗口，退出 Core 仍需等待或取消受管任务。
+
+- GET /api/jobs?snapshot=1 返回 instance、cursor 与 jobs。jobs 与普通作业列表可见范围一致，能力作业另查对应接口。以 cursor 订阅 GET /api/events?after=，事件用于提示重新读取状态。先记录游标再取快照，因此重复通知是允许的。收到 stream.gap 时重新取数。GET /api/status 的 instance 改变后应重新初始化，旧实例回执作废。
+- 桌面专用 POST /api/workbench-ui 逐次携带当前 instance 与 client。仅管理端可提交。工作台请求返回 accepted 仅表示接收，核实展示需查询对应回执。历史动作不会投递给新桌面。没有可用桌面或工作台心跳过期返回 no_ui。
+- GET /api/capabilities 的 platform.windows、notifications、picker、clipboard 反映本机显示条件，attached 标明独立附着。原生桌面挂件及插件独立面板仅支持同进程桌面，安全模式不启用插件。普通应用内面板可在附着端使用。
+- POST /api/jobs 的受管作业有持久记录和取消接口。POST /v1/chat/completions 是随请求存活的直连代理，保护在用模型并阻止忙时退出，不生成可重放作业、历史或独立计费凭证。断开请求不能保证上游立即停止或免于收费。

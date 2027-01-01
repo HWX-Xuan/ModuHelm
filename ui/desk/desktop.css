@@ -45,7 +45,7 @@
 .module.params select{max-width:100%}
 @container(max-width:980px){.tlActions small{display:none}}
 @media(max-width:1180px){#top .command6 span,#top .command6 kbd{display:none}#top .command6{width:auto}#top .row{gap:3px}}
-@media(max-width:950px){#top .brand b,#top .right [data-a=feedback],#top .right [data-a=full]{display:none}}
+@media(max-width:950px){#top .brand b,#top .right [data-a=full]{display:none}}
 @media(max-width:780px){#top .right .mini,.brand .mini,.command6{font-size:0!important;gap:0}#top .right .mini svg{width:16px}#top .brand{gap:3px}#top .brand .divider{display:none}}
 
 /* RC2 C: native independent child WebView host */

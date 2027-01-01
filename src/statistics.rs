@@ -293,7 +293,6 @@ pub fn authorize(a: &App, p: &mut Value, r: &Value) -> Result<()> {
     } else {
         Value::Null
     };
-    p["pendingActivation"] = json!(false);
     Ok(())
 }
 fn workspace(db: &Connection, i: &Instance, m: &Value, r: &Value, limit: usize) -> Result<Value> {

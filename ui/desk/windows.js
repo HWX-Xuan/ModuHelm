@@ -1,11 +1,11 @@
-const winMap=new Map(),prefSizes={sessionMemory:[504,570],settings:[822,570],feedback:[452,412],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650],plugins:[1040,680],extPreview:[540,510],extPreviewErr:[560,420],extProposal:[540,460],extCreator:[580,500],extLocalDir:[540,260],extJsonImport:[580,440]}
+const winMap=new Map(),prefSizes={sessionMemory:[504,570],settings:[822,570],guide:[500,475],editInfo:[518,568],addModel:[515,504],saveView:[428,274],batch:[510,352],load:[684,505],busy:[488,319],cross:[454,278],removeModel:[438,218],link:[400,243],recycle:[620,640],paramcenter:[720,650],plugins:[1040,680],extPreview:[540,510],extPreviewErr:[560,420],extProposal:[540,460],extCreator:[580,500],extLocalDir:[540,260],extJsonImport:[580,440]}
 S.windows??={};S.metadata??={}
 S.pins7??={}
-const pinNames7={settings:'设置',guide:'使用指南',feedback:'反馈',dock:'模型坞',plugins:'扩展中心',voices:'音色库',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情',bench:'性能测试'}
-const pinIcons7={settings:'Settings2',guide:'CircleHelp',feedback:'MessageSquareText',dock:'Boxes',plugins:'Puzzle',voices:'MicVocal',synth:'AudioLines',asr:'FileAudio',jobs:'ListChecks',bench:'Activity'}
+const pinNames7={settings:'设置',guide:'使用指南',dock:'模型坞',plugins:'扩展中心',voices:'音色库',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情',bench:'性能测试'}
+const pinIcons7={settings:'Settings2',guide:'CircleHelp',dock:'Boxes',plugins:'Puzzle',voices:'MicVocal',synth:'AudioLines',asr:'FileAudio',jobs:'ListChecks',bench:'Activity'}
 const pinOk7=id=>Object.hasOwn(pinNames7,id)
 function togglePin7(id){if(!pinOk7(id))return;S.pins7[id]=!S.pins7[id];if(!S.pins7[id])delete S.pins7[id];save();drawPins7();say(S.pins7[id]?'已固定到任务栏 · '+pinNames7[id]:'已取消固定 · '+pinNames7[id])}
-function openPin7(id){if(id==='settings')settings();else if(id==='guide')guide();else if(id==='feedback')feedback();else if(Object.hasOwn(tools022,id))openTool(id)}
+function openPin7(id){if(id==='settings')settings();else if(id==='guide')guide();else if(Object.hasOwn(tools022,id))openTool(id)}
 function drawPins7(){const box=node('pins7');if(!box)return;box.innerHTML=Object.keys(S.pins7).filter(pinOk7).map(id=>{const w=winMap.get(id),live=w&&!w.hidden;return btn('pinOpen:'+id,'',pinIcons7[id]||'Pin','mini pinnedWin'+(live?' sel':' pinnedGray'),(live?'切换到':'打开')+pinNames7[id])}).join('')}
 let current7=null,boxLoad=null,lastPoint=null,switchIndex=-1
 const zoom7=d=>d===document?S.scale/100:1
@@ -70,13 +70,13 @@ function window7(id,title,html,key=id,replace=false){
  const w=doc.createElement('section')
  w.dataset.win=key;w.dataset.kind=id;w.tabIndex=-1;w.setAttribute('role','dialog');w.setAttribute('aria-label',title)
  w.className='win7 modal'+(id==='settings'?' prefWindow':'')
- w.innerHTML=`<div class="titlebar between"><h2>${title}</h2><div class="row">${doc===document&&['guide','settings','sessionMemory','addModel','editInfo','feedback',...Object.keys(tools022)].includes(id)?ico('winDock','PanelRight','靠右停靠'):''}${ico('winMin','Minus','最小化到底栏')+ico('winX','X','关闭')}</div></div><div class="inside stack">${html}</div><i class="grip7" title="拖动调整大小"></i>`
+ w.innerHTML=`<div class="titlebar between"><h2>${title}</h2><div class="row">${doc===document&&['guide','settings','sessionMemory','addModel','editInfo',...Object.keys(tools022)].includes(id)?ico('winDock','PanelRight','靠右停靠'):''}${ico('winMin','Minus','最小化到底栏')+ico('winX','X','关闭')}</div></div><div class="inside stack">${html}</div><i class="grip7" title="拖动调整大小"></i>`
  winMap.set(key,w);doc.body.append(w)
  drawPins7()
  enter7(w)
  const [width,height]=prefSizes[id]||[448,300],o=(winMap.size-1)*32,z=zoom7(doc),dw=doc.defaultView
  w.rect7={width,height,x:(dw.innerWidth/z-width)/2+o,y:(dw.innerHeight/z-height)/2+o-16,...S.windows[key]}
- if(['feedback','link','cross','busy','removeModel','saveView'].includes(id)&&lastPoint&&!S.windows[key])Object.assign(w.rect7,{x:lastPoint.x/z+14,y:lastPoint.y/z+10})
+ if(['link','cross','busy','removeModel','saveView'].includes(id)&&lastPoint&&!S.windows[key])Object.assign(w.rect7,{x:lastPoint.x/z+14,y:lastPoint.y/z+10})
  layout7(w);front7(w)
  w.addEventListener('pointerdown',e=>{
   front7(w)
@@ -136,7 +136,6 @@ function open7(id,title,html){
  const w=window7(id,title,html,key,['busy','cross','batch','removeModel','link'].includes(id))
  if(id==='batch')w.signature=taskSignature7()
  if(id==='cross'){w.next7={...crossNext,carry,source:focusId}}
- if(id==='feedback'){w.context7??=context;context=w.context7}
  return w
 }
 function notify7(title,body){

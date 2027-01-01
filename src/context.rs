@@ -537,7 +537,188 @@ fn calibrate(
         json!({"reported":old["actual"],"delta":delta,"input":(old["actual"].as_i64()?+delta).max(0)}),
     )
 }
+fn fragment_cost(m: &Value) -> u64 {
+    let mut n = msg_tokens(m).0 + text_tokens(s(m, "reasoning_content"));
+    if m["role"] == "tool" {
+        n += text_tokens(s(m, "tool_call_id")) + text_tokens(s(m, "name"))
+    }
+    if m["tool_calls"].as_array().is_some_and(|v| !v.is_empty()) {
+        n += text_tokens(&m["tool_calls"].to_string())
+    }
+    n
+}
 pub fn prepare_for(a: &App, req: &mut Value, purpose: Purpose) -> Value {
+    if req["kind"] != "chat" || !req["messages"].is_array() {
+        return Value::Null;
+    }
+    let engine = if purpose == Purpose::Summary {
+        Ok((json!({"id":"official-default","major":1}), None))
+    } else {
+        let model = a.model(s(req, "model")).unwrap_or_default();
+        let policy = resolve_policy(a, s(req, "session"), &model);
+        let limit = req["scopedContext"]["context_limit"]
+            .as_u64()
+            .or(policy["limit"].as_u64())
+            .or(model["contextWindow"].as_u64())
+            .unwrap_or(8192);
+        let mode = req["scopedContext"]["context_policy"]
+            .as_str()
+            .unwrap_or(s(&policy, "policy"));
+        let allow = policy["autoRules"] != false
+            && mode != "off"
+            && (mode != "custom" || policy["custom"]["dropTurns"] != false);
+        context_engine::project(a, req, limit, allow)
+    };
+    let (engine, projected) = match engine {
+        Ok(value) => value,
+        Err(e) => {
+            return json!({"over":true,"error":{"code":"CONTEXT_UNAVAILABLE","message":e.to_string()}})
+        }
+    };
+    let raw =
+        projected.map(|messages| std::mem::replace(&mut req["messages"], Value::Array(messages)));
+    let mut plan = explain(
+        a,
+        req,
+        if raw.is_some() {
+            Purpose::Preview
+        } else {
+            purpose
+        },
+    );
+    if let Some(raw) = raw {
+        let sent = std::mem::replace(&mut req["messages"], raw);
+        if !req["context"]["messages"].is_array() {
+            req["context"] = json!({"messages":sent})
+        }
+        plan["messagesStored"] = json!(true);
+        for row in plan["fragments"].as_array_mut().unwrap() {
+            let Some(idx) = row["index"].as_u64() else {
+                continue;
+            };
+            if let Some(f) = engine["folds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["index"] == idx || f["index"] == idx.saturating_sub(1) && idx > 0)
+            {
+                let is_summary = f["index"] == idx;
+                let recall = !is_summary
+                    && engine["recall"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|h| h["index"] == idx);
+                row["kind"] = json!(if recall { "recall" } else { "summary" });
+                row["reference"] = f["id"].clone();
+                if row["decision"] == "kept" {
+                    row["decision"] = json!(if is_summary { "compressed" } else { "kept" });
+                    row["reason"] = json!(if recall {
+                        "fts5-phrase"
+                    } else {
+                        "hierarchical-extract"
+                    })
+                }
+            }
+        }
+    }
+    plan["engine"] = engine;
+    if req["context"].is_object() {
+        req["context"]["plan"] = plan.clone()
+    }
+    plan
+}
+fn explain(a: &App, req: &mut Value, purpose: Purpose) -> Value {
+    let mut plan = prepare_base(a, req, purpose);
+    if !plan.is_object() {
+        return plan;
+    }
+    let orig = req["messages"].as_array().unwrap();
+    let sent = req["context"]["messages"].as_array().unwrap_or(orig);
+    let fixed = orig.iter().take_while(|m| m["role"] == "system").count();
+    let summary = usize::from(plan["removedTurns"].as_u64().unwrap_or(0) > 0);
+    let skipped = orig.len() + summary - sent.len();
+    let last = orig.iter().rposition(|m| m["role"] == "user");
+    let mut rows = vec![];
+    let mut turn = 0;
+    let mut vision = None;
+    for (i, m) in orig.iter().enumerate() {
+        if m["role"] == "user" {
+            turn += 1
+        }
+        let kind = match s(m, "role") {
+            "system" | "developer" => "system",
+            "tool" => "toolResult",
+            "user" if Some(i) == last => "current",
+            _ => "history",
+        };
+        let out = if i < fixed {
+            Some(&sent[i])
+        } else if i < fixed + skipped {
+            None
+        } else {
+            sent.get(i + summary - skipped)
+        };
+        let (decision, reason) = match out {
+            None => ("removed", "oldest-complete-turn"),
+            Some(x) if x != m => (
+                "compressed",
+                if kind == "toolResult" {
+                    "tool-head-tail"
+                } else {
+                    "media-budget"
+                },
+            ),
+            _ => (
+                "kept",
+                match kind {
+                    "current" => "latest-request",
+                    "system" => "instruction",
+                    _ if plan["over"] == true => "blocked-over-budget",
+                    _ => "within-budget",
+                },
+            ),
+        };
+        rows.push(json!({"index":i,"turn":turn,"kind":kind,"before":fragment_cost(m),"tokens":out.map_or(0,fragment_cost),"decision":decision,"reason":reason}));
+        if let Some(parts) = m["content"].as_array() {
+            for (j, item) in parts.iter().enumerate() {
+                if image_url_of(item).is_none() {
+                    continue;
+                }
+                let vis = vision.get_or_insert_with(|| {
+                    let model = a.model(s(req, "model")).unwrap_or_default();
+                    profile_for(&model, &resolve_policy(a, s(req, "session"), &model))["vision"]
+                        .clone()
+                });
+                let cost = |part: &Value| {
+                    let (n, _, u) =
+                        image_account(a, s(req, "session"), &[json!({"content":[part]})], vis);
+                    (u == 0).then_some(n)
+                };
+                let after = out
+                    .map(|x| &x["content"][j])
+                    .filter(|x| image_url_of(x).is_some());
+                let (d, r) = match after {
+                    None => ("removed", "history-or-media-limit"),
+                    Some(x) if x != item => ("compressed", "vision-tile-budget"),
+                    _ => ("kept", "original-image"),
+                };
+                rows.push(json!({"kind":"image","index":i,"part":j,"before":cost(item),"tokens":after.map_or(Some(0),cost),"decision":d,"reason":r}));
+            }
+        }
+    }
+    if summary > 0 {
+        rows.push(json!({"kind":"summary","tokens":fragment_cost(&sent[fixed]),"decision":"kept","reason":plan["summarySource"]}))
+    }
+    for kind in ["tools", "template"] {
+        rows.push(json!({"kind":kind,"tokens":plan["after"][kind],"decision":"kept","reason":"request-overhead"}));
+    }
+    plan["budget"] = json!({"inputLimit":plan["capacity"].as_u64().map(|n|n.saturating_sub(plan["reserveOutput"].as_u64().unwrap_or(0)).saturating_sub(plan["safetyMargin"].as_u64().unwrap_or(0))),
+ "estimatedInput":plan["afterTokens"],"upstreamUsage":null,"cost":null,"knownSubtotal":rows.iter().filter_map(|x|x["tokens"].as_u64()).sum::<u64>()});
+    plan["fragments"] = json!(rows);
+    plan
+}
+fn prepare_base(a: &App, req: &mut Value, purpose: Purpose) -> Value {
     if s(req, "kind") != "chat" || !req["messages"].is_array() {
         return Value::Null;
     }
@@ -547,7 +728,16 @@ pub fn prepare_for(a: &App, req: &mut Value, purpose: Purpose) -> Value {
     let mid = s(req, "model").to_string();
     let mut model = a.model(&mid).unwrap_or(Value::Null);
     window(a, &mut model, req["ctx"].as_u64());
-    let policy = resolve_policy(a, &session, &model);
+    let mut policy = resolve_policy(a, &session, &model);
+    for (k, field) in [
+        ("context_policy", "policy"),
+        ("context_limit", "limit"),
+        ("reserve_output", "reserveOutput"),
+    ] {
+        if let Some(v) = req["scopedContext"].get(k) {
+            policy[field] = v.clone();
+        }
+    }
     let profile = profile_for(&model, &policy);
     let vision = profile["vision"].clone();
     let vision_known =

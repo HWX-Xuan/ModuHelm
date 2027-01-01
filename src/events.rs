@@ -27,6 +27,12 @@ fn event(seq: u64, kind: &str, source: &str, session: &Value, run: &Value, data:
     json!({"schemaVersion":1,"id":seq.to_string(),"seq":seq,"timestamp":now(),"type":kind,"hostId":platform::HOST,"workspaceId":platform::WORKSPACE,"sessionId":session.as_str(),"runId":run.as_str(),"source":source,"data":data})
 }
 impl Bus {
+    pub fn cursor(&self) -> u64 {
+        self.ring.lock().unwrap().seq
+    }
+    pub fn subscribe_local(&self) -> watch::Receiver<()> {
+        self.wake.subscribe()
+    }
     pub fn record(&self, bucket: &str, v: &Value) {
         let (kind, session, run) = match bucket {
             "jobs" => ("job", &v["input"]["session"], &v["input"]["agentRun"]),
@@ -81,7 +87,7 @@ impl Bus {
         drop(r);
         self.wake.send_replace(());
     }
-    fn next(&self, pos: &mut u64, scopes: &[String]) -> Option<Value> {
+    pub(crate) fn next(&self, pos: &mut u64, scopes: &[String]) -> Option<Value> {
         let r = self.ring.lock().unwrap();
         let floor = r.seq - r.items.len() as u64;
         if *pos < floor || *pos > r.seq {

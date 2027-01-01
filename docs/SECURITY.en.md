@@ -1,6 +1,4 @@
-# ModuHelm v0.5.0 security boundaries
-
-> Stage A candidate for 0.5.1. The executable still reports 0.5.0. These changes do not apply to earlier 0.5.0 binaries.
+# ModuHelm v0.6.0 security boundaries
 
 [简体中文](SECURITY.md) · [Architecture](ARCHITECTURE.en.md) · [Runtime flows](RUNTIME.en.md) · [Plugin permissions](../SDK/docs/PLUGIN-API.en.md) · [Future trust policy](VISION.en.md)
 
@@ -35,21 +33,36 @@ The host initializes trusted windows. After the initial `__mhAuthorize` function
 - Use a dedicated `MODUHELM_HOME`. Startup can adjust access rules. [security.rs](../src/security.rs) uses a protected DACL and Medium `NRNW` label for private objects. Application-owned work and temporary directories have separate low-integrity rules. Selected paths use handle-based checks for type, reparse points, hard links or directory identity.
 - Cloud keys use current-user Windows DPAPI and SQLite, or supported environment variables matching a built-in preset and official endpoint. Keep plaintext keys out of `cloud.json`.
 - Local HTTP services are supported. External cloud endpoints use HTTPS. Public plugin packages require credential-free HTTPS URLs without query strings. Loopback testing requires a separate setting. Downloads reject redirects. System proxy resolution differs from direct DNS checks. See [cloud.rs](../src/cloud.rs), [catalog.rs](../src/catalog.rs) and [remote.rs](../src/remote.rs).
-- The Windows portable package is unsigned. Checksums establish integrity relative to an expected value from a trusted channel.
+- This local Windows build has no code signature. Checksums establish integrity relative to an expected value from a trusted channel.
 
 ## 4. Plugin supply chain and revocation
 
-Installation validates static files without npm installation scripts. A network download is limited to 16 MiB and decoded package files to 8 MiB in total. Downloaded bytes and the Core's package snapshot have distinct SHA-256 digests. A single-use network preview binds cached content, digest and expiry. `verified` means an expected file digest matched. **Publisher signatures are not verified in this release.**
+Installation validates static files without npm installation scripts. A network download is limited to 16 MiB and decoded package files to 8 MiB in total. Downloaded bytes and the Core's package snapshot have distinct SHA-256 digests. A single-use network preview binds cached content, digest and expiry. The download field `verified` concerns the expected file hash. Check `publisher.status` and the complete fingerprint separately.
 
-| Operation | Current behavior |
-| --- | --- |
-| New install or direct `update` | Creates a disabled record. Review trust and grants again |
-| `update.check` and `update.apply` | Confirm even trusted feeds and match both digests. Like direct updates, a new unsigned digest starts disabled without execution trust or permissions. Grant permissions separately |
-| Manual `rollback` | Restores one snapshot, disables it and clears execution trust, ordinary grants and workspace grants |
-| Activation failure | While `pendingActivation` holds, explicit failure or certain tool process failures may restore the old snapshot disabled, without grants or trust. Some MCP business errors do not trigger rollback |
-| Development changes | Reload checks the directory and content. Recheck authorization and trust after changes. Invalid directories can cause deactivation |
+## New trust surfaces and security boundaries in v0.6.0
 
-Read back `enabled`, `trusted`, `grants` and workspace permissions. Source trust, code execution trust and data access are separate. See [plugins.rs](../src/plugins.rs) and [updates.rs](../src/updates.rs).
+### Ed25519 publisher verification v1
+
+Catalogs index entries and mirrors transport bytes. Download SHA-256 covers raw bytes. The snapshot digest identifies the parsed package. Verification establishes a match with the supplied key. Under trust on first use (TOFU), independently check the complete SHA-256 fingerprint of the raw 32-byte public key before explicitly pinning it for this installation. Names, catalog labels and first downloads cannot grant trust. Manage execution, ordinary grants and workspace access separately. Automated key rotation is deferred.
+
+- The signed input contains a versioned domain, a zero byte, the fingerprint, the complete manifest including ID, version and permissions, and a file table of paths, encodings, decoded sizes and SHA-256 hashes. Sort keys and paths by UTF-8 bytes. Preserve array order. Reject duplicate keys and unknown envelope fields. Finite numbers use binary64 rounding with negative zero normalized to zero and magnitude limited to 9007199254740991. External runtimes and subsequent downloads are outside the signature. See the [publishing contract](../SDK/docs/PUBLISHING.en.md).
+- Versions contain three ASCII decimal components, at most 32 characters in total. Compare components numerically. Leading zeros do not raise precedence. Prerelease and build suffixes produce INVALID_PLUGIN_VERSION. Signed replacements must exceed both the current version and the installation's highest signed version. Rollback preserves that ceiling. Uninstall ends this history. Restoring an old database or direct local tampering is outside this replay check.
+- Installs start disabled. Updates bind current and candidate digests, recheck network bytes or reread a development directory. A pinned matching key, no additional permissions and unchanged data version permit direct application. Keep only effective grants still requested. New permissions require review and separate grants. Unsafe schema changes are blocked. An unsigned or differently signed replacement requires manual review and clears execution authority on a disabled installation. Invalid signatures are rejected.
+- Failure or restart during pendingActivation restores the previous snapshot. Manual rollback has the same disabled state with execution trust, ordinary and workspace grants cleared. Revoked permissions stay revoked. Private data and artifacts remain. Recovery cannot undo external effects or validate the author's migration safety claim. Application errors need not trigger rollback. Read back enabled, trusted, grants and workspace access. See [publisher.rs](../src/publisher.rs) and [updates.rs](../src/updates.rs).
+
+### Native code, services and context
+
+**trustNative capability providers and external Harnesses run unsandboxed with the current user's privileges. Digests detect changes but cannot prevent malicious behavior.** Verify the executable, script and source independently. Generation, file and approval checks cannot confine a native program's own filesystem or network activity. Plugin signatures confer no native authorization.
+
+Declarative services pass bounded text or JSON with contract and grant checks at each step. Cycles are rejected. Chains are limited to eight levels and 32 nodes. Core does not forward management credentials or Bridge instances. Input text may itself contain secrets. Folding and recall require session consent and stay within the current workspace and branch. Expansion rechecks revisions and authorization. Revocation invalidates old references but cannot retrieve copies already displayed or sent. Third-party context and scheduler policies are declarative. Core resolves references and enforces budgets and resource limits.
+
+### Workbench and independent recovery
+
+Semantic actions require management authority and follow desktop preferences. Check presentation receipts after acceptance. Batches may partially complete. An absent viewer returns no_ui. Daily shells run in isolated frames with a retained host bar. The tray, settings, command palette and `--recovery` open standalone `/recovery`. Management requests still need both credentials.
+
+A first navigation may carry a bearer in the URL fragment. HTTP requests omit the fragment. The host page stores the bearer in sessionStorage and removes the fragment from the address bar. Never share the URL or expose tokens through recordings or plugins. Review bindings, disable providers, restore defaults or revoke grants here. Export includes plaintext conversations across branches and copies of artifacts. It excludes credential storage, databases and authorization records. User content may contain pasted secrets. Protect the copy. It preserves data only and cannot recreate the runtime.
+
+Low NW remains in place. Historical assertion **04c** still fails for the outside write described below. Reads and networking remain unisolated.
 
 ### Pages, privacy and processes
 

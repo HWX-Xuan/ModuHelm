@@ -1,4 +1,4 @@
-const tools022={dock:'模型坞',plugins:'扩展中心',voices:'音色库与复刻',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情与文件',bench:'性能测试'}
+const tools022={capabilities:'能力工作台',dock:'模型坞',plugins:'扩展中心',voices:'音色库与复刻',synth:'多角色配音与混音',asr:'转写与质检',jobs:'任务详情与文件',bench:'性能测试'}
 const unloadingModels=new Set()
 const toolRoots=new Map()
 function morph7(a,b){
@@ -52,6 +52,7 @@ function openTool(page){
  if(old){front7(old);return}
  prefSizes[page]=page==='dock'?[890,600]:[950,650]
  const w=window7(page,tools022[page],'<div class="workTool"></div>')
+ if(page==='capabilities')return mountCapabilities(w)
  if(page!=='dock')return mountTool(w.querySelector('.workTool'),page)
  const host=w.querySelector('.workTool')
  host.innerHTML=`<div class="hubTop row wrap"><div class="search grow">${I('Search')}<input type="search" placeholder="查找模型、引擎或量化类型" aria-label="查找已登记模型"></div>

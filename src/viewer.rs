@@ -1,5 +1,104 @@
 use super::*;
 use tauri::Manager;
+pub mod surfaces;
+
+// An attached viewer holds no Core, database connection, credentials pipe server or scheduler.
+#[derive(Clone)]
+pub(super) struct Viewer {
+    pub root: PathBuf,
+    pub base: String,
+    pub token: String,
+    pub safe: bool,
+    pub attached: bool,
+}
+impl Viewer {
+    pub fn local(a: &App) -> Self {
+        Self {
+            root: a.root.clone(),
+            base: a.base.clone(),
+            token: a.token.clone(),
+            safe: a.plugins.safe,
+            attached: false,
+        }
+    }
+}
+static MAIN: OnceLock<tauri::WebviewWindow> = OnceLock::new();
+pub fn main_window() -> Option<tauri::WebviewWindow> {
+    MAIN.get().cloned()
+}
+pub fn display_pid(a: &App) -> Option<u32> {
+    if MAIN.get().is_some() {
+        return Some(std::process::id());
+    }
+    let info = read(a.root.join("viewer-window.json"));
+    let pid = u32::try_from(info["pid"].as_u64()?).ok()?;
+    (pid > 0 && info["base"] == a.base && !security::owner_dead(pid)).then_some(pid)
+}
+pub fn inject(w: &tauri::WebviewWindow, base: &str) {
+    if w.url().ok().is_none_or(|url| {
+        url.origin().ascii_serialization() != base || !matches!(url.path(), "/" | "/recovery")
+    }) {
+        return;
+    }
+    let Ok(port) = base.rsplit(':').next().unwrap_or("").parse() else {
+        return;
+    };
+    use std::io::Read;
+    let mut buf = [0u8; 64];
+    if fs::File::open(security::pipe(port))
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok()
+    {
+        let Ok(key) = std::str::from_utf8(&buf) else {
+            return;
+        };
+        if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let _=w.eval(format!("if(location.origin==='{base}'&&['/','/recovery'].includes(location.pathname))window.__mhAuthorize?.('{key}')"));
+        }
+    }
+}
+
+fn push_appearance(a: &App) {
+    let appearance = a.plugins.appearance.lock().unwrap().clone();
+    surfaces::notify(json!({"type":"mh:host-env","appearance":appearance}));
+}
+
+// Native plugin surfaces consume the same replay ring as the main WebView.
+pub async fn observe(a: App) {
+    let mut wake = a.events.subscribe_local();
+    let mut pos = a.events.cursor();
+    let scopes = ["*".to_string()];
+    loop {
+        while let Some(evt) = a.events.next(&mut pos, &scopes) {
+            match s(&evt, "type") {
+                "stream.gap" => {
+                    surfaces::notify(json!({"type":"mh:statistics-changed"}));
+                    surfaces::notify(json!({"type":"mh:settings-changed"}));
+                    push_appearance(&a);
+                }
+                "host.appearance.changed" => push_appearance(&a),
+                "plugin.settings.changed" => {
+                    surfaces::notify(json!({"type":"mh:settings-changed"}))
+                }
+                "plugin.binding.changed" => {
+                    surfaces::notify(json!({"type":"mh:statistics-changed"}))
+                }
+                "job.state" | "run.state"
+                    if !matches!(s(&evt["data"], "state"), "running" | "waiting" | "queued") =>
+                {
+                    if let Some(sid) = evt["sessionId"].as_str().filter(|id| !id.is_empty()) {
+                        surfaces::changed(&a, sid)
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wake.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 pub(super) fn reveal_window(w: &tauri::WebviewWindow) {
     let _ = w.show();
     let _ = w.unminimize();
@@ -43,10 +142,20 @@ fn show(app: &tauri::AppHandle) {
 }
 /// Window chrome operations. Runs in the process that owns the Tauri window; when the
 /// GUI is attached to a headless core, the core forwards /api/window to this local endpoint.
-pub(super) fn window_action(a: &App, req: &Value) -> Result<Value> {
-    let main = a.window.lock().unwrap().clone().context("不在桌面应用中")?;
+pub(super) fn window_action(a: &Viewer, req: &Value) -> Result<Value> {
+    let main = main_window().context("不在桌面应用中")?;
     let handle = main.app_handle().clone();
     let label = s(&req, "label");
+    if s(req, "action") == "detach" {
+        // Only an independent viewer may exit while the Core has live work.
+        ensure!(a.attached, "主窗口与 Core 同进程，请使用隐藏窗口");
+        let pid = std::process::id();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            handle.exit(0);
+        });
+        return Ok(json!({"ok":true,"pid":pid}));
+    }
     if s(&req, "action") == "activate" {
         reveal_window(&main);
         return Ok(json!({"ok":true,"pid":std::process::id()}));
@@ -119,7 +228,7 @@ pub(super) fn window_action(a: &App, req: &Value) -> Result<Value> {
         .decorations(false)
 
         .initialization_script("if(window.top===window){window.moduHelmNative=true;window.__mhAdmin=new Promise(resolve=>{window.__mhAuthorize=k=>{delete window.__mhAuthorize;resolve(k)}})}")
-        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{security::inject(&w,&management_origin)}})
+        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{inject(&w,&management_origin)}})
         .inner_size(820., 630.)
         .min_inner_size(360., 260.)
         .build()?;
@@ -188,7 +297,7 @@ pub(super) fn window_action(a: &App, req: &Value) -> Result<Value> {
 }
 
 async fn local_window(
-    State(st): State<(App, String)>,
+    State(st): State<(Viewer, String)>,
     axum::extract::Path(given): axum::extract::Path<String>,
     body: String,
 ) -> Response {
@@ -201,7 +310,7 @@ async fn local_window(
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(json!({}));
     let result = if s(&req, "action") == "nativeNotification" {
-        native::notify(&st.0, &req["payload"]).await
+        native::notify(&st.0.base, &req["payload"]).await
     } else {
         window_action(&st.0, &req)
     };
@@ -213,7 +322,7 @@ async fn local_window(
 
 /// Start a loopback-only helper endpoint inside the viewer process. No frontend or CSP
 /// changes are needed: the core proxies /api/window here when it has no window itself.
-fn start_window_server(a: &App) -> Option<String> {
+fn start_window_server(a: &Viewer) -> Option<String> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     std_listener.set_nonblocking(true).ok()?;
     let port = std_listener.local_addr().ok()?.port();
@@ -239,9 +348,20 @@ fn start_window_server(a: &App) -> Option<String> {
     Some(format!("http://127.0.0.1:{port}/w/{secret}"))
 }
 
+pub fn no_display() -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        "no_ui",
+        "没有可用的桌面窗口，请打开 ModuHelm 后重试".into(),
+    )
+}
+
 /// Used by the headless core (or any core without a window handle): forward the window
 /// operation to the attached GUI process registered in viewer-window.json.
 pub(super) async fn proxy_window(a: &App, req: &Value) -> Result<Response> {
+    if display_pid(a).is_none() {
+        return Ok(no_display());
+    }
     let file = a.root.join("viewer-window.json");
     let v: Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
@@ -252,6 +372,7 @@ pub(super) async fn proxy_window(a: &App, req: &Value) -> Result<Response> {
     let r = a
         .http
         .post(ep)
+        .timeout(Duration::from_secs(8))
         .json(req)
         .send()
         .await
@@ -264,9 +385,10 @@ pub(super) async fn proxy_window(a: &App, req: &Value) -> Result<Response> {
     Ok((code, js(body)).into_response())
 }
 
-pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
+pub(super) fn desktop(a: Viewer, hidden: bool, owner: Option<App>) -> Result<()> {
     use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, WebviewUrl, WebviewWindowBuilder};
     // The viewer process exposes its own window controls; the core proxies to this file.
+    let supervise = owner.is_none();
     let window_endpoint = start_window_server(&a);
     tauri::Builder::default()
         .setup(move |app| {
@@ -274,7 +396,7 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
             let w = WebviewWindowBuilder::new(
                 app,
                 "main",
-                WebviewUrl::External(format!("{}/#{}", a.base, a.token).parse()?),
+                WebviewUrl::External(format!("{}/{}#{}", a.base, if std::env::args().any(|x|x=="--recovery"){"recovery"}else{""}, a.token).parse()?),
             )
             .on_navigation(move |u| u.origin().ascii_serialization() == origin)
             .data_directory(a.root.join("webview"))
@@ -282,17 +404,17 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
             .decorations(false)
 
             .initialization_script("if(window.top===window){window.moduHelmNative=true;window.__mhAdmin=new Promise(resolve=>{window.__mhAuthorize=k=>{delete window.__mhAuthorize;resolve(k)}})}")
-        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{security::inject(&w,&management_origin)}})
+        .on_page_load(move |w,event|{if event.event()==tauri::webview::PageLoadEvent::Finished{inject(&w,&management_origin)}})
             .inner_size(1320., 840.)
             .min_inner_size(900., 600.)
             .visible(!hidden)
             .build()?;
             native::bridge(&w,a.base.clone());
-            *a.window.lock().unwrap() = Some(w.clone());
+            MAIN.set(w.clone()).map_err(|_| "重复的桌面窗口")?;
             if let Some(ep) = window_endpoint.as_ref() {
                 let _ = fs::write(
                     a.root.join("viewer-window.json"),
-                    json!({"endpoint": ep, "pid": std::process::id(), "at": now()}).to_string(),
+                    json!({"base": a.base, "endpoint": ep, "pid": std::process::id(), "at": now()}).to_string(),
                 );
             }
             let win = w.clone();
@@ -304,7 +426,8 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
             });
             let menu = MenuBuilder::new(app)
                 .text("show", "打开 ModuHelm")
-                .text("exit", "退出（任务运行时请先取消）")
+                .text("recovery", "宿主恢复")
+                .text("exit", if supervise {"关闭桌面，保留后台任务"} else {"退出（任务运行时请先取消）"})
                 .build()?;
             let b = a.clone();
             TrayIconBuilder::new()
@@ -324,8 +447,13 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
                     }
                 })
                 .on_menu_event(move |app, event| {
-                    if event.id.as_ref() == "exit" && !busy(&b) {
-                        let core = b.clone();
+                    if event.id.as_ref()=="recovery" {
+                        if let Some(main)=app.get_webview_window("main"){
+                            if let Ok(url)=format!("{}/recovery#{}",b.base,b.token).parse(){let _=main.navigate(url);}
+                            reveal_window(&main);
+                        }
+                    } else if event.id.as_ref() == "exit" {
+                        let Some(core) = owner.clone() else { app.exit(0); return; };
                         let h = app.clone();
                         tauri::async_runtime::spawn(async move {
                             if !begin_exit(&core).await {
@@ -340,19 +468,9 @@ pub(super) fn desktop(a: App, hidden: bool, supervise: bool) -> Result<()> {
                     }
                 })
                 .build(app)?;
-            let h = app.handle().clone();
             if supervise {
-                let watched = a.clone();
-                std::thread::spawn(move || supervise_backend(watched));
+                std::thread::spawn(move || supervise_backend(a));
             }
-            std::thread::spawn(move || loop {
-                if a.show.swap(false, Ordering::Relaxed)
-                    || fs::remove_file(a.root.join("show.request")).is_ok()
-                {
-                    show(&h)
-                }
-                std::thread::sleep(Duration::from_millis(300));
-            });
             Ok(())
         })
         .run(tauri::generate_context!())?;
@@ -390,8 +508,8 @@ fn recovery_log(root: &Path, msg: &str) {
 }
 /// Reload every viewer window against the recovered core. Child WebViews must get their
 /// child/label query back because their hash is stripped by the frontend after boot.
-fn reload_viewer_windows(a: &App) {
-    let main = match a.window.lock().unwrap().clone() {
+fn reload_viewer_windows(a: &Viewer) {
+    let main = match main_window() {
         Some(w) => w,
         None => return,
     };
@@ -430,7 +548,7 @@ fn reload_viewer_windows(a: &App) {
 /// token and job database. If that core disappears *unexpectedly*, this GUI restarts a
 /// headless core and reloads its own windows; a graceful `/api/exit` writes `core.exiting`
 /// and closes this viewer instead, so an intentional Agent shutdown is never resurrected.
-fn supervise_backend(a: App) {
+fn supervise_backend(a: Viewer) {
     let addr = a
         .base
         .strip_prefix("http://")
@@ -445,7 +563,7 @@ fn supervise_backend(a: App) {
         recovery_log(&a.root, "cannot locate ModuHelm executable for recovery");
         return;
     };
-    let mut safe = a.plugins.safe;
+    let mut safe = a.safe;
     let mut missing = 0u32;
     let mut recovering = false;
     let mut last_spawn: Option<Instant> = None;
@@ -470,7 +588,7 @@ fn supervise_backend(a: App) {
                 &a.root,
                 "background core requested graceful exit; closing viewer",
             );
-            if let Some(w) = a.window.lock().unwrap().clone() {
+            if let Some(w) = main_window() {
                 let _ = w.app_handle().exit(0);
             }
             break;

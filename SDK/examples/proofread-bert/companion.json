@@ -1,0 +1,15 @@
+{
+  "manifest": {
+    "schemaVersion": 2,
+    "id": "proofread-guide",
+    "version": "1.0.0",
+    "name": "校对示例说明",
+    "permissions": [],
+    "contributions": {
+      "web": "index.html"
+    }
+  },
+  "files": {
+    "index.html": "<!doctype html><meta charset=\"utf-8\"><h2>校对示例</h2><p>在能力工作台选择 correct。可用“错別字”测试重叠建议。示例仅使用离线规则。</p>"
+  }
+}

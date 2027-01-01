@@ -1,5 +1,9 @@
 use super::*;
 mod creator;
+mod provider;
+pub(crate) fn native_overview(a: &App) -> Result<Vec<Value>> {
+    provider::overview(a)
+}
 mod registry;
 use registry::*;
 mod policy;
@@ -22,7 +26,7 @@ fn run_lock() -> &'static tokio::sync::Mutex<()> {
     RUN_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn active_state(s: &str) -> bool {
+pub(super) fn active_state(s: &str) -> bool {
     matches!(
         s,
         "queued" | "running" | "waiting_resource" | "waiting_approval" | "cancelling"
@@ -489,6 +493,13 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
     push_event(&mut run, "permission_snapshot", permission.clone());
     push_event(&mut run, "run_queued", json!({"mode": run_mode}));
     let _guard = run_lock().lock().await;
+    let p = provider::binding(&a, &session)?;
+    run["provider"] = p;
+    let meta = conversations::session(&a.db.lock().unwrap(), &session)?;
+    run["contextEngine"] = json!(meta["contextEngine"]["id"]
+        .as_str()
+        .unwrap_or("official-default"));
+    push_event(&mut run, "provider_bound", json!({}));
     a.create_run(&run)?;
     drop(_guard);
     let worker_a = a.clone();
@@ -561,6 +572,10 @@ async fn finish_cancelled(a: &App, run_id: &str) -> Result<Value> {
 }
 
 async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
+    let initial = a.get("harness_runs", &run_id)?;
+    if provider::external(&initial) {
+        return provider::execute(&a, &initial).await;
+    }
     loop {
         let run = a.get("harness_runs", &run_id)?;
         ensure!(run.is_object(), "运行不存在");
@@ -1434,7 +1449,7 @@ async fn tool_run_terminal(
     let stdout = cap(&out.stdout);
     let stderr = cap(&out.stderr);
     let mut value = json!({
-        "ok": out.exit_known && out.exit_code == 0 && !out.timed_out && !out.partial_failure && !out.denied, "partialFailure":out.partial_failure,"permissionDenied":out.denied, "exitCode": out.exit_code,
+        "ok": out.success(), "partialFailure":out.partial_failure,"permissionDenied":out.denied, "exitCode": out.exit_code,
         "stdout": stdout, "stderr": stderr,
         "truncated": out.stdout.chars().count() > 20_000 || out.stderr.chars().count() > 20_000,
         "timedOut": out.timed_out, "cwd": cwd.to_string_lossy(),
@@ -1549,6 +1564,7 @@ pub async fn handle(
     query: Option<&str>,
 ) -> Result<Value> {
     match (rest, post) {
+        (["providers"], true) => provider::manage(a, req).await,
         (["runs"], false) => {
             let session = query
                 .and_then(|q| {
@@ -1565,7 +1581,10 @@ pub async fn handle(
             Ok(json!({"runs": runs}))
         }
         (["runs"], true) => start(a.clone(), req.clone()).await,
-        (["runs", id], false) => Ok(json!({"run": read_body(a, id).await?})),
+        (["runs", id], false) => {
+            let run = read_body(a, id).await?;
+            Ok(json!({"run":run,"recovery":provider::recovery(a,&run)}))
+        }
         (["runs", id, "live"], false) => {
             live_delta(a, read_body(a, id).await?, query.unwrap_or(""))
         }
@@ -1649,7 +1668,7 @@ pub async fn handle(
             Ok(
                 json!({"executionClasses":classes,"concurrent":true,"defaultConcurrency":6,"maxConcurrency":8,"tools": specs, "builtins": [
             "list_dir","search_files","read_file","preview_write","write_file","edit_file","read_image","run_terminal",
-            "list_models","list_tasks","list_instances","transcribe_file","load_toolset","session_search","plugin_get_schema","plugin_validate","plugin_install_preview","plugin_install","plugin_dev_reload","plugin_get_logs","plugin_get_errors"
+            "list_models","list_tasks","list_instances","workbench","capability_list","capability_resolve","capability_invoke","capability_cancel","capability_job","capability_read","transcribe_file","load_toolset","session_search","plugin_get_schema","plugin_validate","plugin_install_preview","plugin_install","plugin_dev_reload","plugin_get_logs","plugin_get_errors"
         ], "baseTools": BASE_TOOLS, "toolsets": toolset_names().into_iter().filter_map(|id| {
             let (label, description, tools) = toolset_info(id)?;
             let tools=if id=="plugins"{let names=plugin_names(&view);if names.is_empty(){return None}json!(names)}else{json!(tools)};
@@ -1891,6 +1910,12 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
     ensure!(run.is_object(), "运行不存在");
     let epoch = uid();
     let state = s(&run, "state");
+    if provider::external(&run) {
+        ensure!(
+            provider::recovery(&a, &run) == "checkpoint",
+            "该独立运行没有有效续跑点"
+        );
+    }
     let home = clean_path(a.root.canonicalize()?);
     if state == "interrupted" {
         // Do not auto-repeat a non-idempotent tool. We require an explicit

@@ -4,10 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 const VERSION: &str = "2025-06-18";
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub fn eligible(a: &App, p: &Value) -> bool {
-    plugins::available(a, p)
-        && access::trusted(p)
-        && access::allowed(p, "tools.execute")
-        && p["manifest"]["contributions"]["tool"].is_object()
+    services::eligible(a, p) && p["manifest"]["contributions"]["tool"].is_object()
 }
 pub fn tool_name(id: &str) -> String {
     if id == "install" {
@@ -87,7 +84,7 @@ impl<R: BufRead, W: Write> Peer<R, W> {
 fn check(a: &App, snap: &Value) -> Result<Value> {
     let p = a.get("plugins", s(snap, "id"))?;
     ensure!(
-        eligible(a, &p) && p["digest"] == snap["digest"] && p["epoch"] == snap["epoch"],
+        eligible(a, &p) && services::matches(&p, snap),
         "插件未授权或版本已变化"
     );
     Ok(p)
@@ -99,6 +96,17 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
     );
     access::scrub(&mut args);
     let _slot = SERIAL.lock().await;
+    let trace = uid();
+    services::audit(
+        a,
+        &trace,
+        run.unwrap_or("manager"),
+        s(snap, "id"),
+        "tools.execute",
+        0,
+        snap,
+        "requested",
+    )?;
     let cancelled = || -> Result<bool> {
         Ok(if let Some(id) = run {
             let r = a.get("harness_runs", id)?;
@@ -155,6 +163,9 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
         bail!("新版本工具激活失败，已回滚")
     }
     if res.is_some() {
+        if p["pendingActivation"] == true {
+            p["updateState"] = json!("active");
+        }
         p["pendingActivation"] = json!(false);
     }
     if p["failures"] == 3 {

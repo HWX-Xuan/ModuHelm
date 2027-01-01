@@ -41,7 +41,7 @@ server.listen(0,'127.0.0.1',async()=>{
  await api('remote.install',install,400)
  const id=manifest.id
  const check=await api('update.check',{id})
- const update=await api('update.apply',{id,digest:check.digest,currentDigest:check.currentDigest,confirm:true})
+ const update=await api('update.apply',{id,downloadSha256:check.downloadSha256,digest:check.digest,currentDigest:check.currentDigest,confirm:true})
  assert.equal(update.manifest.version,'1.0.1')
  assert.equal((await api('rollback',{id})).manifest.version,'1.0.0')
  await api('uninstall',{id})
@@ -80,7 +80,7 @@ server.listen(0,'127.0.0.1',async()=>{
  manifest.version='1.1.0'
  const next=await api('update.check',{id})
  assert(next.available)
- await api('update.apply',{id,currentDigest:next.currentDigest,digest:next.digest,confirm:true})
+ await api('update.apply',{id,currentDigest:next.currentDigest,downloadSha256:next.downloadSha256,digest:next.digest,confirm:true})
  assert.equal((await api('rollback',{id})).manifest.version,'1.0.1')
  console.log('PASS remote, catalog, mirror, offline, origin and rollback')
  })}finally{server.close()}

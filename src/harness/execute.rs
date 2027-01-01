@@ -320,12 +320,22 @@ pub(super) async fn execute_tool(
             })).await;
             Ok(json!({"ok":true,"models":models}))
         }
+        "workbench" => {
+            ensure!(full_permission(&run), "需要完全权限");
+            crate::workbench::request(a, &args["body"])
+        }
+        "capability_list" | "capability_invoke" | "capability_resolve" | "capability_job"
+        | "capability_cancel" | "capability_read" => {
+            ensure!(full_permission(&run), "需要完全权限");
+            crate::capabilities::action(a, &name["capability_".len()..], &args["body"]).await
+        }
         "list_tasks" => {
             let filter = args["state"].as_str().unwrap_or("");
             let limit = args["limit"].as_u64().unwrap_or(30).min(100) as usize;
             let tasks: Vec<Value> = a
                 .list("jobs")?
                 .into_iter()
+                .filter(|j| j["binding"].is_null())
                 .filter(|j| filter.is_empty() || s(j, "state") == filter)
                 .take(limit)
                 .map(|j| {

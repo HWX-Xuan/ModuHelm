@@ -10,14 +10,14 @@ pub fn init(db: &Connection) -> Result<()> {
  CREATE TRIGGER IF NOT EXISTS search_edited AFTER UPDATE OF value ON conversation_nodes WHEN old.value<>new.value BEGIN DELETE FROM session_fts WHERE rowid=old.rowid; END;")?;
     Ok(())
 }
-fn tokens(text: &str) -> String {
+pub(super) fn tokens(text: &str) -> String {
     let mut result = String::new();
     for ch in text.chars().flat_map(char::to_lowercase) {
         write!(result, "{:x} ", ch as u32).unwrap()
     }
     result
 }
-fn body(v: &Value) -> String {
+pub(super) fn body(v: &Value) -> String {
     if let Some(t) = v.as_str() {
         return t.to_owned();
     }

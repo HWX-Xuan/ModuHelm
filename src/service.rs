@@ -57,21 +57,31 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
                 if rt.block_on(activate_existing_viewer(&root, Duration::from_millis(0))) {
                     return Ok(());
                 }
-                let viewer = Core::attach(root.clone(), base.clone(), safe)?;
-                return desktop(viewer, false, true);
+                let token = fs::read_to_string(root.join("token"))?;
+                return desktop(
+                    Viewer {
+                        root,
+                        base,
+                        token,
+                        safe,
+                        attached: true,
+                    },
+                    false,
+                    None,
+                );
             }
             ensure!(
                 !requested_safe,
                 "无法确认已有 Core 的安全模式，请先退出后重启"
             );
-            fs::write(root.join("show.request"), "show")?;
-            return Ok(());
+            bail!("无法确认端口上的 Core 属于此数据目录");
         }
     };
     // A fresh core (normal start or the supervisor restarting a crashed background core)
     // clears any graceful-exit marker before it starts serving again.
+    let a = Core::open(root.clone(), base)?;
     let _ = fs::remove_file(root.join("core.exiting"));
-    let a = Core::open(root, base)?;
+    security::recover_leases(&root);
     rt.block_on(platform::ipc::listen(port, a.management.clone()))?;
     plugins::init(&a)?;
     rt.spawn(plugins::watch(a.clone()));
@@ -80,6 +90,7 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
     platform::monitor(&rt, &a);
     let routes = Router::new()
         .route("/", axum::routing::get(index))
+        .route("/recovery", axum::routing::get(index))
         .route("/classic", axum::routing::get(index))
         .fallback(api)
         .layer(axum::middleware::map_response(
@@ -99,7 +110,8 @@ pub(super) fn start(root: PathBuf) -> Result<()> {
     if headless {
         rt.block_on(std::future::pending::<()>())
     } else {
-        desktop(a, hidden, false)?
+        rt.spawn(viewer::observe(a.clone()));
+        desktop(Viewer::local(&a), hidden, Some(a))?
     }
     Ok(())
 }

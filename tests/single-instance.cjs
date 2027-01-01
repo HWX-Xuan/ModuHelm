@@ -29,7 +29,7 @@ async function main() {
     for (const attached of [false, true]) {
       const tag = attached ? 'attached' : 'normal';
       root = fs.mkdtempSync(path.join(os.tmpdir(), `moduhelm-single-${tag}-`));
-      const PORT = 22500 + Math.floor(Math.random() * 800), DBG = 23500 + Math.floor(Math.random() * 800);
+      const [PORT, DBG] = await require('./ports.cjs')(2);
       const base = 'http://127.0.0.1:' + PORT;
       const env = { ...process.env, MODUHELM_HOME: root, MODUHELM_PORT: String(PORT) };
       let token = '';
@@ -97,18 +97,17 @@ async function main() {
       assert.equal(after.pid, gui.pid, tag + ': state still belongs to the original viewer');
       assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'viewer-window.json'), 'utf8')).pid, gui.pid, tag + ': viewer endpoint pid unchanged');
       assert.equal(await page.evaluate(() => window.__singleInstanceMarker), marker, tag + ': existing page was not reloaded or replaced');
-      assert.equal(await page.locator('#draft').inputValue(), draft, tag + ': unsent draft survives activation');
+      assert.equal(await page.locator('#draft').innerText(), draft, tag + ': unsent draft survives activation');
       assert.equal(ctx.pages().filter(p => p.url().includes('127.0.0.1:' + PORT)).length, 1, tag + ': one main page in the existing viewer');
       await page.screenshot({ path: path.join(ART, `single-instance-${tag}-reactivated.png`) });
 
       // A second launch while the window is already visible is also a no-op that focuses it.
-      second.kill(); // it already exited; harmless
       const third = cp.spawn(exe, [], { env, windowsHide: false, stdio: 'ignore' }); second = third;
       const thirdResult = await exitWithin(third, 7000);
       assert.equal(thirdResult.timeout, undefined, tag + ': relaunch while visible exits');
       assert.equal(thirdResult.code, 0, tag + ': relaunch while visible exit code');
       const still = await state(); assert.equal(still.pid, gui.pid, tag + ': no second viewer pid while visible');
-      assert.equal(await page.locator('#draft').inputValue(), draft, tag + ': draft still intact after second handoff');
+      assert.equal(await page.locator('#draft').innerText(), draft, tag + ': draft still intact after second handoff');
       console.log(`PASS single-instance (${tag}): hidden-to-tray second launch exits 0, original pid/window/page/draft reused, window revealed and unminimized`);
 
       // Close the test-owned viewer/core through the supported API, then wait for the process.

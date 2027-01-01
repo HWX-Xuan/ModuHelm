@@ -51,7 +51,7 @@ function toggleZen(){
 }
 function commandButton(){
  const v=S.ui.command
- return v==='隐藏'?'':v==='图标'?ico('commands','Search','搜索命令'):'<button class="command6" data-a="commands" title="搜索命令 · 右键自定义">'+I('Search')+'<span>搜索命令</span><kbd>Ctrl ⇧ P</kbd></button>'
+ return v==='隐藏'?'':v==='图标'?ico('commands','Search','搜索命令'):'<button class="command6" data-a="commands" title="搜索命令 · 右键自定义">'+I('Search')+'<span>搜索命令</span><kbd>Ctrl P</kbd></button>'
 }
 function openCommands(items){
  const anchor=topAction('commands')||topAction('newpane')

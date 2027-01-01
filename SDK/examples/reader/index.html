@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>离线文本阅读器</title>
+<style>
+body{color-scheme:light dark;margin:16px;font:16px/1.7 "Noto Sans SC",system-ui}
+textarea{width:100%;min-height:8em;box-sizing:border-box;font:inherit}
+button{font:inherit;padding:4px 12px;border-radius:7px}
+article{white-space:pre-wrap;overflow-wrap:anywhere;max-width:42em;margin:auto}
+</style>
+<label>粘贴文本<textarea id="draft"></textarea></label>
+<button id="toggle">阅读</button><article></article>
+<script>
+const draft=document.querySelector('textarea'),toggle=document.querySelector('button')
+toggle.onclick=()=>{
+ const reading=!draft.parentElement.hidden
+ document.querySelector('article').textContent=reading?draft.value:''
+ draft.parentElement.hidden=reading
+ toggle.textContent=reading?'编辑':'阅读'
+ if(!reading)draft.focus()
+}
+</script></html>

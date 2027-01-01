@@ -6,7 +6,7 @@ const assert=require('node:assert/strict')
 const native=!!process.env.NATIVE_TEST
 const port=23000+Math.floor(Math.random()*5000)
 if(native)process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-address=127.0.0.1 --remote-debugging-port='+port
-start(async({base,call,dir,token,pause})=>{
+start(async({base,call,dir,token,pause,management})=>{
  if(native)for(let i=0;i<60&&!(await call('/api/status')).ui;i++)await pause(250)
  const b=native?await chromium.connectOverCDP('http://127.0.0.1:'+port):await chromium.launch()
  try{
@@ -14,6 +14,7 @@ start(async({base,call,dir,token,pause})=>{
  const errors=[]
  p.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
  p.setDefaultTimeout(4000)
+ if(!native)await p.addInitScript(k=>window.__mhAdmin=Promise.resolve(k),await management())
  if(!native)await p.goto(base+'/#'+token)
  const el=(a,root=p)=>root.locator('[data-a="'+a+'"]:visible').first()
  const act=async(a,root)=>el(a,root).click()
@@ -104,9 +105,11 @@ start(async({base,call,dir,token,pause})=>{
   dt.items.add(new File([png],'image.png',{type:'image/png'}))
   el.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}))
  })
- await p.waitForFunction(()=>document.querySelector('.attachThumb img')?.naturalWidth===12)
- await act('removeFile')
- await p.locator('.attachThumb').waitFor({state:'detached'})
+ const pill=draft.locator('.inlineAttachPill.isImage')
+ await pill.hover()
+ await p.waitForFunction(()=>document.querySelector('.pillFloatPreview img')?.naturalWidth===12)
+ await pill.locator('.pillRemove').click()
+ await pill.waitFor({state:'detached'})
  for(const k of ['bench','voices','synth','asr','jobs']){
   if(k==='bench'){await act('right');await p.locator('.module.params .paramsPerf [data-a="tool:bench"]:visible').click()}
   else if(k==='jobs'){await act('tasks');await act('tool:jobs')}

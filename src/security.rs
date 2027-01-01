@@ -219,7 +219,7 @@ pub fn setup(root: &Path) -> Result<()> {
     );
     fs::create_dir_all(parent)?;
     private_dir(root)?;
-    for d in ["jobs", "direct-tmp"] {
+    for d in ["jobs", "direct-tmp", "artifacts"] {
         private_dir(&root.join(d))?;
         if !root.join("credential-v2").try_exists()? {
             protect_existing(&root.join(d))?;
@@ -278,7 +278,7 @@ pub fn token(root: &Path) -> Result<String> {
     secure_file(&p)?;
     Ok(fs::read_to_string(p)?)
 }
-pub fn pipe(port: u16) -> String {
+pub(crate) fn pipe(port: u16) -> String {
     format!(r"\\.\pipe\ModuHelm-admin-{port}")
 }
 fn server(port: u16, first: bool) -> Result<NamedPipeServer> {
@@ -302,30 +302,6 @@ pub async fn listen(port: u16, key: String) -> Result<()> {
         }
     });
     Ok(())
-}
-pub fn inject(w: &tauri::WebviewWindow, base: &str) {
-    if w.url()
-        .ok()
-        .is_none_or(|url| url.origin().ascii_serialization() != base || url.path() != "/")
-    {
-        return;
-    }
-    let Ok(port) = base.rsplit(':').next().unwrap_or("").parse() else {
-        return;
-    };
-    use std::io::Read;
-    let mut buf = [0u8; 64];
-    if fs::File::open(pipe(port))
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .is_ok()
-    {
-        let Ok(key) = std::str::from_utf8(&buf) else {
-            return;
-        };
-        if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let _=w.eval(format!("if(location.origin==='{base}'&&location.pathname==='/')window.__mhAuthorize?.('{key}')"));
-        }
-    }
 }
 
 // All comparisons are on resolved local paths. Only the default workspace is
@@ -402,6 +378,8 @@ struct WorkspaceGrant {
     users: usize,
     original_label: Vec<Vec<u32>>,
     added_deny: bool,
+    identity: String,
+    journal: PathBuf,
 }
 static GRANTS: std::sync::Mutex<Vec<WorkspaceGrant>> = std::sync::Mutex::new(Vec::new());
 
@@ -482,6 +460,21 @@ impl WorkspaceGrant {
             if add {
                 self.original_label = current;
                 self.added_deny = !entries.contains(deny);
+                ensure!(!entries.contains(allow), "重复租约");
+                let record = LeaseRecord {
+                    path: self.path.clone(),
+                    identity: self.identity.clone(),
+                    pid: std::process::id(),
+                    sid: self.sid.clone(),
+                    original: describe(sd)?,
+                    added_deny: self.added_deny,
+                };
+                let tmp = self.journal.with_extension("tmp");
+                let mut f = fs::File::create_new(&tmp)?;
+                f.write_all(&serde_json::to_vec(&record)?)?;
+                f.sync_all()?;
+                drop(f);
+                fs::rename(tmp, &self.journal)?;
                 if self.added_deny {
                     entries.insert(0, deny.clone())
                 }
@@ -491,6 +484,10 @@ impl WorkspaceGrant {
                     .unwrap_or(entries.len());
                 entries.insert(index, allow.clone());
             } else {
+                // Crash before apply or after cleanup. Leave independent changes alone.
+                if !entries.contains(allow) {
+                    return Ok(());
+                }
                 entries.retain(|e| e != allow);
                 if self.added_deny {
                     if let Some(i) = entries.iter().position(|e| e == deny) {
@@ -530,39 +527,51 @@ impl WorkspaceLease {
             grant.users += 1;
             return Ok(Self(grant.sid.clone()));
         }
-        let (_pin, id) = pin_directory(path)?;
-        let file = fs::OpenOptions::new()
-            .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let mut meta: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
-        unsafe {
-            check(GetFileInformationByHandle(file.as_raw_handle(), &mut meta))?;
+        let (file, identity) = open_grant(path, home, &key)?;
+        let dir = home.join("workspace-leases");
+        if !dir.exists() {
+            private_dir(&dir)?;
         }
-        ensure!(
-            path.canonicalize()? == key
-                && meta.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
-                && id
-                    == format!(
-                        "{:08x}{:08x}{:08x}",
-                        meta.dwVolumeSerialNumber, meta.nFileIndexHigh, meta.nFileIndexLow
-                    ),
-            "工作区身份变化"
-        );
-        check_grant_root(path, home)?;
+        let journal = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
         let mut grant = WorkspaceGrant {
             path: key,
             file,
+            identity,
+            journal,
             sid: sid.clone(),
             users: 1,
-            original_label: Vec::new(),
+            original_label: vec![],
             added_deny: false,
         };
         grant.apply(true)?;
         grants.push(grant);
         Ok(Self(sid))
     }
+}
+fn open_grant(path: &Path, home: &Path, key: &Path) -> Result<(fs::File, String)> {
+    check_grant_root(path, home)?;
+    let (_pin, id) = pin_directory(path)?;
+    let file = fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut meta: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    unsafe {
+        check(GetFileInformationByHandle(file.as_raw_handle(), &mut meta))?;
+    }
+    ensure!(
+        path.canonicalize()? == key
+            && meta.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && id
+                == format!(
+                    "{:08x}{:08x}{:08x}",
+                    meta.dwVolumeSerialNumber, meta.nFileIndexHigh, meta.nFileIndexLow
+                ),
+        "工作区身份变化"
+    );
+    check_grant_root(path, home)?;
+    Ok((file, id))
 }
 impl Drop for WorkspaceLease {
     fn drop(&mut self) {
@@ -571,10 +580,173 @@ impl Drop for WorkspaceLease {
             grants[i].users -= 1;
             if grants[i].users == 0 {
                 let mut grant = grants.swap_remove(i);
-                if let Err(e) = grant.apply(false) {
+                if let Err(e) = grant.revoke() {
                     eprintln!("工作区权限回收失败 {e}")
                 }
             }
         }
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LeaseRecord {
+    path: PathBuf,
+    identity: String,
+    pid: u32,
+    sid: String,
+    original: String,
+    added_deny: bool,
+}
+impl WorkspaceGrant {
+    fn revoke(&mut self) -> Result<()> {
+        self.apply(false)?;
+        fs::remove_file(&self.journal)?;
+        Ok(())
+    }
+}
+pub(crate) fn owner_dead(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        let dead = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+        CloseHandle(h);
+        dead
+    }
+}
+fn recover_one(home: &Path, journal: PathBuf) -> Result<()> {
+    let record: LeaseRecord = serde_json::from_slice(&fs::read(&journal)?)?;
+    if !owner_dead(record.pid) {
+        return Ok(());
+    }
+    let (file, identity) = open_grant(&record.path, home, &record.path)?;
+    ensure!(identity == record.identity, "租约目录已被替换");
+    let original_label = unsafe {
+        let mut sd = null_mut();
+        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            record
+                .original
+                .encode_utf16()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+                .as_ptr(),
+            1,
+            &mut sd,
+            null_mut(),
+        ))?;
+        let _sd = Local(sd);
+        let (mut present, mut defaulted, mut label) = (0, 0, null_mut());
+        check(GetSecurityDescriptorSacl(
+            sd,
+            &mut present,
+            &mut label,
+            &mut defaulted,
+        ))?;
+        copy_aces(label)?
+    };
+    WorkspaceGrant {
+        file,
+        identity,
+        journal,
+        path: record.path,
+        sid: record.sid,
+        original_label,
+        added_deny: record.added_deny,
+        users: 0,
+    }
+    .revoke()
+}
+pub fn recover_leases(home: &Path) {
+    let Ok(entries) = fs::read_dir(home.join("workspace-leases")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|x| x == "json") {
+            if let Err(e) = recover_one(home, p) {
+                eprintln!("无法回收工作区租约，保留日志供重试 {e}")
+            }
+        }
+    }
+}
+
+#[test]
+fn killed_owner() -> Result<()> {
+    if let Some(base) = std::env::var_os("MH_LEASE_TEST") {
+        let base = PathBuf::from(base);
+        let _lease = WorkspaceLease::acquire(
+            &base.join("work"),
+            &base.join("home"),
+            "S-1-5-21-1234-5678-9012-4567".into(),
+        )?;
+        fs::write(base.join("ready"), "")?;
+        std::thread::sleep(Duration::from_secs(15));
+        return Ok(());
+    }
+    assert!(!owner_dead(std::process::id()));
+    let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let home = base.join("home");
+    let work = base.join("work");
+    fs::create_dir_all(&home)?;
+    fs::create_dir(&work)?;
+    let snapshot = || -> Result<_> {
+        let (f, _) = open_grant(&work, &home, &work.canonicalize()?)?;
+        unsafe {
+            let mut sd = null_mut();
+            ensure!(
+                GetSecurityInfo(
+                    f.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    INFO,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut sd
+                ) == 0,
+                "snapshot"
+            );
+            let _sd = Local(sd);
+            let (mut present, mut defaulted, mut d, mut l) = (0, 0, null_mut(), null_mut());
+            check(GetSecurityDescriptorDacl(
+                sd,
+                &mut present,
+                &mut d,
+                &mut defaulted,
+            ))?;
+            check(GetSecurityDescriptorSacl(
+                sd,
+                &mut present,
+                &mut l,
+                &mut defaulted,
+            ))?;
+            Ok((copy_aces(d)?, copy_aces(l)?))
+        }
+    };
+    let before = snapshot()?;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .env("MH_LEASE_TEST", &base)
+        .args(["killed_owner", "--nocapture"])
+        .spawn()?;
+    for _ in 0..200 {
+        if base.join("ready").exists() || child.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    recover_leases(&home);
+    let during = snapshot()?;
+    child.kill()?;
+    child.wait()?;
+    recover_leases(&home);
+    assert_ne!(before, during);
+    assert_eq!(before, snapshot()?);
+    assert_eq!(fs::read_dir(home.join("workspace-leases"))?.count(), 0);
+    fs::remove_dir_all(base)?;
+    Ok(())
 }

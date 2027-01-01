@@ -1,4 +1,4 @@
-# Runtime flows in ModuHelm v0.5.0
+# Runtime flows in ModuHelm v0.6.0
 
 [简体中文](RUNTIME.md) · [Architecture](ARCHITECTURE.en.md) · [Security](SECURITY.en.md) · [Agent API](../AGENT-API.en.md) · [Plugins](../SDK/docs/PLUGIN-API.en.md)
 
@@ -33,6 +33,8 @@ The host initializes the main window and trusted child windows. The CLI requests
 
 See [startup](../src/service.rs), [viewer](../src/viewer.rs), [identities](../src/access.rs) and [routes](../src/routes.rs).
 
+One writer owns each home. An attached viewer reads instance, cursor and jobs from `GET /api/jobs?snapshot=1`, then resumes events after the cursor. Recheck records on repeated notifications and reload the snapshot after stream.gap or a new instance. Detach closes only the independent viewer. Closing the integrated window hides it in the tray. Presentation requests without a viewer return no_ui.
+
 ## 2. From input to result
 
 | Entry | Execution | Observable result |
@@ -42,7 +44,9 @@ See [startup](../src/service.rs), [viewer](../src/viewer.rs), [identities](../sr
 | External agent | CLI, MCP or HTTP reaches the relevant job or run endpoint | Read results using the job or run ID. Window arrangement stays with the frontend |
 | Compatible API | Some online requests use a direct upstream proxy with a stream lease | Job creation, conversation projection and context planning can differ from desktop calls |
 
-For supported chat jobs, `context::prepare_for` accounts for capacity, output reservation, safety margin, history, tools and images. Observed usage can calibrate prefix estimates under defined conditions. Unknown image costs remain unknown. Users can explicitly create and manage summary versions. Long-term retrieval on demand is planned.
+For supported chat jobs, `context::prepare_for` accounts for capacity, output reservation, safety margin, history, tools and images. Observed usage can calibrate prefix estimates under defined conditions. Unknown image costs remain unknown. Users can explicitly create and manage summary versions. With per-session consent, official-folded uses hierarchical extracts and bounded recall on the current branch. Core rechecks the authorization epoch, workspace and node revision before expanding references. Restored text remains subject to the budget. History stays intact. Estimated input excludes reserved output and the safety margin.
+
+Capability jobs pin provider generations. Service chains recheck grants at each step. External Harnesses request model calls through Core with approvals scoped to each run. Invalid declarative scheduling suggestions fall back to host policy with a recorded reason. Direct streams produce no recoverable job. Workbench batches follow background, confirmation or follow preferences. Check the presentation receipt.
 
 The scheduler tracks active models, streaming requests and reservations for selected jobs. Estimates depend on hardware observations and engine behavior. Force policies introduce exceptions. Memory exhaustion remains possible.
 
@@ -97,7 +101,7 @@ flowchart TD
 ```
 
 1. The built-in creator reads schemas, validates files and submits a proposal. The management client retrieves the proposal by ID and verifies its digest. Full permission permits direct installation. Creator proposals, network previews and local previews have different confirmation paths.
-2. Network installation consumes cached preview content. A development directory is read again at confirmation. Recheck enablement, trust, ordinary grants and workspace grants separately.
+2. All sources share a difference preview. A first network install consumes the one-shot snapshot. Remote replacements recheck downloaded bytes. Development updates recheck directory identity and contents. Match current and candidate digests. Separate download integrity, Ed25519 verification, key pinning and execution authority. Same-key updates can retain only existing grants still requested. Failure or restart during pending activation restores the previous snapshot with execution grants cleared.
 3. A page sends messages to the host, which matches the window and instance before forwarding allowed requests. External tools also recheck the plugin identity, authorization epoch and digest. Changes can invalidate eligibility during an existing run.
 4. A desktop widget and a detached panel follow separate paths. View handoff has a 32 KiB limit and a timeout. Persist important data separately. See [update behavior](SECURITY.en.md).
 

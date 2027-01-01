@@ -71,13 +71,36 @@ pub fn init(a: &App) -> Result<()> {
         if migrate_digest(&mut p)? {
             a.save("plugins", &p)?
         }
+        // A single SQLite row contains both versions. Never run an unacknowledged candidate on restart.
+        if p["pendingActivation"] == true {
+            p = updates::rollback(&p)?;
+            p["updateState"] = json!("recovered");
+            a.save("plugins", &p)?;
+        }
+        if publisher::check_record(&p).is_err() {
+            p["enabled"] = json!(false);
+            p["trust"] = Value::Null;
+            p["publisherPin"] = Value::Null;
+            p["publisher"] = json!({"status":"invalid"});
+            p["grants"] = json!([]);
+            p["workspaceGrants"] = Value::Null;
+            p["updateState"] = json!("invalidSignature");
+            a.save("plugins", &p)?;
+        }
         track(a, &p);
     }
     Ok(())
 }
 pub(super) fn record(b: Value, source: &str, old: Option<&Value>) -> Result<Value> {
     let digest = package::validate(&b)?;
-    let mut p = json!({"id":b["manifest"]["id"],"digest":digest,"source":source,"manifest":b["manifest"],"files":b["files"],"enabled":false,"grants":[],"trust":null,"store":uid(),"failures":0});
+    let publisher = publisher::verify(&b)?;
+    let mut p = json!({"publisher":publisher,"signature":b["signature"],"id":b["manifest"]["id"],"digest":digest,"source":source,"manifest":b["manifest"],"files":b["files"],"enabled":false,"grants":[],"trust":null,"store":uid(),"failures":0});
+    p["delivery"] = json!({"kind":if source=="development"{"local-dev"}else{"local"}});
+    if p["publisher"]["status"] == "verified" {
+        p["highestSigned"] = p["manifest"]["version"].clone()
+    } else if let Some(prev) = old {
+        p["highestSigned"] = prev["highestSigned"].clone()
+    }
     if let Some(prev) = old {
         p["origin"] = prev["origin"].clone();
         p["store"] = prev["store"].clone();
@@ -88,10 +111,10 @@ pub(super) fn record(b: Value, source: &str, old: Option<&Value>) -> Result<Valu
     Ok(p)
 }
 pub fn available(a: &App, p: &Value) -> bool {
-    !a.plugins.safe && p["enabled"] == true
+    !a.plugins.safe && p["enabled"] == true && p["publisher"]["status"] != "invalid"
 }
 pub fn public(a: &App, p: &Value, instances: &HashMap<String, Instance>) -> Value {
-    json!({"origin":updates::origin(p),"pendingActivation":p["pendingActivation"]==true,"id":p["id"],"manifest":p["manifest"],"source":p["source"],"digest":p["digest"],"trusted":access::trusted(p),"enabled":p["enabled"],"available":available(a,p),"active":instances.values().any(|i|i.plugin==p["id"]),"grants":p["grants"],"canRollback":p["previous"].is_object(),"failures":p["failures"]})
+    json!({"publisher":p["publisher"],"publisherTrusted":publisher::pinned(p),"updateState":p["updateState"],"delivery":p["delivery"],"origin":updates::origin(p),"pendingActivation":p["pendingActivation"]==true,"id":p["id"],"manifest":p["manifest"],"source":p["source"],"digest":p["digest"],"trusted":access::trusted(p),"enabled":p["enabled"],"available":available(a,p),"active":instances.values().any(|i|i.plugin==p["id"]),"grants":p["grants"],"canRollback":p["previous"].is_object(),"failures":p["failures"]})
 }
 pub fn invalidate(a: &App, id: &str, map: &mut HashMap<String, Instance>) {
     a.plugins.stats_cache.lock().unwrap().1.clear();
@@ -107,9 +130,9 @@ pub fn invalidate(a: &App, id: &str, map: &mut HashMap<String, Instance>) {
         .unwrap()
         .retain(|_, (_, i)| i.plugin != id);
     for label in labels {
-        bridge::close_label(a, &label);
+        viewer::surfaces::close_label(&label);
     }
-    bridge::close(a, id);
+    viewer::surfaces::close(id);
 }
 pub(super) fn save(
     a: &App,
@@ -158,9 +181,26 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
                 && r["reducedMotion"].is_boolean(),
             "无效主题"
         );
-        let x = json!({"themeId":theme,"reducedMotion":r["reducedMotion"]});
+        let mut x = json!({"themeId":theme,"reducedMotion":r["reducedMotion"]});
+        for key in ["--mh-font-sans", "--mh-font-mono"] {
+            if let Some(font) = r["fonts"][key].as_str() {
+                ensure!(
+                    font.len() <= 2048
+                        && !font.contains([';', '{', '}', '(', ')'])
+                        && !font.chars().any(char::is_control),
+                    "无效字体栈"
+                );
+                x["fonts"][key] = json!(font);
+            }
+        }
         *a.plugins.appearance.lock().unwrap() = x.clone();
-        bridge::notify(a, json!({"type":"mh:host-env","appearance":x}));
+        a.events.emit(
+            "host.appearance.changed",
+            "core",
+            &Value::Null,
+            &Value::Null,
+            json!({}),
+        );
         return Ok(x);
     }
     if action.starts_with("slots.") {
@@ -184,9 +224,21 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         let (b, pin) = if dev {
             package::directory(s(r, "directory"))?
         } else {
-            (r["bundle"].clone(), String::new())
+            let b = if let Some(text) = r["bundleText"].as_str() {
+                ensure!(r.get("bundle").is_none(), "包内容重复");
+                publisher::parse(text.as_bytes())?
+            } else {
+                r["bundle"].clone()
+            };
+            (b, String::new())
         };
-        let preview = package::preview(a, &b)?;
+        let mut preview = package::preview(a, &b)?;
+        if dev {
+            preview["origin"] = json!({"kind":"local-dev","url":r["directory"]})
+        }
+        if !dev {
+            preview["origin"] = json!({"kind":"local"})
+        }
         if action == "preview" {
             return Ok(preview);
         }
@@ -209,7 +261,8 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             record(b, if dev { "development" } else { "thirdParty" }, None)?
         };
         if let Some(origin) = r.get("origin") {
-            updates::configure(&mut p, origin)?
+            updates::configure(&mut p, origin)?;
+            p["delivery"] = p["origin"].clone();
         }
         if dev {
             p["directory"] = r["directory"].clone();
@@ -225,7 +278,7 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         ensure!(p["digest"] == r["digest"], "插件摘要已变化，请重新审核");
     }
     if action.starts_with("panel.") {
-        return bridge::panel(a, &p, r, &mut map);
+        return viewer::surfaces::panel(a, &p, r, &mut map);
     }
     match action {
         "env.get" => {
@@ -253,7 +306,13 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             ensure!(i.plugin == id && !i.fixed, "不能修改固定会话");
             i.session = bridge::session(a, r, false)?;
             if !i.window.is_empty() {
-                bridge::notify(a, json!({"type":"mh:statistics-changed"}));
+                a.events.emit(
+                    "plugin.binding.changed",
+                    &platform::reference("plugin", id),
+                    &Value::Null,
+                    &Value::Null,
+                    json!({}),
+                );
             }
             return Ok(json!({"ok":true}));
         }
@@ -274,24 +333,10 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
                 !a.plugins.safe && p["source"] == "development",
                 "仅允许开发实例"
             );
-            let (b, pin) = package::directory(s(&p, "directory"))?;
-            ensure!(
-                pin == p["pin"] && b["manifest"]["id"] == id,
-                "开发目录身份变化"
-            );
-            let mut next = record(b, "development", None)?;
-            if next["digest"] == p["digest"] {
-                next = p.clone()
-            }
-            for k in ["directory", "pin", "store", "enabled"] {
-                next[k] = p[k].clone()
-            }
-            return save(a, &next, "reload", &mut map);
+            return updates::inspect_directory(a, &p);
         }
-        "source.set" => {
-            updates::configure(&mut p, r)?;
-            p["pendingActivation"] = json!(false)
-        }
+        "publisher.trust" => publisher::change(&mut p, r)?,
+        "source.set" => updates::configure(&mut p, r)?,
         "activation.result" => return updates::activation(a, &mut p, r, &mut map),
         "settings.get" | "settings.set" | "settings.reset" => {
             return settings::apply(a, &p, action, settings::slot(r)?, r)
@@ -300,6 +345,10 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         "detail" => return package::detail(&p, s(r, "lang")),
         "enable" => {
             ensure!(!a.plugins.safe, "安全模式");
+            ensure!(
+                p["publisher"]["status"] != "invalid",
+                "存储的签名无效，请重新安装"
+            );
             p["enabled"] = json!(true);
             p["failures"] = json!(0);
         }
@@ -320,7 +369,7 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             return Ok(json!({"ok":true,"dataRetained":true}));
         }
         "activate" | "widget.open" | "widget.close" => {
-            let result = bridge::activate(a, &p, r, &mut map);
+            let result = viewer::surfaces::activate(a, &p, r, &mut map);
             if result.is_err()
                 && action == "activate"
                 && p["pendingActivation"] == true
@@ -369,39 +418,17 @@ pub async fn watch(a: App) {
                 {
                     continue;
                 }
-                let load = || -> Result<Value> {
-                    let (b, pin) = package::directory(s(&p, "directory"))?;
-                    ensure!(
-                        p["pin"] == pin && b["manifest"]["id"] == id,
-                        "开发目录身份变化"
-                    );
-                    let mut next = record(b, "development", None)?;
-                    for k in ["directory", "pin", "store", "enabled"] {
-                        next[k] = p[k].clone();
+                // Watching never authorizes changed bytes. Review and apply read the directory again.
+                match updates::inspect_directory(&app, &p) {
+                    Ok(v) if v["digest"] != p["digest"] => {
+                        log(&app, id, "info", "开发目录已变化，请在更新页预览");
+                        app.events.plugin(id, "reviewRequired");
                     }
-                    Ok(next)
-                };
-                let next = load().unwrap_or_else(|e| {
-                    log(&app, id, "error", &e.to_string());
-                    let mut v = p.clone();
-                    v["enabled"] = json!(false);
-                    v
-                });
-                if next["digest"] == p["digest"] && next["enabled"] == true {
-                    if let Some(stamp) = stamp {
-                        stamps.insert(key, stamp);
-                    }
-                    continue;
+                    Err(e) => log(&app, id, "error", &e.to_string()),
+                    _ => {}
                 }
-                let mut map = app.plugins.instances.lock().unwrap();
-                if app.get("plugins", id).ok().as_ref() == Some(&p) {
-                    if let Err(e) = save(&app, &next, "reload", &mut map) {
-                        log(&app, id, "error", &e.to_string())
-                    } else if let Some((_, sig)) = stamp {
-                        if let Some((_, g)) = app.plugins.watching.lock().unwrap().get(id) {
-                            stamps.insert(key, (g.clone(), sig));
-                        }
-                    }
+                if let Some(v) = stamp {
+                    stamps.insert(key, v);
                 }
             }
             stamps
@@ -457,7 +484,7 @@ pub async fn route(
     let r: Value = if data.is_empty() {
         json!({})
     } else {
-        serde_json::from_slice(&data)?
+        publisher::parse(&data)?
     };
 
     if !manager {

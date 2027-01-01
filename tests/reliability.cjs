@@ -29,7 +29,7 @@ const server=http.createServer(async(req,res)=>{
 let work
 server.listen(0,'127.0.0.1',async()=>{
 try{await start(async({dir,call,wait,pause})=>{
- work=path.join(dir,'test');fs.mkdirSync(work)
+ work=path.join(dir,'workspace','test');fs.mkdirSync(work,{recursive:true})
  fs.writeFileSync(path.join(work,'fixture.txt'),Array.from({length:40},(_,i)=>String(i)).join('\n'))
  const model=(await call('/api/models',{name:'Fixture',base:'http://127.0.0.1:'+server.address().port+'/v1',remote:'fixture'})).id
  const runs='/api/harness/runs',send=(prompt,extra={})=>call(runs,{session:prompt,prompt,model,mode:'agent',permission:{mode:'directory',directories:[work]},...extra})
@@ -54,12 +54,14 @@ try{await start(async({dir,call,wait,pause})=>{
     assert.equal(tools(r)[0].output.exitCode,exit);assert(!r.sandboxDenials?.length)
   }
   fs.mkdirSync(path.join(work,'sub'))
-  const command="Set-Content -LiteralPath '"+path.join(dir,'denied.txt')+"' -Value blocked"
+  const command="Set-Content -LiteralPath '"+path.join(dir,'denied.txt')+"' -Value blocked; Write-Output 'tail'"
   const escalation={command,escalate_to:'full',reason:'验证目录'}
   const check=await run('cwd',[terminal({command,cwd:'sub'}),terminal(escalation),terminal({...escalation,cwd:'./sub/.'})])
   const retry=await until(check.id,r=>r.state==='waiting_approval')
   const ap=(await call('/api/harness/approvals/'+retry.pendingApproval)).approval
-  assert.equal(ap.partialEffectsPossible,true)
+  assert.equal(ap.scope,'terminal:full:set-content')
+  assert.equal(tools(retry)[0].output.partialFailure,true)
+  assert.equal(tools(retry)[0].output.permissionDenied,true)
   await call('/api/harness/approvals/'+retry.pendingApproval,{decision:'deny'})
   const pending=await until(check.id,r=>(r.state==='waiting_approval'&&r.pendingApproval!==retry.pendingApproval)||r.state==='paused')
   assert.equal(tools(pending)[1].status,'denied')

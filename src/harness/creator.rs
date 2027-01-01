@@ -38,7 +38,7 @@ pub(super) fn specs() -> Vec<Value> {
         ),
         tool_spec(
             "plugin_dev_reload",
-            "Reload a registered development plugin",
+            "Preview changed development files for review in the plugin center",
             id.clone(),
             vec!["id"],
         ),

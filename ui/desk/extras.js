@@ -75,7 +75,8 @@ function other7(a,raw,i,x,e,w){
   case 'presetCommit':{
    const title=x.closest('.preset7').querySelector('input').value.trim()
    if(!title)return say('请填写预设名称'),true
-   S.profiles.push({title,mode:modeOf(entry(raw)),opts:Object.entries(S.opts).filter(([a])=>a.startsWith(raw+'_')).map(([a,b])=>[a.slice(raw.length),b])})
+   const row=entry(raw),svc=services[row.model],layers=svc?pcLayers(row,svc):null
+   S.profiles.push({title,mode:modeOf(row),target:layers?.target,userPreset:{...layers?.userPreset,...layers?.sessionOverride},opts:Object.entries(S.opts).filter(([a])=>a.startsWith(raw+'_')).map(([a,b])=>[a.slice(raw.length),b])})
    save();params();say('已保存会话预设');break
   }
   case 'restoreView7':{

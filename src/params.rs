@@ -245,7 +245,7 @@ pub fn schema() -> Value {
     json!({"schemaVersion":"1.0","appVersion":env!("CARGO_PKG_VERSION"),"scopes":["load","generation","context","modality"],"evidence":["verified","engine-declared","manual","unsupported","unknown"],"params":list})
 }
 
-/// Merge parameters declared by registered engine/adapter manifests.
+/// Legacy unscoped discovery projection only. Execution never consumes this list.
 pub fn with_declared(a: &App, mut schema: Value) -> Value {
     let mut params = schema["params"].as_array().cloned().unwrap_or_default();
     let builtin: std::collections::HashSet<String> = params
@@ -281,8 +281,11 @@ pub fn with_declared(a: &App, mut schema: Value) -> Value {
             x["declaredBy"] = eng["id"].clone();
             x["source"] = json!(source);
             // Same key in both manifests: the engine manifest overrides the adapter entry.
-            // Keep a single row and make its provenance explicit.
-            if let Some(&i) = declared_index.get(key.as_str()) {
+            // Preserve distinct engine rows even for legacy discovery.
+            if let Some(&i) = declared_index
+                .get(key.as_str())
+                .filter(|&&i| params[i]["source"] == "adapter" && source == "engine")
+            {
                 params[i] = x;
             } else {
                 declared_index.insert(key.clone(), params.len());
@@ -309,7 +312,7 @@ pub fn validate(schema: &Value, values: &Value) -> Value {
         let key = s(&d, "key");
         let path = d["path"].as_str().unwrap_or(key);
         let Some(v) = (if map.is_some() {
-            lookup(values, path)
+            values.get(key).or_else(|| lookup(values, path))
         } else {
             None
         }) else {
@@ -326,7 +329,8 @@ pub fn validate(schema: &Value, values: &Value) -> Value {
             "enum" => d["options"]
                 .as_array()
                 .is_some_and(|o| o.iter().any(|x| x == v)),
-            "string" | "string_list" => v.is_string() || v.is_array(),
+            "string" => v.is_string(),
+            "string_list" => v.is_string() || v.is_array(),
             _ => true,
         };
         if let Some(x) = v.as_f64() {
@@ -342,4 +346,97 @@ pub fn validate(schema: &Value, values: &Value) -> Value {
         }
     }
     json!({"valid":errors.is_empty(),"errors":errors,"checked":schema["params"].as_array().map_or(0,|x|x.len())})
+}
+
+pub fn resolve(target: &Value, defs: &[Value], defaults: &Value, layers: &Value) -> Result<Value> {
+    let mut params = vec![];
+    let mut values = json!({});
+    let mut keys = std::collections::HashSet::new();
+    for def in defs {
+        let key = def["key"].as_str().context("缺少参数键")?.to_owned();
+        ensure!(keys.insert(key.clone()), "重复参数 {key}");
+        let mut d = def.clone();
+        let phase = match d["appliesAt"].as_str().unwrap_or(s(&d, "scope")) {
+            "startup" | "start" => "startup",
+            "load" => "load",
+            "generation" => "generation",
+            "context" => "context",
+            _ => "request",
+        };
+        d["appliesAt"] = json!(phase);
+        d["requiresReload"] =
+            json!(matches!(phase, "load" | "startup") || def["requiresReload"] == true);
+        if d["evidence"].is_null() {
+            d["evidence"] = json!("engine-declared")
+        }
+        let mut chain = vec![];
+        for (source, value) in [
+            ("engineDefault", &def["default"]),
+            ("modelDefault", &defaults[&key]),
+            ("userPreset", &layers["userPreset"][&key]),
+            ("sessionOverride", &layers["sessionOverride"][&key]),
+            ("requestOverride", &layers["requestOverride"][&key]),
+        ] {
+            if !value.is_null() {
+                chain.push(json!({"source":source,"value":value}));
+            }
+        }
+        let last = chain
+            .pop()
+            .unwrap_or(json!({"source":"unset","value":null}));
+        d["source"] = last["source"].clone();
+        d["effective"] = last["value"].clone();
+        d["overridden"] = json!(chain);
+        d["status"] = json!("unknown");
+        if !d["effective"].is_null() {
+            values[&key] = d["effective"].clone();
+        }
+        params.push(d);
+    }
+    for layer in ["userPreset", "sessionOverride", "requestOverride"] {
+        if let Some(v) = layers.get(layer) {
+            for key in v.as_object().context("参数层必须是对象")?.keys() {
+                ensure!(keys.contains(key), "当前目标未声明参数 {key}");
+            }
+        }
+    }
+    let check = validate(&json!({"params":params}), &values);
+    ensure!(check["valid"] == true, "{}", check["errors"][0]["message"]);
+    Ok(json!({"target":target,"params":params,"values":values}))
+}
+pub fn scoped(a: &App, req: &Value) -> Result<Value> {
+    let m = a.model(s(req, "model"))?;
+    let target = runtime::parameter_target(&m);
+    if let Some(t) = req.get("target") {
+        ensure!(*t == target, "模型绑定已变更，请重新打开参数中心")
+    }
+    let mut defs = schema()["params"].as_array().unwrap().clone();
+    if let Ok(e) = a.engine(s(&m, "engineId")) {
+        let mf = &e["manifest"];
+        let adapter = a.get("adapters", s(mf, "id")).unwrap_or_default();
+        for src in [mf, &adapter] {
+            for p in src["parameters"].as_array().into_iter().flatten() {
+                if !defs.iter().any(|d| d["key"] == p["key"]) {
+                    let mut d = p.clone();
+                    d["declaredBy"] = e["id"].clone();
+                    defs.push(d);
+                }
+            }
+        }
+    }
+    resolve(&target, &defs, &m["parameterDefaults"], req)
+}
+
+#[test]
+fn precedence() -> Result<()> {
+    let defs = json!([{"key":"n","type":"number","min":0,"max":1,"default":1},{"key":"flag","type":"boolean","default":true},{"key":"text","type":"string"}]);
+    let r = resolve(
+        &json!({}),
+        defs.as_array().unwrap(),
+        &json!({"n":0.8}),
+        &json!({"userPreset":{"n":0.6},"sessionOverride":{"n":0.5,"flag":false,"text":""},"requestOverride":{"n":0}}),
+    )?;
+    assert_eq!(r["values"], json!({"flag":false,"text":"","n":0}));
+    assert_eq!(r["params"][0]["overridden"].as_array().unwrap().len(), 4);
+    Ok(())
 }

@@ -4,9 +4,8 @@ pub(crate) use crate::{
     local as files, managed as process, native as notifications, security as credentials,
     security as ipc, wsandbox as sandbox,
 };
-pub type WindowSlot = std::sync::Mutex<Option<tauri::WebviewWindow>>;
-pub fn has_window(a: &App) -> bool {
-    a.window.lock().unwrap().is_some()
+pub fn has_window() -> bool {
+    viewer::main_window().is_some()
 }
 pub fn monitor(rt: &tokio::runtime::Runtime, a: &App) {
     rt.spawn(hardware::monitor(a.clone()));
@@ -64,7 +63,8 @@ fn capabilities(a: &App) -> Value {
         host_id: HOST,
         roots: vec![reference("root", "managed")],
     };
-    json!({"host":host,"workspace":workspace,"files":"local","credentials":"host-only","ipc":"named-pipe","process":"job-object","sandbox":{"token":"write-restricted-low","appContainer":false,"networkIsolated":false,"readIsolated":false},"notifications":has_window(a),"clipboard":"file-drop","windows":has_window(a),"hardware":["system","gpu"],"remoteDevices":false,"concurrentTools":true,"extensions":{"schemaVersion":1,"packageVersions":[1,2],"safeMode":a.plugins.safe,"ui":["panel","web"],"desktopWidgets":has_window(a)&&!a.plugins.safe,"transports":["jsonrpc-stdio","mcp-stdio"]}})
+    let display = viewer::display_pid(a).is_some();
+    json!({"host":host,"workspace":workspace,"files":"local","credentials":"host-only","ipc":"named-pipe","process":"job-object","sandbox":{"token":"write-restricted-low","appContainer":false,"networkIsolated":false,"readIsolated":false},"notifications":display,"clipboard":if display {"file-drop"}else{"unavailable"},"picker":display,"windows":display,"attached":display && !has_window(),"hardware":["system","gpu"],"remoteDevices":false,"concurrentTools":true,"extensions":{"schemaVersion":1,"packageVersions":[1,2],"safeMode":a.plugins.safe,"ui":["panel","web"],"desktopWidgets":has_window()&&!a.plugins.safe,"transports":["jsonrpc-stdio","mcp-stdio"]}})
 }
 #[test]
 fn opaque_references() {
@@ -84,10 +84,18 @@ pub fn discovery(a: &App) -> Value {
     let agent: Value = serde_json::from_str(include_str!("../SDK/schema/actions.v1.json"))
         .expect("embedded action catalog");
     let mut info = json!({"platform":platform::capabilities(a),"appVersion":env!("CARGO_PKG_VERSION"),"agent":agent,"version":3,"jobs":["chat","benchmark","load","synth","asr","design","reference","audio","timeline"],"policies":["queue","force","ask"],"api":["POST /api/clients","GET /api/identity","GET /api/resources/{kind}/{id}","GET /api/events","GET/POST /api/plugins","POST /api/bridge","POST /api/plugin-dev/create","POST /api/plugin-dev/preview","POST /api/plugin-dev/package","GET /api/state","GET/POST /api/providers","GET /api/capabilities","GET /api/hardware","GET /api/engines","POST /api/engines","POST /api/engines/forget","POST /api/engines/discover","GET /api/sdk","GET /api/sdk/schema.json","GET/POST /api/context/versions","POST /api/context/policy","POST /api/context/plan","POST /api/context/summarize","GET /api/instances","POST /api/instances","GET /api/params/schema","POST /api/params/validate","GET /api/adapters","POST /api/adapters","GET /api/status","GET /api/timeline","POST /api/timeline","POST /api/metadata","POST /api/window","POST /api/attachments","POST /api/local-file","POST /api/notify","POST /api/settings","POST /api/models","POST /api/models/order","POST /api/models/recycle","POST /api/models/delete-plan","POST /api/models/delete","POST /api/forget","POST /api/reveal","POST /api/unload","GET /api/jobs","POST /api/jobs","GET /api/jobs/{id}","GET /api/jobs/{id}/log","POST /api/jobs/{id}/cancel","POST /api/jobs/{id}/retry","GET /api/voices/{id}","GET /api/files/{id}/{name}","POST /api/folder/{id}","POST /api/picker","POST /api/ready","POST /api/show","POST /api/exit","GET /v1/models","POST /v1/chat/completions"]});
+    info["agent"]["capabilityActions"] =
+        serde_json::from_str(include_str!("../SDK/schema/capability-actions.v1.json")).unwrap();
     let routes = info["agent"]["actions"]
         .as_array()
         .unwrap()
         .iter()
+        .chain(
+            info["agent"]["capabilityActions"]
+                .as_array()
+                .unwrap()
+                .iter(),
+        )
         .flat_map(|x| [x.get("endpoint"), x.get("messageEndpoint")])
         .flatten()
         .cloned()

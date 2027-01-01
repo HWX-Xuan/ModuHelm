@@ -52,7 +52,7 @@ button:disabled,.modelMenu button:disabled{opacity:.42;cursor:not-allowed}
 .perfBlock strong{font-size:16px;font-variant-numeric:tabular-nums}
 .module.monitor[data-style=trend] .perfActivity+.perfTip{z-index:5}
 .module.monitor.monitorRoom[data-style=trend] .stat5 canvas{height:clamp(135px,21vh,390px);max-height:none}
-@media (max-width:1050px){#top .right [data-a=feedback],#top .right [data-a=full]{display:none}}
+@media (max-width:1050px){#top .right [data-a=full]{display:none}}
 @media (max-width:900px){#top .brand b,#top .command6,#top .right [data-a=zen],#top .brand .divider{display:none}}
 
 /* v0.3.1 session insights */
@@ -579,3 +579,36 @@ body.still .effortFill,body.still .effortThumb,body.still .effortDotBtn i{transi
 .turnEditAttach:hover{background:var(--lighter);color:var(--ink)}
 .turnEditAttach svg{width:15px;height:15px}
 .turnEditBar button.mini{min-height:30px;padding:0 12px;border-radius:7px;font-size:13px}
+
+.capDesk{display:grid;gap:12px;overflow-wrap:anywhere;font-size:14px;line-height:1.55}
+.capDesk select,.capDesk .capText{max-width:100%;min-width:0}
+.capDesk .capText{width:100%;min-height:108px;padding:12px;font:16px/1.7 var(--ui);resize:vertical}
+.capDesk .capColumns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
+.capColumns section,.capEdits{min-width:0;overflow:auto}
+.capDesk pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto;font:13px/1.55 var(--mono)}
+.capDesk .capPreview{font:16px/1.7 var(--ui)}
+.capDesk div.capEdit{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.capEdit,.capDesk td{border-bottom:1px solid var(--line);padding:4px;overflow-wrap:anywhere}
+.capDesk .capEdit button{min-height:28px;padding:3px 8px;font-size:13px;white-space:nowrap}
+.capDesk .capActions{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.capDesk td:last-child{width:116px;min-width:64px}
+.capEdits summary{padding:8px 4px;color:var(--muted)}
+[data-hf-search]{color:var(--accent);text-underline-offset:3px;overflow-wrap:anywhere}
+[data-hf-search]:hover{background:var(--active)}
+[data-hf-search]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#localFields>.row{margin:12px 0}
+#localFields label,#httpFields label{display:grid;gap:8px;margin-bottom:8px}
+.capDesk ins{color:var(--ok)}.capDesk del{color:var(--muted)}.capDesk .warn{color:var(--warn)}
+.capDesk :focus-visible,.pcRow :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.capDesk button{min-height:32px}.capDesk summary{cursor:pointer}
+
+.pcRow{flex-wrap:wrap}.pcInfo{min-width:min(210px,100%);overflow-wrap:anywhere}
+.pcInfo small,.pcInfo summary{font-size:13px;line-height:20px}.pcInfo b{font-size:14px}
+.pcInput{max-width:100%;display:grid;gap:4px}.pcRow[hidden]{display:none}
+.capDesk table{min-width:410px}.capDesk table th{text-align:left}
+
+.win7[data-win=settings]>.paneConfirm .verifyList p:first-child{color:var(--warn,var(--amber,#f3b071));font-weight:600}
+.win7[data-win=settings]>.paneConfirm .verifyList p{overflow-wrap:anywhere}
+.nativeRisk:not([hidden]){display:block;color:var(--warn,var(--amber,#f3b071));background:var(--raised);border-left:3px solid;padding:8px 12px;margin:8px 0;font:500 14px/22px var(--ui);overflow-wrap:anywhere}
+#deskFollow{width:124px;padding:4px;font-size:13px}
+.deskPrompt{position:fixed;right:12px;bottom:48px;z-index:9900;max-width:95vw;padding:12px;flex-wrap:wrap;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:7px}

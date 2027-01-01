@@ -4,7 +4,9 @@
 const { start } = require('../helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-start(async ({ call, wait, dir, pause }) => {
+(async()=>{
+const [port]=await require('../ports.cjs')(1);
+await start(async ({ call, wait, dir, pause }) => {
   const fixture = path.resolve('tests/fixtures/hosted-json.cjs');
   const weights = path.join(dir, 'weights'); fs.mkdirSync(weights, { recursive: true });
   const modelPath = path.join(weights, 'qwen-basalt-fixture.basalt'); fs.writeFileSync(modelPath, 'basalt-fixture');
@@ -12,9 +14,11 @@ start(async ({ call, wait, dir, pause }) => {
   const manifest = { id: 'basalt-fixture', name: 'Basalt Fixture', version: '1.0.0', kind: 'chat', hosting: 'hosted', protocol: 'http',
     command: [process.execPath, fixture, '--port', '{port}', '--config', cfgPath], parameters: [] };
   const eg = await call('/api/engines', { name: 'Basalt Fixture', adapter: 'declarative', manifest });
-  const model = await call('/api/models', { name: 'Basalt Fixture Model', path: modelPath, kind: 'chat', engineId: eg.engine.id });
-  assert(Number(model.port) >= 18101);
-  const original = { version: 2, models: [{ model: model.path, alias: model.id, gpu: 0, kv: 'int8', 'max-context': 8192, vision: 'dynamic' }], server: { port: 8080 } };
+  const allocated = await call('/api/models',{name:'Port allocation',path:modelPath,kind:'chat',engineId:eg.engine.id});
+  assert(Number(allocated.port) >= 18101);
+  const model = await call('/api/models', { id:'preassigned-basalt', name: 'Basalt Fixture Model', path: modelPath, kind: 'chat', engineId: eg.engine.id });
+  assert.equal(Number(model.port),port);
+  const original = { version: 2, models: [{ model: model.path, alias: model.id, gpu: 0, kv: 'int8', 'max-context': 8192, vision: 'dynamic' }], server: { port } };
   fs.writeFileSync(cfgPath, JSON.stringify(original, null, 2) + '\n');
   let st = await call('/api/state'); let mm = st.models.find(x => x.id === model.id);
   assert.equal(mm.basaltContext, 8192, 'reads the real Basalt config, not a shadow default');
@@ -52,4 +56,14 @@ start(async ({ call, wait, dir, pause }) => {
   await pause(250);
   fs.writeFileSync(path.resolve('artifacts/v0.4.2/probe-basalt.json'), JSON.stringify({ model: model.id, original: 8192, applied: 262144, backup: path.basename(bak), contextCapacity: 262144, backedUpOriginal: true }, null, 2));
   console.log('PASS probe-basalt');
+}, '--serve', dir => {
+  // Registration assigns the first free port. Load a preassigned model so the test server uses a random port.
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(dir,'console.sqlite'));
+  try {
+    db.exec('CREATE TABLE records(bucket TEXT,id TEXT,value TEXT,PRIMARY KEY(bucket,id))');
+    const m={id:'preassigned-basalt',source:'file',kind:'chat',port,custom:true};
+    db.prepare('INSERT INTO records VALUES(?,?,?)').run('models',m.id,JSON.stringify(m));
+  } finally { db.close(); }
+  return {};
 });
+})();

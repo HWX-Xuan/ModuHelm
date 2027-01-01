@@ -374,7 +374,9 @@ pub(super) fn validate_args(name: &str, args: &Value) -> Result<()> {
         "transcribe_file" => {
             require_str(args, "file")?;
         }
-        "list_models" | "list_instances" => {}
+        "list_models" | "list_instances" | "capability_list" => {}
+        "capability_invoke" | "capability_resolve" | "capability_job" | "capability_cancel"
+        | "capability_read" => ensure!(args["body"].is_object(), "缺少 body"),
         "load_toolset" => {
             ensure!(
                 toolset_info(&require_str(args, "name")?).is_some(),
@@ -499,6 +501,8 @@ pub(super) fn decision(run: &Value, name: &str, args: &Value) -> Decision {
         "list_dir" | "search_files" | "read_file" | "read_image" => {
             mode != "custom" || custom["read"] == true
         }
+        "capability_list" | "capability_invoke" | "capability_resolve" | "capability_job"
+        | "capability_cancel" | "capability_read" | "workbench" => mode == "full",
         "list_models" | "list_tasks" | "list_instances" => true,
         "load_toolset" => toolset_allowed(run, &s(args, "name")),
         "preview_write" | "write_file" | "edit_file" => match mode {

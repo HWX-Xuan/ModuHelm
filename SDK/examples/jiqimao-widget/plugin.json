@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "jiqimao-widget",
   "name": "极其猫桌面挂件",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "permissions": [
     "data.read",
     "data.write",

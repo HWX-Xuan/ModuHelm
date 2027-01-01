@@ -57,7 +57,7 @@ impl Errors {
         }
     }
     // Closed SDK object definitions. Cross-field and encoding rules are checked separately.
-    fn shape(&mut self, schemas: &Value, rule: &Value, v: &Value, path: &str) {
+    pub(crate) fn shape(&mut self, schemas: &Value, rule: &Value, v: &Value, path: &str) {
         if let Some(name) = rule["$ref"].as_str() {
             return self.shape(schemas, &schemas[name], v, path);
         }
@@ -145,6 +145,15 @@ pub fn diagnostics(b: &Value) -> Vec<Value> {
     let schemas = schema();
     e.shape(&schemas, &schemas["bundle.v2.json"], b, "$");
     let m = &b["manifest"];
+    if publisher::version(&m["version"]).is_err() {
+        e.issue(
+            "INVALID_PLUGIN_VERSION",
+            "$.manifest.version",
+            "三段 ASCII 十进制数字，总长不超过 32，不支持预发布后缀",
+            kind(&m["version"]),
+            json!([]),
+        )
+    }
     slots::validate(m, &mut e);
     settings::validate(&m["settingsSchema"], &mut e);
     let c = &m["contributions"];
@@ -267,6 +276,17 @@ pub fn diagnostics(b: &Value) -> Vec<Value> {
         "<=8 MiB decoded",
         &b["files"],
     );
+    if e.0.is_empty() {
+        if let Err(err) = publisher::verify(b) {
+            e.issue(
+                "INVALID_SIGNATURE",
+                "$.signature",
+                &format!("Ed25519 验签失败，请停止安装 ({err})"),
+                "invalid",
+                json!([]),
+            );
+        }
+    }
     e.0
 }
 pub fn validate(b: &Value) -> Result<String> {
@@ -349,7 +369,7 @@ fn collect(
             .to_str()
             .context("invalid unicode")?
             .replace('\\', "/");
-        if !probe && name == "plugin.json" {
+        if !probe && matches!(name.as_str(), "plugin.json" | "plugin.signature.json") {
             continue;
         }
         *count += 1;
@@ -405,11 +425,16 @@ fn scan(raw: &str, probe: bool) -> Result<(Value, String)> {
         return Ok((files, id));
     }
     let raw = read_file(&p.join("plugin.json"), 131072)?;
-    let m: Value = serde_json::from_slice(raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw))?;
+    let m: Value = publisher::parse(raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw))?;
     let mut files = json!({});
     let mut left = MAX_PACKAGE;
     collect(p, p, &mut files, &mut left, &mut 0, false)?;
-    Ok((json!({"manifest":m,"files":files}), id))
+    let mut bundle = json!({"manifest":m,"files":files});
+    let sidecar = p.join("plugin.signature.json");
+    if sidecar.try_exists()? {
+        bundle["signature"] = publisher::parse(&read_file(&sidecar, 4096)?)?;
+    }
+    Ok((bundle, id))
 }
 pub fn template(id: &str, name: &str) -> Value {
     json!({"manifest":{"id":id,"name":name,"version":"1.0.0","schemaVersion":1,"permissions":[],"contributions":{"panel":{"title":name,"text":"Hello, ModuHelm"},"widget":true}},"files":{}})
@@ -418,14 +443,7 @@ pub fn preview(a: &App, b: &Value) -> Result<Value> {
     let digest = validate(b)?;
     let m = &b["manifest"];
     let old = a.get("plugins", s(m, "id"))?;
-    let prev = old["manifest"]["permissions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let next = m["permissions"].as_array().unwrap();
-    Ok(
-        json!({"manifest":m,"digest":digest,"installed":old.is_object(),"currentDigest":old["digest"],"needsConfirmation":old.is_object()&&old["digest"]!=digest,"added":next.iter().filter(|v|!prev.contains(v)).collect::<Vec<_>>(),"removed":prev.iter().filter(|v|!next.contains(v)).collect::<Vec<_>>(),"resetsAuthorization":old.is_object()&&old["digest"]!=digest}),
-    )
+    updates::prepare(b, &old, digest)
 }
 #[test]
 fn strict_envelope() {

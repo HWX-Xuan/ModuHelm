@@ -103,8 +103,8 @@ jiqimao-widget/
 
 input 接受插件 ID、owner/repo、owner/repo@ref、https://github.com/owner/repo、HTTPS 直链或 Windows 本地绝对目录。GitHub 映射到 raw.githubusercontent.com/{owner}/{repo}/{ref}/plugin.bundle.json，默认 main，ref 为单段字母数字、点、下划线或连字符。本地目录复用 develop，确认时重新读目录并比较摘要。
 
-预览保存在进程内，10 分钟有效，最多 16 份、合计约 48 MiB。网络安装不会重新下载。列表点击安装时一并传 sourceId 和已展示的 sha256，切换镜像时保留原预期摘要。verified 仅表示预期文件摘要匹配。安装后根据用户明确选择依次 trust、grant、enable。授权与启用均独立，不可因 publisher 字符串或官方来源自动勾选。隐私权限使用 workspace.grant。Agent 的 full 本地直装和 directory/custom 提案策略保持原样。
+预览保存在进程内，10 分钟有效，最多 16 份、合计约 48 MiB。首次网络安装使用缓存快照，网络更新会复读并比较下载字节摘要。列表点击安装时一并传 sourceId 和已展示的 sha256，切换镜像时保留原预期摘要。verified 仅表示预期文件摘要匹配。安装后根据用户明确选择依次 trust、grant、enable。授权与启用均独立，不可因 publisher 字符串或官方来源自动勾选。隐私权限使用 workspace.grant。Agent 的 full 本地直装和 directory/custom 提案策略保持原样。
 
-origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest 和明确 confirm。两条更新路径以及自动、手动回滚均禁用插件，重新授权和信任。详见[来源更新](LIFECYCLE.md#来源更新)。重新选择目录不会偷偷改变已有更新来源。
+origin.kind 为 registry、github 或 url，origin.url 指向更新端。registry 另外记录 sourceId、registryUrl、bundleUrl、updateUrl。source 保持 thirdParty 以复用既有更新机制，官方目录徽章取自宿主认可的目录条目，不能相信自报 publisher 或 origin.kind。update.check 读取当前已绑定来源，update.apply 传 currentDigest、digest、downloadSha256，按需加 confirm=true。同一受信公钥只继承仍在请求范围内的有效授权，新增权限与数据格式变化先确认。其他发布者或缺签仅可手动更新并清权，验签失败拒绝。回滚停用并清空执行授权。详见[来源更新](LIFECYCLE.md#来源更新)。重新选择目录不会偷偷改变已有更新来源。
 
 隔离测试设置 MODUHELM_PLUGIN_TEST_LOOPBACK=1，MODUHELM_PLUGIN_REGISTRY 和 MODUHELM_PLUGIN_MIRROR 可覆盖为 HTTP 127.0.0.1 或 [::1]。这个开关仅影响插件下载器，测试中所有公网下载在 DNS 前拒绝。正常运行不要设置。tests/remote.cjs 自动提供这些设置。

@@ -174,15 +174,10 @@ fn balloon(owner: &MessageWindow, r: &Value) -> Result<Balloon> {
     );
     Ok(icon)
 }
-pub async fn notify(a: &App, r: &Value) -> Result<Value> {
+pub async fn notify(base: &str, r: &Value) -> Result<Value> {
     validate_notification(r)?;
-    let win = a
-        .window
-        .lock()
-        .unwrap()
-        .clone()
-        .context("通知需要桌面窗口")?;
-    let base = a.base.clone();
+    let win = viewer::main_window().context("通知需要桌面窗口")?;
+    let base = base.to_owned();
     let payload = json!({"sessionId":r["sessionId"]});
     let request = json!({"title":r["title"],"summary":r["summary"]});
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);

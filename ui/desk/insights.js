@@ -64,20 +64,66 @@ function insightMetrics(r){
  const speed=s.avgSpeed!=null&&isFinite(s.avgSpeed)&&s.avgSpeed>0?fmtSpeed(s.avgSpeed):'';
  return {s,t,c,rate,cap,used,pct,speed};
 }
+const providerStatus=new Map()
+async function refreshProvider(session){
+ if(!window.__mhAdmin)return
+ const state=providerStatus.get(session)||{}
+ if(state.pending||Date.now()-state.at<4000)return
+ providerStatus.set(session,state)
+ state.pending=true
+ try{
+  const data=await api('harness/providers',{action:'list',session})
+  const changed=JSON.stringify(data)!==JSON.stringify(state.data)
+  state.data=data
+  const bar=refs[session]?.querySelector('.composeTelemetry')
+  if(changed&&bar&&entry(session))bar.innerHTML=insightEntries(entry(session))
+ }catch{}finally{state.at=Date.now();state.pending=false}
+}
+setInterval(()=>{if(!document.hidden)for(const id of Object.keys(refs))if(entry(id))refreshProvider(id)},5000)
+function providerMenu(anchor,session){
+ const status=providerStatus.get(session),data=status?.data
+ if(!data)return
+ const options=data.providers.map(d=>'<option value="'+esc(d.id)+'">'+esc(d.id==='official-harness'?'官方执行器':d.id)+'</option>').join('')
+ if(!dropdown('insight-provider',anchor,'<b>执行器切换与能力说明</b><label>本会话<select id="pickProvider">'+options+'</select></label><p class="icFoot"></p><strong class="nativeRisk" hidden></strong><button class="box" id="bindProvider">切换执行器</button>','执行器切换与能力说明'))return
+ const select=layer.querySelector('#pickProvider'),button=layer.querySelector('#bindProvider'),hint=layer.querySelector('p')
+ select.value=data.bound
+ select.onchange=()=>{
+  const d=data.providers.find(x=>x.id===select.value)
+  hint.textContent=!d?'绑定已失效，请重新选择。':(d.id==='official-harness'?'官方工具调用，中断后需检查。':'外部执行器，支持单次模型调用与检查点恢复。')+'支持审批、取消和执行轨迹。切换对下次运行生效。'
+  const warning=layer.querySelector('.nativeRisk')
+  warning.hidden=!d||d.id==='official-harness'
+  warning.textContent=data.nativeWarning
+  button.disabled=!d
+ }
+ select.onchange()
+ button.onclick=async()=>{
+  const d=data.providers.find(x=>x.id===select.value)
+  button.disabled=true
+  try{
+   await api('harness/providers',{action:'bind',session,id:d.id,generation:d.generation})
+   if(button.isConnected)close()
+   status.at=0;await refreshProvider(session);say('已切换执行器')
+  }catch(e){button.disabled=false;say(e.message)}
+ }
+ locateQuick()
+}
 function insightEntries(r){
  const m=insightMetrics(r),s=m.s,t=m.t,rate=m.rate,pct=m.pct;
 // Agent/预设的轮、步与 Token 来自真实运行步骤；普通聊天继续用引擎任务记录。
 const stepsCount=s.modelSteps;
 const stats=`<b>${nfmt(s.chat)} 轮 ${nfmt(stepsCount)} 步</b>${m.speed?`<span class="tmSub">· ${m.speed}</span>`:''}`;
  const tokens=`<b>${t.jobsWithPrompt||t.jobsWithCompletion||t.jobs?(t.partial?'≥':'')+fmtShort(t.total)+' tok':'Token 未知'}</b><span class="tmSub">${rate==null?'缓存命中未知':`缓存命中 ${rate.toFixed(1).replace(/\.0$/,'')}%`}</span>`;
- const context=`<i class="tmRing${pct==null?' unknown':''}" style="--pct:${Math.min(100,pct??0)}"></i><span>上下文 ${pct==null?'—':pct+'%'}</span>`;
+ const context=`<i class="tmRing${pct==null?' unknown':''}" style="--pct:${Math.min(100,pct??0)}"></i><span data-engine="${esc(m.c?.engine?.id||'')}">${m.c?.engine?(m.c.engine.id==='official-default'?'默认':m.c.engine.id==='official-folded'?'折叠':'插件')+' · ~'+nfmt(m.c.afterTokens)+' tok · 保留 '+(m.c.fragments||[]).filter(x=>x.decision==='kept'&&x.index!=null).length:'上下文 '+(pct==null?'—':pct+'%')}</span>`;
  const chips=[];
  if(s.modelSteps>0)chips.push(['stats','会话统计',stats]);
  if(t.jobs>0)chips.push(['tokens','Token 用量',tokens]);
  if(m.c&&m.used>0)chips.push(['context','上下文管理',context]);
+ refreshProvider(r.id)
+ const data=providerStatus.get(r.id)?.data,provider=data?.bound
+ if(provider&&(provider!=='official-harness'||data.providers.length>1))chips.unshift(['provider','执行器切换与能力说明','<span data-harness="'+esc(provider)+'">'+esc(provider==='official-harness'?'官方执行器':provider)+'</span>'])
  return chips.map(([k,label,body])=>{
   const active=Object.keys(refs).some(id=>kind(id)===k&&(S.owners[id]===r.id||(!S.bindings[id]&&kind(id)===k)));
-  return `<button class="insightChip metric${active?' sel':''}" data-a="insight:${k}" title="查看当前会话的${label}" aria-haspopup="dialog">${k==='stats'?I('ChartNoAxesCombined'):k==='tokens'?I('Database'):''}${body}</button>`;
+  return `<button class="insightChip metric${active?' sel':''}" data-a="insight:${k}" title="查看当前会话的${label}" aria-haspopup="dialog">${k==='provider'?I('Workflow'):k==='stats'?I('ChartNoAxesCombined'):k==='tokens'?I('Database'):''}${body}</button>`;
  }).join('');
 }
 function fmtDurMs(ms){
@@ -110,6 +156,15 @@ function insightCardHead(k,title,main){
 function icRow(label,val,dot=''){
  return `<div class="icRow">${dot?`<span class="icDot" style="background:${dot}"></span>`:''}<span class="icLabel">${label}</span><b class="icVal">${val}</b></div>`;
 }
+const fragmentLabels={
+ recall:'召回内容','fts5-phrase':'匹配历史短语','hierarchical-extract':'按层级提取摘要',system:'系统指令',history:'历史消息',current:'本次提问',tools:'工具定义',template:'消息模板',toolResult:'工具结果',image:'图片',summary:'历史摘要',
+ kept:'保留',compressed:'压缩',folded:'折叠',dropped:'移除',removed:'移除',
+ 'within-budget':'预算足够','request-overhead':'请求必需开销','latest-request':'保留最新提问',instruction:'保留指令',
+ 'oldest-complete-turn':'优先移除最早的完整对话','tool-head-tail':'仅留工具结果首尾','media-budget':'控制媒体用量',
+ 'blocked-over-budget':'超出预算，未发送','history-or-media-limit':'历史或媒体达到上限','vision-tile-budget':'控制图片分块用量',
+ 'original-image':'保留原图','tool-output-prune':'精简工具输出','old-image-offload':'卸载旧图','rule-fallback':'使用规则摘要'
+}
+const fragmentLabel=v=>Object.hasOwn(fragmentLabels,v)?fragmentLabels[v]:String(v).endsWith('-summary')?'复用已有摘要':'其他'
 function insightCardHTML(sid,k){
  const r=entry(sid);
  if(!r)return '<div class="insightCardEmpty">选择一个会话查看。</div>';
@@ -146,8 +201,10 @@ function insightCardHTML(sid,k){
  const colors={system:"#c5c9d2",tools:"#b58cff",messages:"#58a6ff",images:"#64d2a2",reserve:"#f0b86b"};
  const src=({active:'运行实例加载参数',configured:'引擎配置',load:'请求加载参数',provider:'云端模型配置',manual:'手动设置容量','engine-declared':'引擎声明容量',unknown:'容量未知'})[c.capacitySource]||'容量来源未知';
  return `${insightCardHead('context',`上下文已用预算 <b>${pct==null?'未知':pct+'%'}</b>`,right)}
+  <p class="icFoot">${c.over?'未发送 · 输入估算':'实际发送估算'} ${c.afterTokens==null?'未知':nfmt(c.afterTokens)+' tok'} · 输出预留 ${nfmt(c.reserveOutput||0)} · 安全余量 ${nfmt(c.safetyMargin||0)}${c.reportedInput!=null?'<br>总预算按上报输入 '+nfmt(c.reportedInput)+' 计算':''}</p>
   <div class="icBar${cls}"><i style="width:${pct==null?0:Math.min(100,Math.max(pct>0?2:0,pct))}%"></i></div>
   <div class="icRows">${rows.map(([label,v,dot])=>icRow(label,v>0?`~${nfmt(v)}`:'0',colors[dot])).join('')}</div>
+  <details><summary>高级诊断 · 片段与裁剪理由</summary>${(c.fragments||[]).map(x=>'<p>'+fragmentLabel(x.kind)+' · '+fragmentLabel(x.decision)+' · '+(x.tokens==null?'未知':nfmt(x.tokens)+' tok')+' · '+fragmentLabel(x.reason)+'</p>').join('')}</details>
   <p class="icFoot">${unknown?unknown+" 张图片用量未知，未计入估算。":""}${contextFacts(l)}<br>${c.estimated?'预请求估算（~）· ':''}${src}${c.trimmed?` · 已压缩 ${c.removedTurns} 轮`:''}</p>`;
 }
 function insightShell(id,body){
@@ -326,6 +383,7 @@ function insightAct(a,raw,i,x,e){
   if(!sid)return true;
   if(quickAnchor===x&&popup==='insight-'+k){close();return true}
   insightCardSession=sid;
+  if(k==='provider'){providerMenu(x,sid);return true}
   const label=({stats:'会话统计',tokens:'Token 用量',context:'上下文管理'})[k]||'会话信息';
   if(!dropdown('insight-'+k,x,insightCardHTML(sid,k),label))return true;
   layer.firstElementChild?.classList.add('insightCard','insight-'+k);
@@ -355,32 +413,63 @@ function insightAct(a,raw,i,x,e){
 }
 
 // v0.3.1 Phase 1 GUI: searchable, provenance-aware parameter center built from the shared schema.
-let paramCenterSchema=null;
-function pcOptions(d,curVal){const opts=d.options||[];return `<option value="">默认（省略）</option>`+opts.map(o=>`<option value="${esc(typeof o==='string'?o:JSON.stringify(o))}" ${String(curVal)===String(o)?'selected':''}>${esc(String(o))}</option>`).join('')}
-function pcRow(d,val){const t=d.type;let input='';
- if(t==='enum')input=`<select data-pc-key="${esc(d.key)}" data-pc-type="enum">${pcOptions(d,val)}</select>`;
- else if(t==='boolean')input=`<label class="row"><input type="checkbox" data-pc-key="${esc(d.key)}" data-pc-type="boolean" ${val===true?'checked':''}><span>${val===true?'启用':'默认/关闭'}</span></label>`;
- else input=`<input data-pc-key="${esc(d.key)}" data-pc-type="${esc(t)}" type="${['integer','number'].includes(t)?'number':'text'}" ${['integer','number'].includes(t)?`step="${t==='integer'?1:'any'}"`:''} value="${val==null?'':esc(val)}" placeholder="${d.default==null?'未设置':'默认 '+esc(d.default)}" ${d.min!=null?'min="'+d.min+'"':''} ${d.max!=null?'max="'+d.max+'"':''}>`;
- const ev=({verified:'已验证', 'engine-declared':'引擎声明', manual:'手动', unverified:'未验证'})[d.evidence]||d.evidence||'未标注';
- return `<div class="pcRow" data-pc-search="${esc((d.key+' '+d.label+' '+(d.group||'')+' '+(d.description||'')+' '+(d.declaredBy||'')).toLowerCase())}"><div class="pcInfo"><b>${esc(d.label||d.key)}</b><small>${esc(d.key)} · ${esc(d.group||'其他')} · ${esc(d.scope||'generation')}${d.default!=null?' · 默认 '+esc(d.default):''}${d.min!=null||d.max!=null?` · ${d.min??'−∞'}…${d.max??'+∞'}`:''}</small><div class="row wrap"><span class="chip ${d.evidence==='verified'?'ok':''}">${ev}</span>${d.declaredBy?`<span class="chip">${esc(d.declaredBy)}</span>`:''}${d.requiresReload?'<span class="chip warn">需重载</span>':''}</div>${d.description?`<p class="insightNote">${esc(d.description)}</p>`:''}</div><div class="pcInput">${input}</div></div>`
+function pcTarget(m){
+ const operation=({tts:'synth',asr:'asr'})[m.kind]||'chat'
+ return {contractMajor:'moduhelm.'+operation+'@1',provider:m.engineId||m.providerId||'builtin',model:m.id,operation}
 }
-async function openParamCenter(){try{let r;try{r=await api('params/schema')}catch(e){return say('无法读取参数定义 · '+e.message)}paramCenterSchema=r;
- const sid=cur()?.id||'',m=cur()?.model||modelCenterModel();const vals=S.schemaOpts||{};const groups=[...new Set(paramCenterSchema.params.map(x=>x.group||'其他'))];
- const html=`<p class="insightNote">统一来自 /api/params/schema（版本 ${esc(paramCenterSchema.schemaVersion||'1.0')}）。显示来源、状态、范围与是否需要重载；空值不发送。</p><div class="row"><input id="pcSearch" placeholder="搜索参数、别名、引擎或说明…" style="flex:1"><button class="mini box" data-a="pcClear">${'清空本会话覆盖'}</button></div><div id="pcList" class="pcList">${groups.map(g=>`<h4>${esc(g)}</h4>`+paramCenterSchema.params.filter(x=>(x.group||'其他')===g).map(d=>pcRow(d,vals[sid+'/'+d.key])).join('')).join('')}</div><div class="row between pcFoot"><span id="pcMsg" class="insightNote">${esc(name(m))} · 仅保存本会话覆盖；加载/上下文项按各自范围应用。</span><button class="box primary mini" data-a="pcApply">校验并应用</button></div>`;
- const w=window7('paramcenter','可控参数中心',html,'paramcenter');w._pcSession=sid;setTimeout(()=>{const s=w.querySelector('#pcSearch');if(s)s.oninput=()=>{const q=s.value.trim().toLowerCase();w.querySelectorAll('.pcRow').forEach(r=>r.hidden=!!q&&!r.dataset.pcSearch.includes(q))}},0)
- }catch(e){say('参数中心打开失败 · '+e.message)}}
-function modelCenterModel(){return cur()?.model||''}
-async function applyParamCenter(w){const sid=w._pcSession||cur()?.id||'';const vals={};const types={};w.querySelectorAll('[data-pc-key]').forEach(el=>{types[el.dataset.pcKey]=el.dataset.pcType;if(el.type==='checkbox'){if(el.checked)vals[el.dataset.pcKey]=true;}else if(String(el.value).trim()!==''){const v=el.value,ty=el.dataset.pcType;vals[el.dataset.pcKey]=['integer','number'].includes(ty)?Number(v):(ty==='boolean'?v==='true':v)}});
-const msg=w.querySelector('#pcMsg');try{const r=await api('params/validate',{values:vals});if(!r.valid){if(msg){msg.textContent='校验失败：'+r.errors.map(e=>e.message).join('；');msg.style.color='var(--warn)'}return}
-  S.schemaOpts=S.schemaOpts||{};for(const d of (paramCenterSchema?.params||[]))delete S.schemaOpts[sid+'/'+d.key];for(const [k,v] of Object.entries(vals))S.schemaOpts[sid+'/'+k]=v;
-  const ctx={};if(vals.context_policy!=null)ctx.policy=vals.context_policy;if(vals.context_limit!=null&&vals.context_limit!=='')ctx.limit=Number(vals.context_limit);if(vals.reserve_output!=null&&vals.reserve_output!=='')ctx.reserveOutput=Number(vals.reserve_output);
-  if(Object.keys(ctx).length)await api('context/policy',{scope:'session',session:sid,...ctx});
-  save();end7(w);render();say('参数已校验并应用 · 下一条请求生效');}
- catch(e){if(msg){msg.textContent='应用失败 · '+e.message;msg.style.color='var(--warn)'}}
+function pcKey(sid,t){return JSON.stringify([sid,t.contractMajor,t.provider,t.model,t.operation])}
+function pcLayers(r,m){
+ const target=pcTarget(m),key=pcKey(r?.id||'',target)
+ return {target,userPreset:S.scopedPresets?.[key]||{},sessionOverride:S.scopedParams?.[key]||{}}
+}
+function pcRow(d,vals){
+ const key=esc(d.key),val=vals[d.key],num=['integer','number'].includes(d.type)
+ const attr=' data-pc-key="'+key+'" data-pc-type="'+esc(d.type)+'" aria-label="'+key+'"'
+ const choices=d.type==='boolean'?[true,false]:d.options
+ const input=choices?'<select'+attr+'><option value="">继承默认</option>'+choices.map(v=>'<option value="'+esc(String(v))+'" '+(String(v)===String(val)?'selected':'')+'>'+esc(String(v))+'</option>').join('')+'</select>':
+ '<input'+attr+' type="'+(num?'number':'text')+'" step="'+(d.type==='integer'?1:'any')+'" value="'+esc(String(val??''))+'" placeholder="继承默认" '+(val!=null?'data-set="1"':'')+'>'
+ const source=({engineDefault:'引擎默认',modelDefault:'模型默认',userPreset:'用户预设',sessionOverride:'会话覆盖',requestOverride:'单次覆盖',unset:'未设置'})[d.source]
+ const ev=({verified:'已验证','engine-declared':'引擎声明',manual:'手动'})[d.evidence]||'未知'
+ return '<div class="pcRow" data-pc-search="'+esc([d.key,d.label,d.group,d.description,d.declaredBy].join(' ').toLowerCase())+'"><div class="pcInfo"><b>'+esc(d.label||d.key)+'</b><small>'+key+' · '+esc(d.appliesAt)+' · '+ev+(d.requiresReload?' · 需重载':'')+' · '+esc(String(d.min??'−∞'))+' … '+esc(String(d.max??'+∞'))+'</small><details><summary>为什么是这个值 · '+source+' '+(d.effective==null?'':esc(JSON.stringify(d.effective)))+'</summary><small>'+esc(d.description||'')+' 生效状态 · '+esc(({unknown:'未知',submitted:'已提交',accepted:'已接受',verified:'已验证'})[d.status]||'未知')+' · '+esc(JSON.stringify(d.overridden))+'</small></details></div><div class="pcInput">'+input+'<button class="box mini" data-reset>恢复默认</button></div></div>'
+}
+async function openParamCenter(r=cur()){
+ const m=services[r?.model]
+ if(!m)return say('请先选择模型')
+ const layers=pcLayers(r,m),key=pcKey(r.id,layers.target)
+ try{
+  const schema=await api('params/resolve',{model:m.id,...layers})
+  const html='<p class="insightNote">'+esc(m.name)+' · '+esc(m.id)+' · '+esc(layers.target.provider)+' · 本会话</p><div class="row"><button class="mini box" id="pcFolds">上下文历史</button><input id="pcSearch" placeholder="搜索参数" style="flex:1"><button class="mini box" data-a="pcClear">清空此目标覆盖</button></div><div class="pcList" id="pcList">'+schema.params.map(d=>pcRow(d,layers.sessionOverride)).join('')+'</div><div class="row between pcFoot"><span id="pcMsg" role="status">执行前仅显示解析结果</span><button class="box primary mini" data-a="pcApply">校验并应用</button></div>'
+  prefSizes.paramcenter=[640,610]
+  const w=window7('paramcenter','可控参数中心',html,'paramcenter',true)
+  w._pc={key,layers}
+  w.querySelector('#pcFolds').onclick=()=>openFoldHistory(r.id)
+  w.querySelector('#pcSearch').oninput=e=>w.querySelectorAll('.pcRow').forEach(row=>row.hidden=!row.dataset.pcSearch.includes(e.target.value.trim().toLowerCase()))
+  for(const el of w.querySelectorAll('[data-pc-key]')){
+   el.oninput=()=>el.dataset.set='1'
+   el.parentNode.querySelector('[data-reset]').onclick=()=>{el.value='';delete el.dataset.set;el.focus()}
+  }
+ }catch(e){say('参数中心打开失败 · '+e.message)}
+}
+function pcRead(w){
+ const vals=Object.create(null)
+ for(const el of w.querySelectorAll('[data-pc-key]')){
+  const {pcType:t,pcKey:k,set}=el.dataset
+  if(el.value===''&&!(el.type==='text'&&set))continue
+  vals[k]=['integer','number'].includes(t)?Number(el.value):t==='boolean'?el.value==='true':el.value
+ }
+ return vals
+}
+async function applyParamCenter(w){
+ const {key,layers}=w._pc,vals=pcRead(w)
+ try{
+  await api('params/resolve',{model:layers.target.model,...layers,sessionOverride:vals})
+  ;(S.scopedParams??={})[key]=vals
+  save();end7(w);render();say('参数已保存 · 加载项需重载')
+ }catch(e){w.querySelector('#pcMsg').textContent='校验失败 · '+e.message}
 }
 if(typeof insightAct==='function'){const _oldInsightAct=insightAct;insightAct=function(a,raw,i,x,e){
- if(a==='paramCenter'){openParamCenter();return true}
- if(a==='pcClear'){const w=x.closest('.win7'),sid=w?._pcSession||cur()?.id||'';if(S.schemaOpts)for(const k of Object.keys(S.schemaOpts))if(k.startsWith(sid+'/'))delete S.schemaOpts[k];save();if(w)end7(w);say('已清空本会话的参数覆盖');return true}
+ if(a==='paramCenter'){openParamCenter(bound(x.closest('[data-panel]')?.dataset.panel)||cur());return true}
+ if(a==='pcClear'){const w=x.closest('.win7');if(S.scopedParams)delete S.scopedParams[w._pc.key];save();end7(w);say('已清空此目标覆盖');return true}
  if(a==='pcApply'){applyParamCenter(x.closest('.win7'));return true}
  return _oldInsightAct(a,raw,i,x,e)}}
 

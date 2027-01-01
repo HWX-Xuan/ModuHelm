@@ -1,6 +1,4 @@
-# External agent integration · ModuHelm v0.5.0
-
-> Stage A candidate for 0.5.1. The executable still reports 0.5.0. These changes do not apply to earlier 0.5.0 binaries.
+# External agent integration · ModuHelm v0.6.0
 
 [中文与完整历史参考](AGENT-API.md) · [Adapter SDK](SDK/START-HERE.md) · [Plugin guide](SDK/docs/PLUGIN-API.en.md) · [Security](docs/SECURITY.en.md) · [Runtime](docs/RUNTIME.en.md)
 
@@ -108,6 +106,37 @@ For plugin development follow the [English authoring guide](SDK/docs/PLUGIN-API.
 
 Session image directories add read access only for that session. Optional session_search.limit accepts integers 1–100 only. PowerShell partialFailure and permissionDenied are untrusted hints. Only a model request with escalate_to=full and a nonblank reason asks for one-time execution without read, write or network isolation. The host preserves stderr and never upgrades automatically. External workspaces temporarily receive a Low NW label. Low directories writable by Everyone remain a known exception outside the workspace.
 
-Check safeMode on GET /api/status or /api/state. Recovery preserves the serving Core mode. JSON responses including errors use no-store. For update.apply and direct update with added permissions, submit currentDigest, digest and confirm:true. Both paths reset enablement, trust and grants. Automatic and manual rollback also reset them.
+Check safeMode on GET /api/status or /api/state. Recovery preserves the serving Core mode. JSON responses including errors use no-store. Echo currentDigest, digest and downloadSha256 for update.apply. A verified pinned key can preserve existing in-scope grants. Other signers or unsigned bundles require manual confirmation and reset execution grants. Broken signatures block application. Rollback clears execution grants. See [publisher workflow](SDK/docs/PUBLISHING.en.md).
 
 Every POST under /api/harness/ requires the local bearer and X-ModuHelm-Management, including cancel, memory and preset changes. File exceptions in sessionReadFiles and sessionWriteFiles apply only to the exact canonical file. sessionDirectoryReads allows directory browsing and reading. None extend terminal ACLs. A deny decision may include a note for the model. Built-in tools cannot access the private home except for workspace and read-only images of the current session.
+
+## Management operations in v0.6.0
+
+These POST routes require both the local bearer and X-ModuHelm-Management. Generic CLI requests use the bearer alone. Named capability operations can acquire management authority. Registration and disable operations are excluded from MCP. The capabilities protocol remains at version 3.
+
+| Route | What to verify |
+|---|---|
+| `/api/recovery` | `{"action":"state"}` returns tasks, plugins, safeMode and bindings. Inspect capabilities, harness, context, scheduler and shell for provider IDs, session exceptions, generations, digests and fallback. Check actual availability. Get consent before plaintext export |
+| `/api/capability/list` | Check authorized, runnable, verified and generation before invoking |
+| `/api/harness/providers` | list, register, bind or disable. Bind by session and generation. Use official-harness to restore the default. External Harnesses and native capability providers require explicit trustNative consent and run unsandboxed with the user's privileges |
+| `/api/context/engine` and `/api/context/folds` | Check session consent before binding. Expansion checks branch and revision. Use official-default to reset |
+| `/api/scheduler`, `/api/templates` and `/api/services` | Inspect policy selection, template dependencies and effective service generations. Review user confirmation |
+
+Follow the [publishing contract](SDK/docs/PUBLISHING.en.md) for Ed25519 fingerprints, permission changes and rollback. Keep URL fragments, credentials and plaintext exports out of model context.
+
+## Local capability API
+
+Discover agent.capabilityActions and follow the [local capability and artifact guide](SDK/docs/CAPABILITIES.md). Check availability before use.
+
+## Workbench actions
+
+Use `node agent.cjs workbench request.json` or MCP `workbench`. Only `applied` with `presented` set to true confirms presentation. See [services and context protocols](SDK/docs/STAGE-DE.md).
+
+## Single writer and desktop reconnection
+
+One Core owns the write lock per MODUHELM_HOME, even across different ports. Start --serve first and launch normally with the same home and port to attach. The viewer never opens SQLite. The attached tray exit or a management POST /api/window with {"action":"detach"} exits only the independent viewer. The regular close button hides the window. Exiting the Core still requires idle resources.
+
+- GET /api/jobs?snapshot=1 returns instance, cursor and jobs with the same visibility as the regular jobs list. Query capability jobs separately. Resume GET /api/events?after= with the cursor. The cursor precedes the snapshot read, so treat events as repeatable invalidations. Refresh on stream.gap. Bootstrap again when GET /api/status reports a new instance.
+- Each management-only POST /api/workbench-ui heartbeat and receipt carries the current instance and client. An accepted action still requires checking its receipt for presentation. Pending commands do not transfer to a replacement viewer. An absent viewer or expired workbench heartbeat yields no_ui. POST /api/show returns {"ok":false,"status":"no_ui"} without a desktop.
+- GET /api/capabilities reports platform.windows, notifications, picker, clipboard and attached. Native desktop widgets and detached plugin panels require an integrated viewer with plugins enabled. Ordinary in-app panels can run in the attached desktop.
+- Managed POST /api/jobs requests have persistent records and explicit cancellation. Direct POST /v1/chat/completions streams hold the model busy and prevent shutdown while active. They create no recoverable job, history or separate billing record. Disconnecting cannot guarantee upstream cancellation or prevent charges.

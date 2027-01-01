@@ -1,10 +1,10 @@
-# 插件管理 API · ModuHelm v0.5.0
+# 插件管理 API · ModuHelm v0.6.0
 
 [English](PLUGIN-API.en.md) · 本接口面向可信本机宿主。清单接受整数 1 和 2，新增功能见 [v2 契约](BACKEND-V2.md)。实例、目录与凭据由 Core 管理。示例见 [hello-plugin](../examples/hello-plugin/plugin.json) 和 [local-tool](../examples/local-tool/tool.ps1)。
 
 ## 从便携包开始
 
-1. 先看 [v2 清单](../schema/plugin.v2.json)、[hello-plugin](../examples/hello-plugin/plugin.json) 与官方 **ModuHelm-UI 设计规范**（[基础规范](../../docs/ui/BASIC.md) · [推荐规范](../../docs/ui/RECOMMENDED.md) · [离线组件展厅](../../docs/ui/index.html)，也可通过 `POST /api/plugin-dev/schema` 或 `agent.cjs plugin_schema` 查询 `ui-design` / `ui-basic` / `ui-recommended` / `ui-kit` 主题）。阅读清单、示例和编写文件不需要管理令牌。
+1. 先看 [v2 清单](../schema/plugin.v2.json)、[hello-plugin](../examples/hello-plugin/plugin.json) 与官方 **ModuHelm-UI 设计规范**（[基础规范](../../docs/ui/BASIC.md) · [推荐规范](../../docs/ui/RECOMMENDED.md) · [样式库](../../docs/ui/moduhelm.css) · [离线组件展厅](../../docs/ui/index.html)，也可通过 `POST /api/plugin-dev/schema` 或 `agent.cjs plugin_schema` 查询 `ui-design` / `ui-basic` / `ui-recommended` / `ui-kit` 主题）。阅读清单、示例和编写文件不需要管理令牌。
 2. 可信客户端使用 [本机管理授权](../../AGENT-API.md#本机管理授权)。当前 `agent.cjs request` 不会为插件管理和开发接口自动附加管理头。CLI、MCP、SDK 可用 plugin_schema、plugin_validate、plugin_preview 和 plugin_propose。提案由可信界面确认。
 3. 校验和预览后核对摘要、权限与来源。用户可在扩展中心导入 JSON 包或打开开发目录。直接安装后分别读取信任、授权与启用状态，再检查 UI 或工具是否可用。
 4. 内置创造模式可提交安装提案。不要根据生成的文本自动确认提案。详见[创造与授权](BACKEND-V2.md#创造与授权)。
@@ -46,7 +46,10 @@ node tests/plugins.cjs --native
 |preview|bundle 或 directory|预览对象|
 |install|bundle、digest|新记录，默认禁用|
 |develop|directory、digest|本地开发记录，默认禁用|
-|update|id、bundle、digest，新增权限还需 currentDigest 和 confirm:true|新记录，禁用，保留上个快照|
+|publisher.trust|id、digest、fingerprint、trusted:true、confirm:true|核对完整公钥指纹后按安装固定，撤销用 trusted:false|
+|update|id、bundle、digest、currentDigest，按需 confirm:true|保留上个快照，检查 pendingActivation|
+|update.check、update.apply|检查传 id，应用回传 currentDigest、digest、网络源 downloadSha256，按需 confirm:true|预览或应用结果，变更后回读 get|
+|activation.result|id、digest、ok|确认激活或恢复上一快照|
 |trust|id、digest、trusted 布尔值|插件记录|
 |grant、revoke|id、digest、permissions 字符串数组|插件记录|
 |activate|id|instance、assetUrl、panel、pluginId|
@@ -54,6 +57,14 @@ node tests/plugins.cjs --native
 |widget.close|id、target，应用内还需 instance|ok|
 |tool.call|id、digest、arguments 对象|ok、result、executionClass、isolation|
 |uninstall|id|ok、dataRetained|
+
+## 发布与权限复核
+
+离线用 Node.js 22 运行 [publisher.cjs](../publisher.cjs)。详见[签名与更新协议](PUBLISHING.md)。版本只接受三段 ASCII 数字，总长不超过 32。开发目录签名旁文件为 plugin.signature.json。预览核对 publisher、publisherTrusted、requested、granted、added、removed、data、needsConfirmation 和 replay。首次固定公钥要独立核对指纹。传输摘要和发布者名称均不能授予信任。
+
+同一固定公钥只保留仍有效且仍被请求的授权。新增权限需先确认更新再单独授予。缺签或换钥需人工审查，替换后禁用并清权。坏签名和不可安全回退的数据变更会阻止更新。待激活时重启或验证失败恢复旧版，禁用并清空执行信任及普通、工作区授权。
+
+网页的 `mh:host-env` 传递宿主字体，见 [Bridge](UI-BRIDGE.md)。外壳受隔离且保留宿主恢复入口。声明式服务、上下文和调度配置受宿主约束。外部 Harness 与原生能力提供者需要独立 trustNative 确认，具有本机用户权限，无沙箱。
 
 ## 从样例创建安装包
 
@@ -69,6 +80,6 @@ await admin("plugins",{action:"install",bundle,digest:view.digest})
 await admin("plugins",{action:"enable",id:"example"})
 ```
 
-包仅接受 manifest、files。文件值为 UTF-8 文本或 base64 对象，大小与类型限制见 [v2 契约](BACKEND-V2.md)。目录使用 plugin.json 清单。JSON Schema 的相对引用由本地同目录文件解析，.invalid 标识不需要联网。
+包仅接受 manifest、files 与可选 signature。文件值为 UTF-8 文本或 base64 对象，大小与类型限制见 [v2 契约](BACKEND-V2.md)。目录使用 plugin.json 清单。JSON Schema 的相对引用由本地同目录文件解析，.invalid 标识不需要联网。
 
 继续阅读 [权限](PERMISSIONS.md)、[生命周期与工具协议](LIFECYCLE.md)、[Bridge](UI-BRIDGE.md) 和 [事件](EVENTS.md)。

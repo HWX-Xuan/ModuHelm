@@ -97,7 +97,7 @@ async function executeDraft(policy){
   const options={...policyFor(d.id),policy,...(m.port?{ctx:o.context,layers:o.layers,threads:o.threads,batch:o.batch,ubatch:o.physical,parallel:o.parallel,flash:o.flash,cacheK:o.cacheK,cacheV:o.cacheV,kv:o.kv,mmap:o.mmap,...(d.device!=='auto'&&d.profile!==2?{gpu:+d.device}:{})}:{})}
   if(!d.manage)d.source.model=d.id
   if(d.send)await send(d.source,options)
-  else {const j=await api('jobs',{kind:'load',model:m.id,...options});reconcile([j,...jobs.filter(t=>t.id!==j.id)])}
+  else {const j=await api('jobs',{kind:'load',model:m.id,parameterLayers:pcLayers(d.source||cur(),m),...options});reconcile([j,...jobs.filter(t=>t.id!==j.id)])}
   remember(d);end7(w);close();render();say('已提交 · 可在右下角查看任务')
  }finally{d.submitting=false}
 }

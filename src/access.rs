@@ -12,11 +12,9 @@ impl Principal {
         if h.get("origin").is_some_and(|v| v != a.base.as_str()) {
             return None;
         }
-        let key = h
-            .get("authorization")?
-            .to_str()
-            .ok()?
-            .strip_prefix("Bearer ")?;
+        let ("Bearer", key) = h.get("authorization")?.to_str().ok()?.split_once(' ')? else {
+            return None;
+        };
         if secret_matches(&a.token, key) {
             return Some(Self::Local {
                 manager: h

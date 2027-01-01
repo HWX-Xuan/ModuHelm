@@ -1,0 +1,133 @@
+body{margin:0}main{max-width:960px;margin:6vh auto;padding:24px}
+section{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:18px}
+h1{font-size:22px}h2{font-size:16px}output{overflow-wrap:anywhere}
+.spread{flex-wrap:wrap}
+#bindings{display:grid;gap:8px}
+.binding{display:grid;grid-template-columns:148px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.binding small{display:block;color:var(--muted);font:13px/20px var(--mono)}
+.binding a{color:var(--accent)}
+.nativeNotice{color:var(--warn);border-left:3px solid;padding:8px 12px;background:var(--raised)}
+@media(max-width:680px){.binding{grid-template-columns:minmax(0,1fr)}main{margin:0;padding:12px}}
+body.still *{transition:none!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<body class="mh still">
+<main class="col">
+<header class="spread"><div><p class="accent">ModuHelm</p><h1>宿主恢复</h1></div><div class="row"><button class="btn" id="refresh">刷新状态</button><button class="btn" id="back">返回工作台</button></div></header>
+<p class="muted" id="mode">正在连接本机管理通道…</p>
+<section class="col" id="overview"><h2>当前生效绑定总览</h2>
+<div class="nativeNotice" id="risk"></div>
+<div id="bindings"></div>
+<small class="muted">只读快照 · 按会话列出非默认选择。停用原生程序会影响使用它的任务，失效的执行器需手动切回官方。</small></section>
+<section class="col"><h2>受管任务</h2><div id="tasks" class="col"></div></section>
+<section class="col"><h2>插件授权</h2><p class="muted">撤销会清除插件信任、普通权限和工作区授权，并使当前实例失效。</p><div id="plugins" class="col"></div></section>
+<section class="col"><div class="spread"><h2>保留本机数据</h2><button id="export" class="btn">导出会话与产物</button></div>
+<p class="muted">导出包含所有分支的明文会话全文与产物副本，不含凭据库、数据库与授权。仅供数据保全，不是完整可执行环境备份。内容可能含敏感信息，请妥善保管。</p><output id="saved" class="ok"></output></section>
+<section class="spread" id="shell"><div><h2>默认工作台</h2><p id="selection" class="muted"></p></div><button class="btn primary" id="restore" disabled>禁用外壳并恢复官方工作台</button></section>
+<output role="status" id="status"></output>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const token=location.hash.slice(1)||sessionStorage.getItem('token')
+if(token)sessionStorage.setItem('token',token)
+history.replaceState(null,'',location.pathname)
+async function request(action,params={},route="recovery"){
+ const admin=await Promise.race([window.__mhAdmin,new Promise(ok=>setTimeout(ok,4000))])
+ if(!admin||!token)throw Error('请从桌面托盘选择宿主恢复，或使用 --recovery 启动。')
+ const res=await fetch('/api/'+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'X-ModuHelm-Management':admin,'Content-Type':'application/json'},body:JSON.stringify({action,...params})})
+ const v=await res.json()
+ if(!res.ok)throw Error(v.error?.message||'请求失败')
+ return v
+}
+function wire(btn,fn){
+ btn.onclick=async()=>{
+  btn.disabled=true
+  el('status').textContent=''
+  try{await fn()}catch(e){el('status').textContent=e.message}finally{btn.disabled=false}
+ }
+}
+function list(id,rows,label,verb,action){
+ const box=el(id)
+ box.textContent=rows.length?'':'当前无待处理项'
+ for(const item of rows){
+  const row=document.createElement('div'),btn=document.createElement('button')
+  row.className='spread'
+  row.textContent=label(item)
+  btn.className='btn'
+  btn.textContent=verb
+  btn.dataset.id=item.id
+  wire(btn,async()=>{
+   await request(action,item)
+   el('status').textContent=action==='stop'?'已请求停止，请刷新确认最终状态。':'已撤销授权 · '+item.id
+   await refresh()
+  })
+  row.append(btn)
+  box.append(row)
+ }
+}
+function showBindings({nativeWarning,capabilities,harness,context,scheduler,shell}){
+ const box=el('bindings')
+ box.replaceChildren()
+ el('risk').textContent='原生程序需单独确认 trustNative。'+nativeWarning
+ function row(label,level,id,detail,control){
+  const line=document.createElement('div'),title=document.createElement('div'),value=document.createElement('div')
+  line.className='binding'
+  title.textContent=label
+  value.textContent=id
+  for(const [parent,text] of [[title,level],[value,detail]]){
+   const small=document.createElement('small')
+   small.textContent=text
+   if(level==='原生同用户权限'&&parent===title)small.style.color='var(--warn)'
+   parent.append(small)
+  }
+  line.append(title,value)
+  if(control)line.append(control)
+  box.append(line)
+ }
+ function action(text,route,body){
+  const btn=document.createElement('button')
+  btn.className='btn'
+  btn.textContent=text
+  wire(btn,async()=>{
+   if(!confirm(text+' · '+(body.session||body.id||body.expected?.id)+'？'+(text==='停用'?'相关任务可能中断。':'')))return
+   await request(body.action,body,route)
+   await refresh()
+  })
+  return btn
+ }
+ const note=p=>p.active?'':'不可用 · '
+ const native='原生同用户权限'
+ if(!capabilities.length)row('能力提供者','原生程序','无已启用项','')
+ for(const p of capabilities)row('能力提供者',native,note(p)+p.provider+' · '+p.id,'代次 '+p.generation,action('停用','capability/disable',{id:p.id,generation:p.generation}))
+ row('Agent 执行器','宿主内置','official-harness','未单独绑定的会话')
+ for(const p of harness){
+  row('外部 Harness',native,note(p)+p.id,'代次 '+p.generation+(p.sessions.length?'':' · 未绑定'),p.enabled&&action('停用','harness/providers',{action:'disable',id:p.id,generation:p.generation}))
+  for(const session of p.sessions)row('会话执行器',native,note(p)+p.id,'会话 '+session,action('恢复官方','harness/providers',{action:'bind',session,id:'official-harness',expectedGeneration:p.generation}))
+ }
+ row('上下文引擎','宿主内置','official-default','未单独绑定的会话')
+ for(const p of context)row('上下文引擎',p.engine.subject?'声明式配置':'宿主内置',note(p)+p.engine.id,'会话 '+p.session+' · '+(p.engine.subject?.digest||'v1'),action('恢复默认','context/engine',{action:'bind',session:p.session,engine:'official-default',expected:p.engine}))
+ const policy=scheduler.selected
+ row('调度策略',policy&&!scheduler.fallback?'声明式配置':'宿主内置',scheduler.id,(scheduler.fallback?'已回退 · '+policy.id+' · ':'')+(policy?.digest||''),policy&&action('恢复默认','scheduler',{action:'default',expected:policy}))
+ const link=document.createElement('a')
+ link.href='#shell'
+ link.textContent='恢复入口'
+ row('日常工作台外壳',shell.active?'隔离插件':'宿主内置',shell.active?shell.selected.id:'官方工作台',(shell.selected&&!shell.active?'未加载 · '+shell.selected.id+' · ':'')+(shell.selected?.digest||''),shell.selected&&link)
+}
+async function refresh(){
+ const v=await request('state')
+ el('mode').textContent=(v.safeMode?'安全模式':'本机管理')+' · 本页独立运行，未加载第三方外壳'
+ showBindings(v.bindings)
+ list('tasks',v.tasks,t=>(t.kind==='run'?'Agent 运行':'作业')+' · '+t.id+' · '+t.state,'停止','stop')
+ list('plugins',v.plugins,p=>p.id+' · '+p.digest.slice(0,12),'撤销授权','revoke')
+ el('selection').textContent=v.selected?v.selected.id+(v.active?' · 已启用':' · 未加载'):'官方工作台'
+ el('restore').disabled=!v.selected
+ if(v.selected)wire(el('restore'),async()=>{await request('restore',{selected:v.selected});location.replace('/')})
+}
+wire(el('export'),async()=>{
+ const v=await request('export')
+ el('saved').textContent='已导出 '+v.sessions+' 个会话和 '+v.artifacts+' 份产物 · '+v.path
+})
+wire(el('refresh'),refresh)
+el('back').onclick=()=>location.replace('/')
+refresh().catch(e=>el('status').textContent=e.message)
+</script></body></html>

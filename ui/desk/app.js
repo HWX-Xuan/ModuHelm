@@ -12,7 +12,7 @@ function defaultSystemPromptFor(){return ''}
 const chapters=types.map(t=>['新建'+t+'会话'])
 const newRow=(title,t)=>({title,draft:'',model:defaults[t],msg:[]})
 const key='ModuHelm-desktop-02'
-const fresh=()=>({mode:0,tab:[0,0,0,0],history:chapters.map((l,i)=>l.map((v,n)=>newRow(v,i,n))),configs:{},opts:{},dual:false,guard:1,ram:5,vram:1,notes:[],memo:[],pins:{},defaultWorkspace:'',lastPresetId:''})
+const fresh=()=>({mode:0,tab:[0,0,0,0],history:chapters.map((l,i)=>l.map((v,n)=>newRow(v,i,n))),configs:{},opts:{},dual:false,guard:1,ram:5,vram:1,memo:[],pins:{},defaultWorkspace:'',lastPresetId:''})
 let S;try{S=JSON.parse(localStorage.getItem(key))}catch{}S=S||fresh()
 let live={},tasks=[],wait=[],deferred={},lib=true,right=true,popup='',search='',draftLoad=null,staged=null,previous='',timer
 let nativeSync=null,nativeApplying=false,nativeScrolling=false,nativeOut=new Map()
@@ -38,7 +38,7 @@ function nativeAdoptState(remote,from){
  finally{nativeApplying=false}
  try{localStorage.setItem(key,JSON.stringify(S,(k,v)=>k==='msg'?[]:k==='sending'?undefined:v))}catch{}
 }
-function save(){try{localStorage.setItem(key,JSON.stringify(S,(k,v)=>k==='msg'?[]:k==='sending'?undefined:v));syncTimeline();nativeBroadcast()}catch{say('浏览器未能保存草稿，请及时导出反馈')}}
+function save(){try{localStorage.setItem(key,JSON.stringify(S,(k,v)=>k==='msg'?[]:k==='sending'?undefined:v));syncTimeline();nativeBroadcast()}catch{say('浏览器未能保存草稿，请复制草稿后检查存储空间')}}
 function say(t){if(eventDoc.body&&!eventDoc.defaultView.closed)eventDoc.body.append(toast);$('toast').textContent=t;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2800)}
 function log(t){if(S.ui?.logs===false)return;S.memo.push(t);S.memo=S.memo.slice(-Number(S.ui.retention));save()}
 const fmt=x=>x.toFixed(1),sum=f=>Object.values(live).reduce((a,v)=>a+f(v),0)
@@ -80,28 +80,6 @@ ${jobs.map(t=>`<label class="row card"><input class="taskpick" type="checkbox" v
  <div class="row actions">${btn('close','返回','','box')+ (jobs.length?btn('defer:'+id,'等待完成后卸载','','box')+btn('stop:'+id,'全部取消并卸载','','danger'):btn('release:'+id,'解锁并卸载','','danger'))}</div>`)
 }
 function choose(i){S.data[root(i)]=Date.now();let t=models[i][2];close();if(!t.includes(S.mode)||!sessions().length){if(S.lock)return say('先解锁布局，再切换模态');openMode(t[0],true)}cur().model=i;search='';save();render()}
-const zones={models:'模型选择',loaded:'运行实例',load:'加载配置',warning:'资源提醒',hardware:'硬件明细',settings:'加载保护',tasks:'任务列表',busy:'卸载确认',top:'顶部模型栏',library:'会话历史',monitor:'资源图',params:'参数面板',main:'内容与输入',nav:'模态切换',foot:'状态栏'}
-let context=''
-function feedback(area){if(winMap.has('feedback')){front7(winMap.get('feedback'));return}
-context=types[S.mode]+' / '+(zones[current7?.dataset.local]||current7?.querySelector('h2')?.textContent||zones[popup]||zones[area]||'整体体验')+' / '+name(mid())
-dialog('feedback','记下这里的意见',`<div class="tip" id="where">${esc(context)}</div>
-<textarea id="idea" rows="3" placeholder="哪里不顺手？希望改成什么样？"></textarea>
-<div class="between"><small>也可按住 Alt 点击想改的位置</small>${btn('addNote','记录意见','Plus','primary')}</div>
-<h3>已记录 · ${S.notes.length}</h3>
-${S.notes.map((n,i)=>`<div class="card"><div class="between"><small class="blue">${esc(n.where)}</small>${ico('del:'+i,'Trash2','删除此条')}</div><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(n.text)}</div></div>`).join('')}
-<p>导出仅包含意见与布局偏好，不含输入内容、附件和模拟操作历史。把文件发回聊天即可。</p>
-<div class="row actions">${btn('export','导出反馈 .md','Download','box')}</div>`)
-winMap.get('feedback')?.querySelector('#idea').focus()
-}
-function note(){
-let text=$('idea').value.trim();if(!text)return false
-S.notes.push({where:context,text});save();return true
-}
-function download(){
-note()
-const md=['# ModuHelm 桌面版反馈 · 0.2','','资源保护和显示状态仅记录为体验时的设置，并非最终决定。','- 加载保护　'+guardNames[S.guard],'- 布局　'+S.viewName,'- 性能面板　'+panels('monitor').map(k=>styleNames[prefs(k).style]+' / '+prefs(k).device).join('、'),'- 面板　'+dock.panels.map(p=>label(p.id)).join('、'),'','## 操作意见',...S.notes.map((n,i)=>'### '+(i+1)+'. '+n.where+'\n'+n.text+'\n')].join('\n')
-let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',md],{type:'text/markdown;charset=utf-8'}));a.download='ModuHelm-交互反馈.md';a.click();end7(winMap.get('feedback'));setTimeout(()=>URL.revokeObjectURL(a.href),2000);close();chrome();say('已导出。意见仍保存在当前浏览器中。')
-}
 const DV=window['dockview-core']
 let dock,building=false,undoPile=[],recent=null,serialTimer,seq=0,saving=false
 const utilities={library:['会话记录','PanelLeft'],monitor:['性能管理器','Activity'],params:['参数','SlidersHorizontal'],jobs:['任务队列','ListChecks'],timeline:['时间线','ListVideo']}
@@ -524,7 +502,7 @@ ${S.views.map((v,i)=>`<div class="between item"><button class="grow" data-a="res
  dropdown('views',anchor?.isConnected?anchor:topAction('views'),html,'切换视图')
 }
 function guide(){
-dialog('guide','试试这三种动作',`<div class="card stack"><b>1　从一个会话开始</b><p>点击顶部「新建」打开配音或转写。左侧记录可直接拖到会话区，或拖到顶部提示区独立成窗。Shift + 单击记录可在右侧分屏。</p><b>2　把工具放到顺手的位置</b><p>单击底部资源条预览性能，可在预览中选择停靠，点击设备名查看详情，滑杆按钮可调整图表和硬件。拖动标签到边缘分屏，拖到中间合并。双击标签放大。右侧「···」可浮动、独立成窗或重新停靠。关闭面板不会取消任务。</p><b>3　把布局保存为视图</b><p>用顶部视图按钮切换到音频制作，拖动时间线，再点击保存。独立浏览器窗口关闭后回到原位置。</p></div><p>时间线按 M 标记，移动片段和裁剪边缘时自动吸附。按住 Shift 暂时绕过吸附。Alt + 单击可记录反馈。</p><div class="row actions">${btn('views','选择视图','PanelsTopLeft','primary')}</div>`)
+dialog('guide','试试这三种动作',`<div class="card stack"><b>1　从一个会话开始</b><p>点击顶部「新建」打开配音或转写。左侧记录可直接拖到会话区，或拖到顶部提示区独立成窗。Shift + 单击记录可在右侧分屏。</p><b>2　把工具放到顺手的位置</b><p>单击底部资源条预览性能，可在预览中选择停靠，点击设备名查看详情，滑杆按钮可调整图表和硬件。拖动标签到边缘分屏，拖到中间合并。双击标签放大。右侧「···」可浮动、独立成窗或重新停靠。关闭面板不会取消任务。</p><b>3　把布局保存为视图</b><p>用顶部视图按钮切换到音频制作，拖动时间线，再点击保存。独立浏览器窗口关闭后回到原位置。</p></div><p>时间线按 M 标记，移动片段和裁剪边缘时自动吸附。按住 Shift 暂时绕过吸附。</p><div class="row actions">${btn('views','选择视图','PanelsTopLeft','primary')}</div>`)
 }
 function actions(a,raw,i,x,event){
 switch (a) {
@@ -598,7 +576,7 @@ if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='s'){e.preventDefault();actions(
 if(e.target.id==='draft'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}
 })
 doc.addEventListener('click',async e=>{
-route(e);if(e.altKey&&popup!=='feedback'){e.preventDefault();const id=e.target.closest('[data-panel]')?.dataset.panel;return feedback(id?(entry(id)?'main':kind(id)):e.target.closest('#top,#foot')?.id)}
+route(e)
 if(e.target===$('layer'))return close()
 let x=e.target.closest('[data-a]');if(!x)return
 let [a,raw]=x.dataset.a.split(':'),i=Number(raw)
@@ -640,10 +618,8 @@ case 'config':config();break
 case 'proceed':proceed();break
 case 'force':executeDraft('force');break
 case 'enqueue':executeDraft('queue');break
-case 'feedback':feedback();break
-case 'addNote':if(note()){end7(winMap.get('feedback'));close();chrome();say('已记录，可继续体验或导出反馈')}else say('请先填写意见');break
-case 'del':{S.notes.splice(i,1);save();const w=x.closest('.win7');x.closest('.card').remove();w.querySelectorAll('[data-a^="del:"]').forEach((b,n)=>b.dataset.a='del:'+n);w.querySelector('h3').textContent='已记录 · '+S.notes.length;break}
-case 'export':download();break
+case 'nativeRegister':registerNative();break
+case 'hostRecovery':location.assign('/recovery');break
 case 'guide':guide();break
 
 }

@@ -124,7 +124,6 @@ pub fn apply(a: &App, p: &Value, action: &str, slot: &str, r: &Value) -> Result<
     if action != "settings.get" {
         ensure!(row.to_string().len() <= 524288, "settings quota exceeded");
         a.save("plugin_settings", &row)?;
-        bridge::notify(a, json!({"type":"mh:settings-changed"}));
         a.events.emit(
             "plugin.settings.changed",
             &platform::reference("plugin", id),

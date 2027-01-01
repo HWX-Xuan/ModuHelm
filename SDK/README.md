@@ -25,3 +25,9 @@ Persistent permission-checked tool runs are available at `/api/harness/*`; see [
 ## v0.4.1 context additions
 
 `POST /api/context/summarize` explicitly generates an editable AI summary version from older raw history via a selected chat model; `GET /api/context/versions?session=` inspects versions. Context admission now reports `imageBudget` and unified `policy`/`autoRules`/`imageTokenLimit` fields. See [START-HERE.md](START-HERE.md#9-agent-sessions-and-context-budget-v041) and [AGENT-API.md](../AGENT-API.md#v041-agent-会话与上下文预算).
+
+[服务、工作台与上下文协议 / Services, workbench and context](docs/STAGE-DE.md)
+
+[Harness 提供者](examples/harness/README.md) · [调度策略、工作台外壳与独立恢复](examples/recovery/README.md)
+
+[离线打包、签名与更新](docs/PUBLISHING.md) · [Offline signing and updates](docs/PUBLISHING.en.md)

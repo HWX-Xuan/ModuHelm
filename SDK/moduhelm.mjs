@@ -125,17 +125,17 @@ async function integrate(pkgPath) {
   report.ok = true; return report;
 }
 function usage() {
-  console.log(`ModuHelm SDK CLI\nUsage:\n  plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json>\n  discover\n  validate <adapter.json>\n  register <adapter.json> [--update]\n  rollback <adapterId>\n  engine <manifest.json> --name <name>\n  model --name <name> --path <file> --engine <id>   OR  --base <url> --remote <id>\n        [--external-key <key>]   (same key without id updates the existing model)\n  test --model <id> [--text ...] [--kind chat|asr|tts|design] [--no-load]\n  integrate <package.json>\n  version\nEnv: MODUHELM_HOME, MODUHELM_PORT, MODUHELM_BASE, MODUHELM_TOKEN`);
+  console.log(`ModuHelm SDK CLI\nUsage:\n  workbench <body.json>\n  capability_list | capability_<action> [body.json]\n  plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json>\n  discover\n  validate <adapter.json>\n  register <adapter.json> [--update]\n  rollback <adapterId>\n  engine <manifest.json> --name <name>\n  model --name <name> --path <file> --engine <id>   OR  --base <url> --remote <id>\n        [--external-key <key>]   (same key without id updates the existing model)\n  test --model <id> [--text ...] [--kind chat|asr|tts|design] [--no-load]\n  integrate <package.json>\n  version\nEnv: MODUHELM_HOME, MODUHELM_PORT, MODUHELM_BASE, MODUHELM_TOKEN`);
 }
 try {
   if (cmd === 'help' || flag('help', false)) usage();
-  else if (['plugin_schema','plugin_validate','plugin_preview','plugin_propose'].includes(cmd)) {
+  else if (cmd==='workbench'||cmd.startsWith('capability_') || ['plugin_schema','plugin_validate','plugin_preview','plugin_propose'].includes(cmd)) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(base) || process.env.MODUHELM_TOKEN)
       throw Error('Plugin authoring requires a local home and loopback Core. Custom tokens cannot acquire management authority.');
     process.env.MODUHELM_PORT=new URL(base).port;
     if (!process.env.MODUHELM_PORT) throw Error('Explicit non-default port required');
     const {default:bridge}=await import('../agent.cjs');
-    console.log(JSON.stringify(await bridge.pluginAction(cmd,argv[1]?readJson(argv[1]):{}),null,2));
+    console.log(JSON.stringify(await (cmd==='workbench'||cmd.startsWith('capability_')?bridge.capabilityAction:bridge.pluginAction)(cmd,argv[1]?readJson(argv[1]):{}),null,2));
   }
   else if (cmd === 'version' || cmd === '--version') console.log((await call('GET', '/api/sdk')).appVersion || (await call('GET', '/api/state')).version);
   else if (cmd === 'discover') { const [state, schema, ad, inst, sdk] = await Promise.all([call('GET', '/api/state'), call('GET', '/api/params/schema'), call('GET', '/api/adapters'), call('GET', '/api/instances'), call('GET', '/api/sdk')]); console.log(JSON.stringify({ state, schema, adapters: ad, instances: inst, sdk }, null, 2)); }

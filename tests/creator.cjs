@@ -89,6 +89,10 @@ start(async({base,dir,token,management,call,pause})=>{
  assert.equal(fresh.id,'development')
  assert.notEqual(fresh.digest,dev.digest)
  assert.equal(fresh.origin.kind,'local-dev')
+ assert(fresh.needsConfirmation)
+ assert.equal((await admin('get',{id:'development'})).digest,dev.digest)
+ const applied=await admin('update.apply',{id:'development',currentDigest:dev.digest,digest:fresh.digest,confirm:true})
+ assert.equal(applied.digest,fresh.digest)
  const marker='极其猫_src/package.rs'
  await run(marker,[['list_dir',{path:'.'}]],[],'directory','private',{permission:{mode:'directory',directories:[outside]}})
  const find=(q,scope)=>['session_search',{query:q,scope}]

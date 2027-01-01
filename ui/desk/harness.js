@@ -490,6 +490,7 @@ async function harnessResume(runId,anchor) {
   const run = harnessRuns[runId];
   try {
     const payload={}
+    if(run?.state==='interrupted'&&run.provider?.id&&run.provider.id!=='official-harness')return say('外部执行器中断，不能重放未确认的操作')
     if(run?.state==='interrupted'){
       const lines=['核心重启，以下步骤结果未知。请先检查文件、命令和其他副作用。继续后不会自动重放这些工具。']
       const uncertain=(run.steps||[]).filter(s=>['unknown','running','waiting_approval','validating','queued'].includes(s.status))

@@ -20,7 +20,7 @@ pub fn init(db: &Connection) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
-fn session(db: &Connection, id: &str) -> Result<Value> {
+pub(super) fn session(db: &Connection, id: &str) -> Result<Value> {
     let row = db
         .query_row(
             "SELECT value FROM conversation_sessions WHERE id=?",
@@ -35,20 +35,20 @@ fn session(db: &Connection, id: &str) -> Result<Value> {
         }
     })
 }
-fn save(db: &Connection, m: &Value) -> Result<()> {
+pub(super) fn save(db: &Connection, m: &Value) -> Result<()> {
     db.execute(
         "INSERT OR REPLACE INTO conversation_sessions VALUES(?,?)",
         params![s(m, "id"), m.to_string()],
     )?;
     Ok(())
 }
-fn nodes(db: &Connection, id: &str) -> Result<Vec<Value>> {
+pub(super) fn nodes(db: &Connection, id: &str) -> Result<Vec<Value>> {
     let mut q =
         db.prepare("SELECT value FROM conversation_nodes WHERE session=? ORDER BY rowid")?;
     let rows = q.query_map([id], |r| r.get::<_, String>(0))?;
     rows.map(|v| Ok(serde_json::from_str(&v?)?)).collect()
 }
-fn path(all: &[Value], tip: &str) -> Result<Vec<Value>> {
+pub(super) fn path(all: &[Value], tip: &str) -> Result<Vec<Value>> {
     let mut out = vec![];
     let mut next = tip.to_string();
     let map: HashMap<_, _> = all.iter().map(|n| (s(n, "id"), n)).collect();
@@ -386,6 +386,7 @@ fn view(db: &Connection, mut meta: Value) -> Result<Value> {
             .map(|x| &x["id"])
             .collect::<Vec<_>>());
     }
+    meta.as_object_mut().unwrap().remove("foldAccess");
     meta["path"] = json!(active);
     meta.as_object_mut().unwrap().remove("selected");
     Ok(meta)
@@ -624,6 +625,9 @@ pub fn workspaces(v: &Value) -> Vec<String> {
 }
 fn bind(m: &mut Value, v: &Value) {
     let dirs = workspaces(v);
+    if workspaces(&m["workspaces"]) != dirs {
+        m["foldAccess"] = Value::Null;
+    }
     m["workspace"] = json!(dirs.first().cloned().unwrap_or_default());
     m["workspaces"] = json!(dirs);
 }

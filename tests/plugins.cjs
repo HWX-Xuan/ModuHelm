@@ -125,7 +125,7 @@ start(async({call,management,base,dir,token,pause})=>{
  manifest.version='1.0.1';manifest.permissions.pop()
  const preview=await plugin('preview',{bundle})
  assert.equal(preview.removed.length,1)
- const updated=await plugin('update',{bundle,digest:preview.digest})
+ const updated=await plugin('update',{bundle,digest:preview.digest,currentDigest:preview.currentDigest,confirm:true})
  assert(!updated.trusted&&updated.canRollback&&!updated.grants.length)
  assert.equal((await plugin('rollback')).manifest.version,'1.0.0')
  await plugin('uninstall')
@@ -137,7 +137,10 @@ start(async({call,management,base,dir,token,pause})=>{
  await plugin('enable')
  const active=await plugin('activate')
  fs.appendFileSync(path.join(directory,'index.html'),'<!--edit-->')
- for(let i=0;i<50&&(await plugin('get')).digest===dev.digest;i++)await pause(100)
+ const review=await plugin('update.check')
+  assert(review.needsConfirmation&&review.available)
+  assert.equal((await plugin('get')).digest,dev.digest)
+  await plugin('update.apply',{currentDigest:dev.digest,digest:review.digest,confirm:true})
  assert.notEqual((await plugin('get')).digest,dev.digest)
  await bridge(active.instance,'mh.context',{},403)
  await plugin('uninstall')
@@ -148,8 +151,8 @@ start(async({call,management,base,dir,token,pause})=>{
  const tools=(action,extra={},status)=>plugin(action,{id:'stats',...extra},status)
  async function installTool(script,action='install'){
   const bundle={manifest:spec,files:{'tool.ps1':script}}
-  const {digest}=await tools('preview',{bundle})
-  await tools(action,{bundle,digest})
+  const {currentDigest,digest}=await tools('preview',{bundle})
+  await tools(action,{bundle,digest,currentDigest,confirm:true})
   await tools('enable')
   await tools('grant',{digest,permissions:['tools.execute']})
   await tools('tool.call',{digest,arguments:{}},400)
@@ -180,7 +183,7 @@ start(async({call,management,base,dir,token,pause})=>{
  await new Promise(ok=>mock.listen(0,'127.0.0.1',ok))
  try{
   const model=(await call('/api/models',{name:'local',base:'http://127.0.0.1:'+mock.address().port+'/v1',remote:'local'})).id
-  const run=await call('/api/harness/runs',{model,mode:'agent',prompt:'stats',session:'plugintest',permission:{mode:'directory',directories:[dir]}})
+  const run=await call('/api/harness/runs',{model,mode:'agent',prompt:'stats',session:'plugintest',permission:{mode:'directory',directories:[fs.mkdtempSync(path.resolve('.smoke-plugin-project-'))]}})
   const until=async state=>{
    for(let i=0;i<250;i++){
     const {run:r}=await call('/api/harness/runs/'+run.id)
@@ -242,6 +245,7 @@ try {
  const alive=()=>{try{process.kill(pid,0);return true}catch{return false}}
  for(let i=0;i<25&&alive();i++)await pause(100)
  assert(!alive(),'revoked child still alive')
+ await tools('activation.result',{digest:toolDigest,ok:true})
  spec.version='1.0.4'
  toolDigest=await installTool('exit 7','update')
  await runTool(400)

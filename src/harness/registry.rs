@@ -34,6 +34,19 @@ pub(super) fn toolset_info(id: &str) -> Option<(&'static str, &'static str, Vec<
             "在工作区内运行 PowerShell 命令。写入有工作区边界，读取和网络未隔离。",
             vec!["run_terminal"],
         )),
+        "capabilities" => Some((
+            "本机能力",
+            "完全权限下发现和调用本机原生能力，读取结果",
+            vec![
+                "workbench",
+                "capability_list",
+                "capability_resolve",
+                "capability_invoke",
+                "capability_job",
+                "capability_cancel",
+                "capability_read",
+            ],
+        )),
         "moduhelm" => Some((
             "模型与任务",
             "只读查询 ModuHelm 的已登记模型、任务状态与在线实例。",
@@ -52,6 +65,7 @@ pub(super) fn toolset_names() -> Vec<&'static str> {
         "write",
         "terminal",
         "moduhelm",
+        "capabilities",
         "transcribe",
         "plugins",
         "creator",
@@ -87,6 +101,7 @@ pub(super) fn toolset_allowed(run: &Value, id: &str) -> bool {
     let mode = s(permission, "mode");
     let custom = &permission["custom"];
     match id {
+        "capabilities" => mode == "full",
         "write" => {
             matches!(mode, "directory" | "full")
                 || (mode == "custom" && custom["write"].as_bool().unwrap_or(false))
@@ -183,6 +198,13 @@ tool_spec(
     json!({"command":{"type":"string"},"cwd":{"type":"string","description":"工作目录，默认首个授权目录"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"description":"默认 15000"},"escalate_to":{"type":"string","enum":["full"],"description":"申请一次完全权限执行，必须同时提供非空 reason"},"reason":{"type":"string","description":"申请升级的理由；不能为空"}}),
             vec!["command"],
         ),
+        tool_spec("workbench","工作台语义操作，body 含 actions 和 display 或 receipt。仅用户允许时跟随。",json!({"body":{"type":"object"}}),vec!["body"]),
+        tool_spec("capability_list","发现本机能力与绑定",json!({}),vec![]),
+        tool_spec("capability_resolve","解析能力参数，body 包含 id、generation 和覆盖层",json!({"body":{"type":"object"}}),vec!["body"]),
+        tool_spec("capability_invoke","执行本机能力，body 包含 id、generation、text、revision 和 requestOverride",json!({"body":{"type":"object"}}),vec!["body"]),
+        tool_spec("capability_job","用作业 id 查询结果",json!({"body":{"type":"object"}}),vec!["body"]),
+        tool_spec("capability_cancel","用作业 id 取消",json!({"body":{"type":"object"}}),vec!["body"]),
+        tool_spec("capability_read","用 artifactId、offset、length 读取产物",json!({"body":{"type":"object"}}),vec!["body"]),
         tool_spec(
             "list_models",
             "查询 ModuHelm 已登记的模型及用途（原生只读工具，不加载模型）。",

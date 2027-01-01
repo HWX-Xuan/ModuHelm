@@ -1,0 +1,40 @@
+{
+  "contract": "example.proofread",
+  "major": 1,
+  "provider": "research-bert",
+  "operation": "correct",
+  "input": {
+    "type": "text/plain",
+    "revisionRequired": true
+  },
+  "output": {
+    "type": "application/json",
+    "schema": "edits-v1.json"
+  },
+  "parameters": [
+    {
+      "key": "threshold",
+      "label": "纠错阈值",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.8,
+      "scope": "request"
+    },
+    {
+      "key": "protectNames",
+      "label": "保护姓名",
+      "type": "boolean",
+      "default": true,
+      "scope": "request"
+    }
+  ],
+  "execution": {
+    "placement": "local",
+    "cancel": "process"
+  },
+  "views": [
+    "diff",
+    "table"
+  ]
+}

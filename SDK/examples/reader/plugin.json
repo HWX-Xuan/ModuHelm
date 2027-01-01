@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "offline-reader",
+  "name": "离线文本阅读器",
+  "version": "1.0.0",
+  "permissions": [],
+  "contributions": {
+    "web": "index.html"
+  }
+}

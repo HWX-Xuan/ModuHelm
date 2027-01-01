@@ -4,8 +4,8 @@
 
 1. 读取 [v1](../schema/plugin.v1.json) 或 [v2 清单](../schema/plugin.v2.json)。id 用小写字母开头、1 至 40 个小写 ASCII 字母、数字或连字符，mh- 为内置保留。version 为三段数字。贡献至少声明 panel、web、tool 中一项。widget 需要 panel 或 web。未知字段被拒绝。
 2. preview 后展示新增、移除权限和摘要。同样的包加 digest 才能 install。来源由宿主决定。builtin、official、experimental 是内置的三个声明式示例。外部 JSON 包均为 thirdParty，开发目录为 development。随附项目不可卸载。
-3. enable 不运行脚本。activate 按需创建 UI 实例。授权变动、禁用、升级和卸载会使旧实例失效。update 仅用于同 id 的第三方包，rollback 保留一层历史。直接 update 和手动 rollback 禁用并清空授权及信任。来源更新见下表。独立数据目录以随机 id 分配，卸载保留目录，重装不自动继承。
-4. 本地开发先 preview 加 directory，随后 develop 加同一绝对目录及 digest。只读取 plugin.json 和声明需要的文件。禁止最终目录或入口为重解析点。每 800 ms 检查启用中的开发目录，发现内容变化则替换快照、清空信任授权、关闭实例并发 reload。目录身份变化、文件缺失或无效会禁用。修复后重新启用。
+3. enable 不运行脚本。activate 按需创建 UI 实例。授权变动、禁用、升级和卸载会使旧实例失效。update 仅用于同 id 的第三方包，rollback 保留一层历史。同一受信公钥只继承仍在请求范围内的有效授权，新增权限与数据格式变化先确认。其他发布者或缺签仅可手动更新并清权，验签失败拒绝。回滚停用并清空执行授权。来源更新见下表。独立数据目录以随机 id 分配，卸载保留目录，重装不自动继承。
+4. 本地开发先 preview 加 directory，随后 develop 加同一绝对目录及 digest。只读取 plugin.json 和声明需要的文件。禁止最终目录或入口为重解析点。每 800 ms 检查启用中的开发目录，发现变化发出 reviewRequired，旧快照保持生效。reload 仅读取预览，update.apply 重新读目录并核对目录身份和摘要。
 5. 新 Core 以 --safe-mode 启动时禁用本次运行的插件激活、工具和开发监听，不清除持久设置。进程异常、超时和协议错误连续三次后自动停用，发 quarantine。检查后由用户重新 enable。
 
 ## 来源更新
@@ -13,10 +13,10 @@
 |动作|行为|
 |---|---|
 |update.check|对比版本，返回摘要和新增权限。未签名更新均需要明确确认|
-|update.apply|重新核对新旧摘要，更新后禁用并清除授权、工作区权限与执行信任|
+|update.apply|回传 currentDigest、digest 和更新端 downloadSha256，按 needsConfirmation 确认|
 |activation.result|在待激活阶段报告失败可恢复上一快照，恢复时禁用并清权。工具协议失败也可能触发恢复，不能依赖所有业务错误自动回滚|
 
-上述逻辑没有验证发布者公钥签名。切换版本后回读实际插件记录和工作区授权。
+详见[签名契约](PUBLISHING.md)。切换版本后回读实际插件记录和工作区授权。
 
 ## 工具协议
 

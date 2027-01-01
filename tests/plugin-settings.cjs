@@ -45,7 +45,7 @@ start(async({base,token,management})=>{
  manifest.version='1.0.10'
  let check=await api('update.check')
  assert(check.available&&check.needsConfirmation)
- const apply=confirm=>api('update.apply',{digest:check.digest,currentDigest:check.currentDigest,confirm})
+ const apply=confirm=>api('update.apply',{downloadSha256:check.downloadSha256,digest:check.digest,currentDigest:check.currentDigest,confirm})
  assert((await apply()).needsConfirmation)
  assert.equal((await api('get')).digest,digest)
  await api('trust',{digest,trusted:true})
@@ -59,7 +59,7 @@ start(async({base,token,management})=>{
  assert.deepEqual((await apply()).added,['data.read'])
  assert.equal((await api('get')).manifest.version,'1.0.10')
  bundle.files['index.html']='changed'
- await api('update.apply',{digest:check.digest,currentDigest:check.currentDigest,confirm:true},400)
+ await api('update.apply',{downloadSha256:check.downloadSha256,digest:check.digest,currentDigest:check.currentDigest,confirm:true},400)
  check=await api('update.check')
  const newer=await apply(true)
  assert.deepEqual(newer.grants,[])
@@ -77,6 +77,7 @@ start(async({base,token,management})=>{
  assert(!result.enabled&&!result.trusted&&!result.grants.length)
  await api('grant',{digest:result.digest,permissions:['data.read']})
  await api('trust',{digest:result.digest,trusted:true})
+ await api('activation.result',{digest:result.digest,ok:true})
  manifest.version='2.1.0'
  check=await api('update.check')
  await apply(true)

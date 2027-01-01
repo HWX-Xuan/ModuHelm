@@ -187,6 +187,15 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
                 item.expires > now() && r["digest"] == item.request["digest"],
                 "预览已过期或摘要已变"
             );
+            if item.request["action"] == "update" {
+                let o = &item.request["origin"];
+                let url = o["bundleUrl"].as_str().unwrap_or(s(o, "url"));
+                let raw = download(url, 16 << 20).await?;
+                ensure!(
+                    o["downloadSha256"] == package::sha(raw),
+                    "下载摘要变化，请重新预览"
+                );
+            }
             return plugins::manage(a, &item.request);
         }
         "remote.preview" => {}
@@ -195,6 +204,10 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
     let input = s(r, "input").trim();
     if Path::new(input).is_absolute() {
         let preview = plugins::manage(a, &json!({"action":"preview","directory":input}))?;
+        ensure!(
+            preview["installed"] != true,
+            "请从已安装插件的更新页检查开发目录"
+        );
         let request = json!({"action":"develop","directory":input,"digest":preview["digest"]});
         return remember(a, preview, request);
     }
@@ -232,7 +245,7 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
     if let Some(expected) = r.get("sha256") {
         ensure!(expected == &sha, "下载摘要不一致")
     }
-    let bundle: Value = serde_json::from_slice(&raw).context("无效 bundle JSON")?;
+    let bundle: Value = publisher::parse(&raw).context("无效 bundle JSON")?;
     let mut preview = package::preview(a, &bundle)?;
     if indexed {
         ensure!(
@@ -244,7 +257,7 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
             "包 SHA-256 与索引摘要不符，已停止安装"
         );
     }
-    ensure!(preview["installed"] != true, "插件已安装，请使用更新检查");
+    origin["downloadSha256"] = json!(sha);
     origin["kind"] = json!(kind);
     origin["trusted"] = json!(false);
     origin["url"] = if indexed {
@@ -252,8 +265,7 @@ pub async fn handle(a: &App, r: &Value) -> Result<Value> {
     } else {
         json!(url)
     };
-    let request =
-        json!({"action":"install","bundle":bundle,"digest":preview["digest"],"origin":origin});
+    let request = json!({"action":if preview["installed"]==true{"update"}else{"install"},"id":bundle["manifest"]["id"],"bundle":bundle,"currentDigest":preview["currentDigest"],"confirm":true,"digest":preview["digest"],"origin":origin});
     preview["origin"] = origin;
     preview["sha256"] = json!(sha);
     preview["verified"] = json!(r.get("sha256").is_some() || !s(&entry, "sha256").is_empty());

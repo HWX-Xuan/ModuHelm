@@ -1,7 +1,7 @@
 const fs=require('fs'),path=require('path')
 const React=require('react'),lucide=require('lucide-react'),{renderToStaticMarkup}=require('react-dom/server')
 const read=f=>fs.readFileSync(path.join(__dirname,f),'utf8')
-const sources=['api','app','shell','panels','picker','load','events','performance','quick','control','preferences','cloud','editor','six','windows','extras','timeline7','audio','workbench','insights','harness','desktop','richdraft','workspace','conversations','library','plugins']
+const sources=['api','app','shell','panels','picker','load','events','performance','quick','control','preferences','cloud','editor','six','windows','extras','timeline7','audio','workbench','insights','harness','desktop','richdraft','workspace','conversations','library','plugins','capabilities','control-api','folds','daily-shell']
 const slotsSchema=JSON.parse(fs.readFileSync(path.join(__dirname,'../../SDK/schema/slots.v1.json'),'utf8'))
 const slotIcons=slotsSchema?.items?.properties?.icon?.enum||[]
 const source=sources.map(f=>read(f+'.js')).join('\n')
@@ -12,7 +12,8 @@ icons.Eject??=icons.ChevronUp
 for(const key of ['X','Eject','Minus','Square',...slotIcons])if(!icons[key])throw Error('Missing icon '+key)
 const md=require('esbuild').buildSync({entryPoints:['ui/desk/markdown.jsx'],bundle:true,write:false,globalName:'chatMarkdown',minify:true,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
 const composer=require('esbuild').buildSync({entryPoints:['ui/desk/composer-kit.js'],bundle:true,write:false,globalName:'composerKit',minify:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
-const js='(async()=>{\n'+md+'\n'+composer+'\nconst icons='+JSON.stringify(icons)+'\n'+source+'\nawait boot()\n})().catch(e=>{console.error(e);const p=document.createElement("p");p.style="position:fixed;top:60px;left:12px;padding:16px;background:#252931;color:white;z-index:30000";p.textContent="启动失败 · "+e.message;document.body.append(p)})'
+const edits=require('esbuild').buildSync({entryPoints:['SDK/edits.mjs'],bundle:true,write:false,globalName:'editKit'}).outputFiles[0].text
+const js='(async()=>{\n'+edits+'\n'+md+'\n'+composer+'\nconst icons='+JSON.stringify(icons)+'\n'+source+'\nawait boot()\n})().catch(e=>{console.error(e);const p=document.createElement("p");p.style="position:fixed;top:60px;left:12px;padding:16px;background:#252931;color:white;z-index:30000";p.textContent="启动失败 · "+e.message;document.body.append(p)})'
 new Function(js)
 const katexDir=path.join(__dirname,'../../node_modules/katex/dist')
 let katexCss=fs.readFileSync(path.join(katexDir,'katex.min.css'),'utf8').replace(/url\(fonts\/([^)]+)\)/g,(_,f)=>'url(data:font/woff2;base64,'+fs.readFileSync(path.join(katexDir,'fonts',f)).toString('base64')+')')

@@ -2,7 +2,7 @@
 <iframe sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
 <script>
 const frame=document.querySelector('iframe')
-const send=value=>frame.contentWindow.postMessage(value,'*')
+const send=value=>frame.contentWindow.postMessage(value.type==='mh:host-env'?{...value,theme:value.appearance?.fonts}:value,'*')
 async function rpc(method,params={}){
  const res=await fetch('/api/bridge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({schemaVersion:1,instance:'__INSTANCE__',method,params})})
  return res.json()
@@ -26,6 +26,7 @@ addEventListener('message',async e=>{
  if(e.source!==frame.contentWindow||e.origin!=='null')return
  const {id,method,params={},type,state,message}=e.data||{}
  if(type==='mh:save-view-state')return rpc('__window',{state})
+ if(type==='mh:activation'&&typeof e.data.ok==='boolean')return rpc('__window',{activation:e.data.ok})
  if(type==='mh:plugin-error')return rpc('__window',{error:String(message).slice(0,1000)})
  if(typeof id!=='string'||typeof method!=='string'||!method.startsWith('mh.'))return
  send({id,...await rpc(method,params)})

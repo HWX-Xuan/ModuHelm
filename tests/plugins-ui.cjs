@@ -92,8 +92,8 @@ async function run() {
 
   try {
     await start(
-      async ({ base, token, management, pause, dir }) => {
-        let browser, p
+      async ({ base, token, management, pause, dir, proc }) => {
+        let browser, p, cdp
         if (native) {
           const portFile = path.join(dir, 'webview', 'EBWebView', 'DevToolsActivePort')
           for (let i = 0; i < 160 && !fs.existsSync(portFile); i++) await pause(100)
@@ -107,7 +107,7 @@ async function run() {
             if (!p) await pause(100)
           }
           assert(p, 'native WebView2 main page attached')
-          const cdp = await p.context().newCDPSession(p)
+          cdp = await p.context().newCDPSession(p)
           await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 1440,
             height: 900,
@@ -282,6 +282,7 @@ async function run() {
           await pause(300)
           assert((await readmeImg.evaluate((i) => i.naturalWidth)) >= 200, 'jiqimao README blob image loaded')
 
+          await p.evaluate(()=>localStorage.setItem('mh_widget_pos_jiqimao-widget',JSON.stringify({right:200,bottom:96,flipped:false})))
           await extWin.locator('[data-a="extOpenAppWidget:jiqimao-widget"]').click()
           const appWidget = p.locator('.mhAppWidget[data-plugin-widget="jiqimao-widget"]')
           await appWidget.waitFor()
@@ -290,11 +291,89 @@ async function run() {
 
           const jqmFrame = appWidget.locator('iframe').contentFrame()
           await jqmFrame.locator('#mascotImg').waitFor()
+          const migrated=await p.evaluate(()=>JSON.parse(localStorage.getItem('mh_widget_pos_jiqimao-widget')))
+          assert(migrated.rx>0&&migrated.rx<1&&migrated.ry>0&&migrated.ry<1&&!('right' in migrated))
           await pause(400)
           await jqmFrame.locator('#mascotBox').click()
           await pause(350)
           assert.equal(await jqmFrame.locator('#bubbleWrap').evaluate((el) => el.classList.contains('show')), true)
           await shot('08-jiqimao-and-context-insights')
+          async function park(x,y,edgeSnap=true){
+            const before=await appWidget.boundingBox()
+            await jqmFrame.locator('body').evaluate((_,args)=>{
+              for(const msg of [{phase:'start',edgeSnap:args.edgeSnap},{phase:'move',...args},{phase:'end'}])
+                parent.postMessage({type:'mh:widget-drag',...msg},'*')
+            },{dx:x-before.x,dy:y-before.y,edgeSnap})
+            await p.waitForFunction(left=>Math.abs(document.querySelector('.isMascot').getBoundingClientRect().left-left)>1,before.x)
+            await appWidget.locator('xpath=self::*[not(contains(@class,"dragging"))]').waitFor()
+            return appWidget.boundingBox()
+          }
+          assert.equal((await park(17,55)).x,6)
+          assert.equal((await park(18,55,false)).x,18)
+          const middle=await park(500,310)
+          assert.equal(middle.x,500);assert.equal(middle.y,310)
+          await shot('bf-free')
+          if(native){
+            const session=cdp
+            await session.send('Emulation.clearDeviceMetricsOverride')
+            const resize=async(width,height)=>{
+              const dpi=await p.evaluate(()=>devicePixelRatio)
+              require('node:child_process').execFileSync('pwsh',['-NoProfile','-Command',`
+                Add-Type -Name WidgetTest -Namespace Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h,System.IntPtr z,int x,int y,int w,int t,uint flags);'
+                $null=[Native.WidgetTest]::SetThreadDpiAwarenessContext(-4)
+                $window=(Get-Process -Id ${proc.pid}).MainWindowHandle
+                if(!$window -or ![Native.WidgetTest]::SetWindowPos($window,0,0,0,${Math.round(width*dpi)},${Math.round(height*dpi)},22)){throw 'resize failed'}`],{windowsHide:true})
+              console.log('resize',width,dpi,await p.evaluate(()=>[innerWidth,innerHeight,outerWidth,devicePixelRatio]))
+              await p.waitForFunction(w=>Math.abs(innerWidth-w)<50,width)
+              await p.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok()))))
+            }
+            const position=()=>appWidget.evaluate(el=>{
+              const r=el.getBoundingClientRect()
+              return {inside:r.x>=5.9&&r.y>=43.9&&r.right<=innerWidth-5.9&&r.bottom<=innerHeight-31.9,
+                rx:(r.x-6)/(innerWidth-r.width-12),ry:(r.y-44)/(innerHeight-r.height-76),
+                saved:JSON.parse(localStorage.getItem('mh_widget_pos_jiqimao-widget')),width:innerWidth,height:innerHeight}
+            })
+            const check=async(ref,name)=>{
+              const pos=await position()
+              console.log(name,pos)
+              assert(pos.inside&&Math.abs(pos.rx-ref.rx)<.002&&Math.abs(pos.ry-ref.ry)<.002)
+              if(name)await shot(name)
+            }
+            const fonts=await jqmFrame.locator('body').evaluate(()=>new Promise((ok,fail)=>{
+              const timer=setTimeout(()=>fail(Error('missing host environment')),10000)
+              function receive(e){
+                if(e.source!==parent||e.data.type!=='mh:host-env')return
+                removeEventListener('message',receive)
+                clearTimeout(timer)
+                ok([e.data.theme,e.data.appearance.fonts])
+              }
+              addEventListener('message',receive)
+            }))
+            for(const k of ['--mh-font-sans','--mh-font-mono']){
+              assert(fonts[0][k]&&fonts[0][k]===fonts[1][k])
+              assert.match(fonts[0][k],k.endsWith('sans')?/Noto Sans SC/:/Cascadia Mono/)
+            }
+            await resize(1580,980)
+            await park(235,525,false)
+            const big=await position()
+            assert(big.rx<.3&&big.ry>.6)
+            await check(big.saved,'prep-large')
+            await resize(930,640)
+            await check(big.saved,'prep-small')
+            await resize(1580,980)
+            await check(big.saved,'prep-restored')
+            await resize(930,640)
+            await park(462,152,false)
+            const small=await position()
+            await resize(1580,980)
+            await check(small.saved,'prep-expanded')
+            await park(14,230)
+            const edge=await position()
+            assert.equal(edge.saved.anchor,'left')
+            await resize(930,640)
+            await check({rx:0,ry:edge.saved.ratio},'prep-edge')
+            await session.send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1.5,mobile:false})
+          }
 
           // 6. Test Unified「添加插件」Modal + structured error diagnostics + Creator Mode!
           await p.locator('#top [data-a="tool:plugins"]').click()

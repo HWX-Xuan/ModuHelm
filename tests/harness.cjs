@@ -191,7 +191,8 @@ async function startCore(dir, port) {
 async function main() {
   const mock = await mockModel();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moduhelm-harness-'));
-  const work = path.join(dir, 'work'); fs.mkdirSync(work);
+  const root = path.join(dir, 'workspace');
+  const work = path.join(root, 'work'); fs.mkdirSync(work, { recursive: true });
   fs.writeFileSync(path.join(work, 'note.txt'), '42\n');
   fs.writeFileSync(path.join(work, 'fixed.txt'), '原文\n');
   const port = 19520 + Math.floor(Math.random() * 300);
@@ -265,7 +266,7 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(work, 'fixed.txt'), 'utf8'), '新内容\n');
     assert.equal(fs.readFileSync(path.join(work, 'note.txt'), 'utf8'), '42\n');
     // 3b) Directory permission must reject a path that escapes via .. to another temp dir.
-    const outside = path.join(dir, 'outside'); fs.mkdirSync(outside);
+    const outside = path.join(root, 'outside'); fs.mkdirSync(outside);
     r = await run({
       session: 's-escape', model: model.id, mode: 'agent',
       permission: { mode: 'directory', directories: [work] },
@@ -384,7 +385,7 @@ async function main() {
     assert(!fs.existsSync(path.join(work,'denied.txt')));
     assert.equal(r.steps.find(s => s.type === 'tool').status, 'denied');
     // 6c) Memory: manual CRUD, enabled toggle, edit/delete and strict per-session/per-directory scope.
-    const memA = path.join(dir, 'mem-a'), memB = path.join(dir, 'mem-b');
+    const memA = path.join(root, 'mem-a'), memB = path.join(root, 'mem-b');
     fs.mkdirSync(memA); fs.mkdirSync(memB);
     const saveMemory = async body => (await call('/api/harness/memory', { action: 'save', ...body })).memory;
     const mSession = await saveMemory({ scope: 'session', owner: 's-memory', text: 'SESSION_MEMO_42' });

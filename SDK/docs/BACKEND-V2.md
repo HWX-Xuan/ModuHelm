@@ -1,10 +1,10 @@
-# 插件包与宿主管理接口 v2 · ModuHelm v0.5.0
+# 插件包与宿主管理接口 v2 · ModuHelm v0.6.0
 
 所有 /api/plugins 和 /api/plugin-dev/* 请求携带 Bearer 与 X-ModuHelm-Management。除图片、列表外均 POST JSON。不要把管理凭据或实例密钥传给 iframe。
 
 ## 包与文档
 * POST /api/plugin-dev/schema 返回按文件名索引的 JSON Schema。/api/plugin-dev/validate 接受 {bundle} 或 {directory}，返回 {ok,errors:[{code,path,expected,actual,allowed,hint}]}。预览校验失败 HTTP 400 error.code=PLUGIN_ERROR，error.errors 同形。I/O 失败使用 error.message。
-* bundle={manifest,files}，manifest 对应目录 plugin.json，schemaVersion 1 或 2。files 是路径映射，值为 UTF-8 字符串或 {base64}。index.html 和已声明的 tool.ps1 必须为非空文本，后者最多 10000 字节且不可静态读取。
+* bundle={manifest,files,signature?}，签名见[发布契约](PUBLISHING.md)，manifest 对应目录 plugin.json，schemaVersion 1 或 2。files 是路径映射，值为 UTF-8 字符串或 {base64}。index.html 和已声明的 tool.ps1 必须为非空文本，后者最多 10000 字节且不可静态读取。
 * 路径最多 240 字节、12 层，分隔符 /，字母数字及 . _ 空格 -，禁止隐藏项、末尾点和空格、大小写重复、重解析点。支持 css js mjs json md png jpg jpeg gif webp svg mp3 wav ogg m4a。256 文件，单个 4 MiB，md 256 KiB，manifest 128 KiB，解码总量 8 MiB，HTTP 16 MiB。
 * POST /api/plugins {action:"preview",bundle|directory} → {manifest,digest,installed,added,removed,resetsAuthorization}。安装或开发加载原参数加 digest，action=install 或 develop。activate 返回的 assetUrl 以 / 结尾，iframe sandbox=allow-scripts 可用相对路径，撤销实例即失效。
 * {action:"detail",id,lang} → {markdown,path,digest?}。优先 locale/<lang>.json、基础语言、en 的 meta.detail 相对 md 路径，再 README.md。前端禁用原始 HTML，以文档目录解析相对图片路径，按段编码后管理端 GET /api/plugin-dev/image/{id}/{path}，用 blob URL 显示并及时释放，禁止加载外部资源。
@@ -13,13 +13,13 @@
 * manifest.settingsSchema={groups:[{title,description?,fields:[{key,title,description?,scope?,type,default,min?,max?,options?}]}]}。scope 默认 plugin，instance 按稳定 instanceId 分开。类型 boolean、select（字符串 options）、number、slider、string、textarea、color（#RRGGBB）。最多 128 项。无效旧值回退默认，旧值保留到重设。
 * activate/widget.open 可传 instanceId（1–64 位字母数字或连字符，省略为 default，多个独立挂件请分别指定）。/api/plugins 的 settings.get、settings.set、settings.reset 均传 id、instanceId?，set 传 values 对象补丁，reset 可传 scope，返回 {id,instanceId,values}。Bridge mh.settings.get({})、mh.settings.set({values}) 固定在当前实例。SSE plugin.settings.changed 数据 {action,instanceId}，按 source 让该插件全部实例重读，以覆盖共享字段。
 * 独立安装可传 origin:{kind,url,trusted}，或 source.set 携带同级 id,kind,url,trusted。kind=official|github|url 是用户标记，不能作为官方认证。github 用 raw.githubusercontent.com 地址。手工导入默认 local，开发目录 local-dev。get/list 的 origin 含 version、digest。仅显式检查或应用访问无认证、无查询串的 HTTPS 静态 JSON 源（允许回环 HTTP），禁止跳转。源响应 {bundle,notes?}。
-* update.check 传 id，返回预览加 {available,currentDigest,notes,needsConfirmation}。仅支持现有三段数字版本。update.apply 传 id,currentDigest,digest，需确认时先展示 added，用户认可后加 confirm:true。未确认只返回预览，内容变动须重新检查。成功返回禁用的插件记录，普通授权、工作区授权和执行信任均需重新核对。
-* 更新后重新启用并激活，首次加载完成或失败调用 activation.result 传 id,digest,ok。失败自动恢复上一快照，SSE plugin.changed 的 data.action=autoRollback。待激活时某些进程或协议错误也会触发恢复，不能依赖 MCP 业务错误自动回滚。切换前失败不改安装，手动 rollback 沿用禁用并清授权语义。用户数据与设置独立，插件内部数据格式迁移由作者负责。
+* update.check 传 id，update.apply 回传 id、currentDigest、digest 和更新源 downloadSha256。needsConfirmation 为真时显式传 confirm=true。同一受信公钥只继承仍在请求范围内的有效授权，新增权限与数据格式变化先确认。其他发布者或缺签仅可手动更新并清权，验签失败拒绝。回滚停用并清空执行授权。见[发布说明](PUBLISHING.md)。
+* 更新后检查启用状态并激活，首次加载完成或失败调用 activation.result 传 id,digest,ok。失败自动恢复上一快照，SSE plugin.changed 的 data.action=autoRollback。待激活时某些进程或协议错误也会触发恢复，不能依赖 MCP 业务错误自动回滚。切换前失败不改安装，手动 rollback 沿用禁用并清授权语义。用户数据与设置独立，插件内部数据格式迁移由作者负责。
 
 ## 创造与授权
 * GET /api/harness/presets 首项 builtin-plugin-creator，启动 mode=preset,preset=builtin-plugin-creator，显式传 permission。内置默认 directory，传入 full 保持完全权限。creator 工具包预加载，其他运行可 load_toolset。plugin_get_schema({})、plugin_validate({directory|bundle})、plugin_install_preview({directory|bundle,develop?})、plugin_install（同参，仅 full）、plugin_dev_reload({id})、plugin_get_logs/plugin_get_errors({id})。目录默认取快照，develop:true 绑定本地目录。直接安装默认禁用，启用与授予能力沿用管理接口。
 * SSE plugin.install.requested 的 data.proposalId 加 sessionId、runId。管理端 /api/plugins 发送 {action:"proposal.get",proposalId} 获取预览（含 develop、digest）。用户确认后 proposal.confirm 加 proposalId,digest，取消 proposal.reject 加 proposalId。内存最多 8 项，10 分钟过期，一次性使用。仅新增安装，已安装时引导走更新。切勿根据模型文本触发确认。
-* 管理端 /api/plugins 的 reload 传 id。report 传 id,instance,level:error|info,message，宿主校验当前 iframe 来源后代传。logs 或 errors 传 id，返回 {trust:"untrusted_data",entries:[{at,level,message}]}，每插件最近 100 条，重启清空。重载使旧实例失效，监听 plugin.changed 后重新激活。
+* 管理端 /api/plugins 的 reload 传 id。report 传 id,instance,level:error|info,message，宿主校验当前 iframe 来源后代传。logs 或 errors 传 id，返回 {trust:"untrusted_data",entries:[{at,level,message}]}，每插件最近 100 条，重启清空。reload 仅读取预览，update.apply 应用后旧实例失效。
 * GET /api/harness/approvals/{id} 获取审批。POST 同路由提交 decision，可为 allow_once、allow_session、deny。拒绝可附 note。grantFile 对应单个规范文件，grantReadOnly 标明只读，grantRoot 对应可授予的只读目录。终端、插件和跨区检索仅支持单次审批。所有 Harness POST 需要管理头。
 
 ## 会话检索

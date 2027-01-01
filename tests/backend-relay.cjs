@@ -27,7 +27,9 @@ try{await start(async({base,call,wait,dir,management,token,pause})=>{
  const notification={title:'ModuHelm',summary:'完成',sessionId:session}
  await post('notify',notification,403,false)
  await post('notify',{...notification,sessionId:''},400)
- assert.match((await post('notify',notification,400)).error.message,/窗口/)
+ const unavailable=(await post('notify',notification,400)).error
+ assert.match(unavailable.message,/窗口/)
+ assert.equal(unavailable.code,'no_ui')
  await post('window',{action:'nativeNotification',payload:notification},400,false)
  await post('attachments',{},403,false)
  await post('local-file',{action:'open',path:txt},403,false)

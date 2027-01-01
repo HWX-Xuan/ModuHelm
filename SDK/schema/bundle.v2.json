@@ -33,6 +33,28 @@
           }
         ]
       }
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "format",
+        "publicKey",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "const": "ed25519-v1"
+        },
+        "publicKey": {
+          "type": "string",
+          "maxLength": 44
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 88
+        }
+      }
     }
   }
 }
