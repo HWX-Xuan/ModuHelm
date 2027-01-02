@@ -146,6 +146,4 @@ cargo build --release --locked --offline
 
 [v0.6.1 更新日志](CHANGELOG-0.6.1.md) · [v0.6.0 变更日志](CHANGELOG-0.6.0.md) · [v0.5.1 更新日志](CHANGELOG-0.5.1.md) · [v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
 
-<sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，3-4个GPT Plus周额度，60% Google AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>
-
 <sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，4-5个GPT Plus周额度，1.5个 Google AI Pro周额度。希望你能喜欢！</sub>
