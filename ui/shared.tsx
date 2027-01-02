@@ -18,6 +18,7 @@ if (hashQ >= 0) {
   if (q.get('child')) {
     sessionStorage.setItem('nativeChild', q.get('child') || '')
     sessionStorage.setItem('nativeChildLabel', q.get('label') || '')
+    sessionStorage.setItem('nativeChildKind', q.get('kind') || '')
   }
 }
 const token = (hashQ >= 0 ? rawHash.slice(0, hashQ) : rawHash) || sessionStorage.getItem('token') || ''
@@ -25,15 +26,57 @@ if (token) {
   sessionStorage.setItem('token', token)
   history.replaceState(null, '', location.pathname + location.search)
 }
+function isBearerOnlyPost(path: string) {
+  const clean = path.split('?')[0].replace(/^\/+|\/+$/g, '')
+  if (
+    clean === 'jobs' ||
+    clean === 'show' ||
+    clean === 'params/resolve' ||
+    clean === 'params/validate' ||
+    clean === 'context/plan' ||
+    clean === 'v1/chat/completions'
+  )
+    return true
+  return /^jobs\/[^/]+\/(cancel|retry)$/.test(clean)
+}
 export async function api(path: string, body?: Row, blob = false) {
+  const clean = path.split('?')[0].replace(/^\/+|\/+$/g, '')
+  const needsAdmin = body
+    ? !isBearerOnlyPost(clean)
+    : clean === 'state' ||
+      clean === 'recovery' ||
+      clean === 'context/engine' ||
+      clean === 'context/folds' ||
+      clean === 'workbench-ui' ||
+      clean.startsWith('capability/') ||
+      clean === 'plugins' ||
+      clean.startsWith('plugin-dev/') ||
+      clean === 'clients' ||
+      clean === 'sessions/search'
+  const adminPromise = (window as any).__mhAdmin
+  const management =
+    needsAdmin && adminPromise
+      ? await Promise.race([
+          adminPromise,
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 3000)),
+        ])
+      : ''
   const res = await fetch('/api/' + path, {
+    redirect: 'error',
     headers: {
+      ...(management ? { 'X-ModuHelm-Management': management } : {}),
       Authorization: 'Bearer ' + token,
       'content-type': 'application/json',
     },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
   })
-  if (!res.ok) throw new Error((await res.json()).error.message)
+  if (!res.ok) {
+    const bodyErr = await res.json().catch(() => ({}))
+    const err: any = new Error(bodyErr.error?.message || res.statusText)
+    err.status = res.status
+    if (bodyErr.error?.code) err.code = bodyErr.error.code
+    throw err
+  }
   return blob ? res.blob() : res.json()
 }
 export const notify = (message: string) =>
@@ -225,12 +268,29 @@ export function Outputs({ job }: { job: Row }) {
 }
 export function JobStatus({ job }: { job: Row }) {
   const p = job.progress,
-    r = job.result
+    r = job.result,
+    savePending = job.storageError?.code === 'JOB_SAVE_PENDING'
+  const retryJob = async (extra: Row = {}) => {
+    try {
+      await api('jobs/' + job.id + '/retry', {
+        expectedAttempt: Number(job.attempt) || 1,
+        ...extra,
+      })
+    } catch (err: any) {
+      if (err?.status === 409 && err?.code === 'CONVERSATION_CHANGED') {
+        notify('对话或尝试次数已变化，已为你刷新最新状态')
+        window.dispatchEvent(new CustomEvent('mh:refresh-jobs'))
+        return
+      }
+      notify(String(err?.message || err))
+    }
+  }
   return (
     <div className="status">
       <div className="line">
         <b>
-          {state[job.state]} {active(job) && p?.stage}{' '}
+          {state[job.state]} {savePending ? '· 写入待完成 ' : ''}
+          {active(job) && p?.stage}{' '}
           {active(job) && p?.total ? p.current + ' / ' + p.total : ''}
         </b>
         {active(job) && (
@@ -238,8 +298,8 @@ export function JobStatus({ job }: { job: Row }) {
             取消
           </button>
         )}
-        {!active(job) && !r && (
-          <button onClick={() => api('jobs/' + job.id + '/retry', {})}>
+        {!active(job) && !r && !savePending && (
+          <button onClick={() => retryJob()}>
             重试
           </button>
         )}
@@ -247,23 +307,21 @@ export function JobStatus({ job }: { job: Row }) {
       {active(job) && (
         <progress max={p?.total || 1} value={p?.current || undefined} />
       )}
+      {savePending && (
+        <div className="error">
+          {job.storageError.message ||
+            '作业已结束，数据库写入失败。请检查数据目录与磁盘空间，待写期间禁止重复执行。'}
+        </div>
+      )}
       {job.error && (
         <div className="error">
           {job.error.message}{' '}
-          {job.error.code === 'VRAM_LOW' && (
+          {job.error.code === 'VRAM_LOW' && !savePending && (
             <div className="row">
-              <button
-                onClick={() =>
-                  api('jobs/' + job.id + '/retry', { policy: 'queue' })
-                }
-              >
+              <button onClick={() => retryJob({ policy: 'queue' })}>
                 排队
               </button>
-              <button
-                onClick={() =>
-                  api('jobs/' + job.id + '/retry', { policy: 'force' })
-                }
-              >
+              <button onClick={() => retryJob({ policy: 'force' })}>
                 忽略并继续
               </button>
             </div>

@@ -42,6 +42,8 @@ function payload(b,fp){
    tag('s');count(Buffer.byteLength(v));parts.push(Buffer.from(v));return
   }
   if(typeof v==='number'){
+   // Matches Rust publisher::canonical for standard JSON.stringify output (integers & non-integral floats use tag 'd';
+   // Rust reserves tag 'r' for explicit integral floats like 1.0 or -0.0, which JSON.stringify never emits).
    assert(Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER,'SIGNATURE_NUMBER_RANGE')
    const n=Buffer.alloc(8);n.writeDoubleBE(v||0);tag('d');parts.push(n);return
   }

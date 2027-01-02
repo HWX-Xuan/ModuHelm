@@ -1,4 +1,4 @@
-# 插件管理 API · ModuHelm v0.6.0
+# 插件管理 API · ModuHelm v0.6.1
 
 [English](PLUGIN-API.en.md) · 本接口面向可信本机宿主。清单接受整数 1 和 2，新增功能见 [v2 契约](BACKEND-V2.md)。实例、目录与凭据由 Core 管理。示例见 [hello-plugin](../examples/hello-plugin/plugin.json) 和 [local-tool](../examples/local-tool/tool.ps1)。
 

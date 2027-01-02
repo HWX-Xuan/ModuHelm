@@ -53,21 +53,37 @@ function forgetRow(id){
  const r=entry(id)
  if(!r)return
  const k=modeOf(r),list=S.history[k],was=list[S.tab[k]]
+ if(typeof disposeDraftField==='function')disposeDraftField(id)
+ if(typeof disposeSessionAudio==='function')disposeSessionAudio(id,false)
  dock?.getPanel(id)?.api.close()
  list.splice(list.indexOf(r),1)
  if(!list.length){const row=newRow('新建'+types[k]+'会话',k,1);row.id=makeId();list.push(row)}
  S.tab[k]=Math.max(0,list.indexOf(was))
- for(const key of ['agentPerm','agentMode','agentPreset','harnessRuns'])delete S[key]?.[id]
+ for(const key of ['agentPerm','agentMode','agentPreset','harnessRuns','harnessDetail','harnessPlans'])delete S[key]?.[id]
  for(const key of Object.keys(S.opts))if(key.startsWith(id+'_'))delete S.opts[key]
- for(const [key,run] of Object.entries(harnessRuns))if(run.session===id)delete harnessRuns[key]
+ for(const bag of [S.scopedParams,S.scopedPresets])if(bag){for(const key of Object.keys(bag))if(key.startsWith('['+JSON.stringify(id)+','))delete bag[key]}
+ for(const [key,run] of Object.entries(harnessRuns))if(run.session===id){
+  delete harnessRuns[key]
+  for(const st of run.steps||[])thinkState.delete(st.id)
+ }
+ delete harnessLastActive[id]
+ if(typeof providerStatus!=='undefined')providerStatus.delete(id)
  for(const key of thumbs.keys())if(key.startsWith(id+'/'))thumbs.delete(key)
+ for(const j of jobs)if(j.input?.session===id){thinkState.delete(j.id);streamState.delete(j.id)}
  jobs=jobs.filter(j=>j.input?.session!==id)
- uploads.delete(id);treeMap.delete(id);branchEdits.delete(id);contextVersionCache=null
+ if(typeof removeSessionFromJobSummary==='function')removeSessionFromJobSummary(id)
+ uploads.delete(id);treeMap.delete(id);branchEdits.delete(id)
+ if(typeof invalidateContextVersions==='function')invalidateContextVersions()
+ else contextVersionCache=null
 }
 async function deleteRowConfirm(raw){
  const [id,k]=raw.split('|'),r=entry(id),host=refs[k]
  const back=quickAnchor,expected=treeMap.get(id)?.tip||''
  close()
+ if(typeof reviewRequiredOf==='function'&&reviewRequiredOf(id).length){
+  say('该会话存在待核实的中断记录，请先在会话中核实并归档后再删除')
+  return
+ }
  if(!await paneConfirm(host,'彻底删除对话？',[r.title,'清除所有分支、执行记录、会话记忆与未被其他会话引用的图片。保留工作区文件。此操作无法撤销。'],'彻底删除',back))return
  const out=await api('conversations',{session:id,action:'delete',expected,confirm:true})
  invalidateTrees();forgetRow(id);save();render();if(!out.cleared)say('已删除记录，部分临时图片仍被占用')

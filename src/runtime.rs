@@ -74,13 +74,12 @@ pub async fn list(a: &App) -> Result<Vec<Value>> {
         let mut pid: Option<u32> = None;
         let mut live = false;
         if matches!(s(&m, "kind"), "tts" | "asr") {
-            if let Some(v) = voice_rows.iter().find(|v| s(v, "modelId") == id) {
+            if let Some(v) = voice::primary(voice_rows.iter().filter(|v| s(v, "modelId") == id)) {
                 state = s(v, "state").to_string();
                 managed = v["managed"].as_bool().unwrap_or(true);
                 pid = v["pid"].as_u64().map(|x| x as u32);
                 options = json!({"device": v["device"], "dtype": v["dtype"]});
-                live = v["reusable"].as_bool().unwrap_or(false)
-                    || matches!(state.as_str(), "loading" | "running" | "idle" | "ready");
+                live = v["reusable"] == true;
             } else if mode == "connect" {
                 state = "external".into();
             }
@@ -118,6 +117,7 @@ pub async fn list(a: &App) -> Result<Vec<Value>> {
         } else {
             match mode {
                 "connect" => vec!["connect", "cancel"],
+                _ if state == "loading" || state == "unloading" => vec!["cancel"],
                 _ if state == "running" || live => vec!["unload", "cancel"],
                 _ => vec!["load", "start", "cancel"],
             }
@@ -136,6 +136,32 @@ pub async fn list(a: &App) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+pub async fn unload_model(a: &App, id: &str) -> Result<()> {
+    let op = tokio::time::timeout(Duration::from_secs(2), a.operations.lock())
+        .await
+        .context("模型操作繁忙，请稍后重试")?;
+    ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
+    let m = a.model(id)?;
+    ensure!(
+        !a.active_jobs()?
+            .iter()
+            .any(|j| s(&j["input"], "model") == id),
+        "仍有任务使用此模型，请先取消或等候完成"
+    );
+    ensure!(!a.scheduler.in_use(id), "仍有 API 请求正在使用此模型");
+    let gate = a.scheduler.gate(id);
+    let _guard = gate.try_lock().context("模型操作进行中，请稍后重试")?;
+    let _lease = scheduler::stream(a, id);
+    drop(op);
+    if matches!(s(&m, "kind"), "tts" | "asr") {
+        voice::unload(a, id).await
+    } else {
+        tokio::time::timeout(Duration::from_secs(11), engines::unload(a, id))
+            .await
+            .context("卸载引擎超时")?
+    }
+}
+
 pub async fn action(a: &App, req: &Value) -> Result<Value> {
     let id = s(req, "id");
     let act = s(req, "action");
@@ -145,25 +171,16 @@ pub async fn action(a: &App, req: &Value) -> Result<Value> {
             let mut n = 0;
             for j in a.active_jobs()? {
                 if s(&j["input"], "model") == id {
-                    a.save("cancel", &json!({"id":s(&j,"id")}))?;
+                    harness::cancel_job(a, s(&j, "id")).await?;
                     n += 1;
                 }
             }
-            Ok(json!({"ok":true,"cancelled":n}))
+            // During approval the model job is already terminal.
+            let approvals = harness::cancel_approvals(a, id).await?;
+            Ok(json!({"ok":true,"cancelled":n,"approvals":approvals}))
         }
         "unload" | "stop" => {
-            ensure!(
-                !a.active_jobs()?
-                    .iter()
-                    .any(|j| s(&j["input"], "model") == id),
-                "仍有任务使用此模型，请先取消或等候完成"
-            );
-            ensure!(!a.scheduler.in_use(id), "仍有 API 请求正在使用此模型");
-            if matches!(s(&m, "kind"), "tts" | "asr") {
-                voice::unload(a, id).await?;
-            } else {
-                engines::unload(a, id).await?;
-            }
+            unload_model(a, id).await?;
             Ok(json!({"ok":true}))
         }
         "connect" | "probe" => {
@@ -171,6 +188,8 @@ pub async fn action(a: &App, req: &Value) -> Result<Value> {
             Ok(json!({"ok":p["status"] == "match","probe":p}))
         }
         "load" | "start" => {
+            let _op = a.operations.lock().await;
+            ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
             ensure!(
                 !(m.get("remote").is_some() || s(&m, "source") == "http"),
                 "外部服务仅连接，ModuHelm 不会加载或停止它；请使用 connect"
@@ -228,6 +247,7 @@ pub fn validate_manifest(v: &Value) -> Result<()> {
     let id = s(v, "id");
     ensure!(valid(id), "适配器 id 必须仅含字母数字和连字符");
     ensure!(!s(v, "name").trim().is_empty(), "请填写适配器名称");
+    publisher::check_reserved_component(id, s(v, "name"))?;
     ensure!(!s(v, "version").trim().is_empty(), "请填写适配器版本");
     ensure!(
         matches!(s(v, "kind"), "chat" | "tts" | "asr" | "multimodal"),
@@ -259,7 +279,7 @@ pub fn validate_manifest(v: &Value) -> Result<()> {
     if let Some(cmd) = v.get("command") {
         ensure!(
             cmd.as_array()
-                .is_some_and(|c| !c.is_empty() && c[0].is_string()),
+                .is_some_and(|c| !c.is_empty() && c.iter().all(Value::is_string)),
             "command 必须是非空字符串数组"
         );
     }
@@ -286,14 +306,12 @@ pub fn adapter_action(a: &App, req: &Value) -> Result<Value> {
             bail!("没有可回滚的适配器版本");
         };
         let old = a.get("adapters", id)?;
+        let backup = json!({"id":uid(),"adapterId":id,"adapter":old,"at":now()});
+        let mut rows = vec![("adapters", &last["adapter"])];
         if old.is_object() {
-            a.save(
-                "adapter_history",
-                &json!({"id":format!("{id}:{}",now()),"adapterId":id,"adapter":old,"at":now()}),
-            )?;
+            rows.push(("adapter_history", &backup));
         }
-        a.save("adapters", &last["adapter"])?;
-        a.remove("adapter_history", s(&last, "id"))?;
+        a.change_records(&rows, &[("adapter_history", s(&last, "id"))])?;
         return Ok(json!({"ok":true,"adapter":last["adapter"]}));
     }
     let mut m = req["adapter"].clone();
@@ -304,15 +322,16 @@ pub fn adapter_action(a: &App, req: &Value) -> Result<Value> {
         ensure!(!old.is_object(), "适配器已存在，请使用 update");
     } else if act == "update" {
         ensure!(old.is_object(), "适配器不存在，请先 register");
-        a.save(
-            "adapter_history",
-            &json!({"id":format!("{id}:{}",now()),"adapterId":id,"adapter":old,"at":now()}),
-        )?;
     } else {
         bail!("action 必须是 validate / register / update / rollback");
     }
     m["updatedAt"] = json!(now());
-    a.save("adapters", &m)?;
+    let backup = json!({"id":uid(),"adapterId":id,"adapter":old,"at":now()});
+    let mut rows = vec![("adapters", &m)];
+    if act == "update" {
+        rows.push(("adapter_history", &backup));
+    }
+    a.save_records(&rows)?;
     Ok(json!({"ok":true,"adapter":m}))
 }
 

@@ -35,6 +35,7 @@ function mountDraftField(r, t) {
       composerKit.mountComposer(r.id, el, r.draft || '', (md) => {
         if (r.draft === md) return
         r.draft = md
+        if (typeof syncComposeSendButton === 'function') syncComposeSendButton(r.id)
         save()
       }, (presentAttIds) => {
         const list = uploads.get(r.id)
@@ -51,6 +52,7 @@ function mountDraftField(r, t) {
           hidePillPreview()
           r.file = list[0]?.name || ''
           if (!list.length) uploads.delete(r.id)
+          if (typeof syncComposeSendButton === 'function') syncComposeSendButton(r.id)
           save()
         }
       })
@@ -76,6 +78,13 @@ function focusDraftFor(sessionId) {
   const target = refs[sessionId]?.querySelector('#draft')
   if (target) { target.focus(); return true }
   return false
+}
+
+function disposeDraftField(sessionId) {
+  if (!sessionId) return
+  try {
+    if (typeof composerKit?.disposeComposer === 'function') composerKit.disposeComposer(sessionId)
+  } catch {}
 }
 
 window.addEventListener('resize', () => {

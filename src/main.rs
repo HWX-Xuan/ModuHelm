@@ -13,6 +13,7 @@ mod engines;
 mod events;
 mod harness;
 mod images;
+mod live;
 mod local;
 mod managed;
 mod models;
@@ -85,7 +86,16 @@ fn main() {
                 .join("ModuHelm")
         });
     if let Err(e) = start(root.clone()) {
+        if security::check_home(&root).is_err() {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
         let _ = fs::create_dir_all(&root);
         let _ = fs::write(root.join("startup.log"), format!("{e:#}"));
+        eprintln!("{e:#}");
+        std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod cp1;

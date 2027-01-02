@@ -35,7 +35,11 @@ pub async fn monitor_system(a: App) {
 
 pub fn timeline(a: &App, req: &Value) -> Result<Value> {
     let v = &req["timeline"];
-    for key in ["clips", "lanes", "marks"] {
+    ensure!(
+        v["clips"].as_array().is_some_and(|l| l.len() <= 500),
+        "时间线片段不能超过 500 个"
+    );
+    for key in ["lanes", "marks"] {
         ensure!(
             v[key].as_array().is_some_and(|l| l.len() <= 20000),
             "无效时间线"
@@ -74,13 +78,13 @@ pub fn timeline(a: &App, req: &Value) -> Result<Value> {
                     .is_none_or(|n| n.as_f64().is_some_and(|x| (0.0..=86400.).contains(&x))),
             "片段倍速或偏移无效"
         );
+        let start = c["start"].as_f64();
+        let len = c["len"].as_f64();
         ensure!(
             valid(s(c, "id"))
                 && c["lane"].as_u64().is_some_and(|n| n < lanes.len() as u64)
-                && c["start"]
-                    .as_f64()
-                    .is_some_and(|n| (0.0..=86400.).contains(&n))
-                && c["len"].as_f64().is_some_and(|n| n > 0. && n <= 86400.)
+                && start.is_some_and(|s0| (0.0..86400.).contains(&s0))
+                && len.is_some_and(|l0| l0 >= 0.01 && l0 <= 86400. - start.unwrap_or(0.0))
                 && c["text"].is_string(),
             "片段无效"
         );

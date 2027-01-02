@@ -239,9 +239,9 @@ pub async fn handle(a: &App, post: bool, req: &Value) -> Result<Value> {
             .iter()
             .map(|id| catalog::provider(a, id).map(redacted))
             .collect::<Result<Vec<_>>>()?;
-        let error = a.catalog.lock().unwrap().error.clone();
+        let state = a.catalog.lock().unwrap();
         return Ok(
-            json!({"providers":providers,"catalog":catalog::directory(),"configError":error}),
+            json!({"providers":providers,"catalog":catalog::directory(),"configError":state.error,"backupWarning":state.backup_warning}),
         );
     }
     if req["action"] == "open" {
@@ -252,6 +252,7 @@ pub async fn handle(a: &App, post: bool, req: &Value) -> Result<Value> {
                 .join("System32/notepad.exe"),
         )
         .arg(path)
+        .kill_on_drop(false)
         .spawn()?;
         return Ok(json!({"ok":true}));
     }
@@ -264,7 +265,7 @@ pub async fn handle(a: &App, post: bool, req: &Value) -> Result<Value> {
             )
         }
         catalog::reload(a)?;
-        return Ok(json!({"ok":true}));
+        return Ok(json!({"ok":true,"backupWarning":a.catalog.lock().unwrap().backup_warning}));
     }
     let id = s(req, "id");
     ensure!(
@@ -297,7 +298,7 @@ pub async fn handle(a: &App, post: bool, req: &Value) -> Result<Value> {
     if action == "delete" {
         ensure!(old.is_object(), "提供商不存在");
         catalog::change(a, id, None)?;
-        return Ok(json!({"ok":true}));
+        return Ok(json!({"ok":true,"backupWarning":a.catalog.lock().unwrap().backup_warning}));
     }
     ensure!(matches!(action, "save" | "discover"), "未知的提供商操作");
     let base = address(req)?;
@@ -350,7 +351,9 @@ pub async fn handle(a: &App, post: bool, req: &Value) -> Result<Value> {
     p["models"] = req["models"].clone();
     catalog::change(a, id, Some(&p))?;
     let p = catalog::provider(a, id)?;
-    Ok(redacted(p))
+    let mut out = redacted(p);
+    out["backupWarning"] = json!(a.catalog.lock().unwrap().backup_warning);
+    Ok(out)
 }
 
 pub async fn send(a: &App, m: &Value, req: &Value, job: &mut Value) -> Result<reqwest::Response> {

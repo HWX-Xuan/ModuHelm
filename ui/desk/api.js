@@ -1,27 +1,46 @@
-const hashRaw=location.hash.slice(1),hashQ=hashRaw.indexOf('?'),hashChild=hashQ>=0?new URLSearchParams(hashRaw.slice(hashQ+1)):null,nativeChild=window.moduHelmNative?(hashChild?.get('child')?{panel:hashChild.get('child'),label:hashChild.get('label')||''}:(sessionStorage.getItem('nativeChild')?{panel:sessionStorage.getItem('nativeChild'),label:sessionStorage.getItem('nativeChildLabel')||''}:null)):null
+const hashRaw=location.hash.slice(1),hashQ=hashRaw.indexOf('?'),hashChild=hashQ>=0?new URLSearchParams(hashRaw.slice(hashQ+1)):null
+if(window.moduHelmNative&&hashChild?.get('child')){
+ sessionStorage.setItem('nativeChild',hashChild.get('child')||'')
+ sessionStorage.setItem('nativeChildLabel',hashChild.get('label')||'')
+ sessionStorage.setItem('nativeChildKind',hashChild.get('kind')||'')
+}
+const nativeChild=window.moduHelmNative?(hashChild?.get('child')?{panel:hashChild.get('child'),label:hashChild.get('label')||'',kind:hashChild.get('kind')||''}:(sessionStorage.getItem('nativeChild')?{panel:sessionStorage.getItem('nativeChild'),label:sessionStorage.getItem('nativeChildLabel')||'',kind:sessionStorage.getItem('nativeChildKind')||''}:null)):null
+const isNativeDialogChild=!!(nativeChild&&(nativeChild.kind==='dialog'||String(nativeChild.panel||'').startsWith('dialog:')))
 const token=(hashQ>=0?hashRaw.slice(0,hashQ):hashRaw)||sessionStorage.getItem('token')
 if(!token)throw Error('请从桌面程序打开，或使用带有本机令牌的链接')
 sessionStorage.setItem('token',token)
 const recoveredLoad=/[?&]recover=/.test(location.search)
 history.replaceState(null,'',location.pathname)
+function isBearerOnlyPost(path){
+ const clean=String(path||'').split('?')[0].replace(/^\/+|\/+$/g,'')
+ if(clean==='jobs'||clean==='show'||clean==='params/resolve'||clean==='params/validate'||clean==='context/plan'||clean==='v1/chat/completions')return true
+ return /^jobs\/[^/]+\/(cancel|retry)$/.test(clean)
+}
 async function api(path,body,blob=false){
  if(path==='window'&&body&&nativeChild&&!body.label)body={...body,label:nativeChild.label}
- const needsAdmin=path==='recovery'||path==='context/engine'||path==='context/folds'||path==='workbench-ui'||path.startsWith('capability/')||(path==='plugins'||path.startsWith('plugin-dev/')||path==='clients'||path==='sessions/search')||(body&&(path.startsWith('harness/')||['providers','conversations','attachments','local-file','notify'].includes(path)))
+ const clean=String(path||'').split('?')[0].replace(/^\/+|\/+$/g,'')
+ const needsAdmin=body?!isBearerOnlyPost(clean):(clean==='state'||clean==='recovery'||clean==='context/engine'||clean==='context/folds'||clean==='workbench-ui'||clean.startsWith('capability/')||clean==='plugins'||clean.startsWith('plugin-dev/')||clean==='clients'||clean==='sessions/search')
  const management=needsAdmin&&window.__mhAdmin?await Promise.race([window.__mhAdmin,new Promise(resolve=>setTimeout(()=>resolve(''),3000))]):''
  const res=await fetch('/api/'+path,{redirect:'error',headers:{...(management?{'X-ModuHelm-Management':management}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  if(!res.ok){
   const bodyErr=await res.json().catch(()=>({}))
   const err=Error(bodyErr.error?.message||res.statusText)
+  err.status=res.status
   if(bodyErr.error?.code)err.code=bodyErr.error.code
   if(Array.isArray(bodyErr.error?.errors))err.errors=bodyErr.error.errors
+  if(bodyErr.error?.status)err.exitStatus=bodyErr.error.status
+  err.body=bodyErr
   throw err
  }
  if(body&&(path==='jobs'||path==='harness/runs'||path.startsWith('harness/approvals/')))schedulePoll(true)
  return blob?res.blob():res.json()
 }
-const [initialState,project,jobSnapshot]=await Promise.all([api('state'),api('timeline'),api(window.moduHelmNative?'jobs?snapshot=1':'jobs')])
+const needsTimelineOnBoot=!nativeChild||nativeChild.panel==='timeline'
+const initialJobsPath=isNativeDialogChild?'jobs?view=active&snapshot=1':(window.moduHelmNative?'jobs?snapshot=1':'jobs')
+const [initialState,project,jobSnapshot]=await Promise.all([api('state'),needsTimelineOnBoot?api('timeline'):Promise.resolve({}),api(initialJobsPath)])
 const initialJobs=jobSnapshot.jobs||jobSnapshot
-let hw=initialState,voices=[],jobs=[],revision=-1,lastTime='',pendingSave=Promise.resolve(),startComplete=false,stateSeq=0
+let hw=initialState,voices=[],jobs=[],revision=-1,lastTime='',pendingSave=Promise.resolve(),startComplete=false,stateSeq=0,pendingJobWrites=Number(initialState?.pendingJobWrites)||0
+const isJobSavePending=j=>j?.storageError?.code==='JOB_SAVE_PENDING'
 function reportError(e){say(e.message||String(e));console.error(e)}
 function timeData(){return {marks:S.marks,lanes:S.lanes,clips:S.clips,heights:S.heights}}
 function syncTimeline(){
@@ -43,6 +62,7 @@ function hardware(){
 }
 function setState(data){
  hw=data;voices=data.voices;live={}
+ pendingJobWrites=Number(data?.pendingJobWrites)||0
  services.fill(null);catalog.fill(null);models.fill(null)
  for(const m of data.models){
   if(!S.slots.includes(m.id))S.slots.push(m.id)
@@ -114,9 +134,10 @@ function backupAndPurgeLegacyHarness(){
  return rows.length
 }
 function reconcile(data){
- const old=new Map(jobs.map(j=>[j.id,j.state]))
- const finished=old.size>0&&data.some(j=>old.has(j.id)&&['queued','waiting','running'].includes(old.get(j.id))&&!isActive(j))
+ const old=new Map(jobs.map(j=>[j.id,j.state+'|'+(j.attempt||1)+'|'+(j.storageError?.code||'')]))
+ const finished=old.size>0&&data.some(j=>{const prev=(old.get(j.id)||'').split('|')[0];return old.has(j.id)&&['queued','waiting','running'].includes(prev)&&!isActive(j)})
  jobs=data
+ reconcileJobSummaryWithJobs(data)
  backupAndPurgeLegacyHarness()
  tasks=jobs.filter(isActive).map(j=>({id:j.id,row:j.input.session,internal:isInternalAgentJob(j),m:slotOf(j.input.model),label:jobNames[j.input.kind]+' · '+(j.input.title||question(j.input).slice(0,28)),pct:j.progress?.total?Math.round(j.progress.current/j.progress.total*100):0}))
  const prev=focusId||cur().id
@@ -126,7 +147,7 @@ function reconcile(data){
   const input=j.input,k=input.kind==='reference'?3:['chat','synth','asr','design'].indexOf(input.kind)
   if(input.session==='__auto_title__')continue
   if(isInternalAgentJob(j)||isLegacyHarnessJob(j))continue
-  if(old.get(j.id)!==j.state&&old.size&&!isActive(j))log(esc((jobNames[input.kind]||'任务')+' · '+statuses[j.state]+' '+(j.error?.message||'')))
+  if((old.get(j.id)||'').split('|')[0]!==j.state&&old.size&&!isActive(j))log((jobNames[input.kind]||'任务')+' · '+statuses[j.state]+' '+(j.error?.message||''))
   if(k<0)continue
   let id=/^[a-zA-Z0-9-]{1,100}$/.test(input.session||'')?input.session:'job-'+j.id
   if(Object.hasOwn(utilities,id)||id in Object.prototype||byId.has(id)&&!S.history[k].includes(byId.get(id)))id='job-'+j.id
@@ -144,10 +165,11 @@ function reconcile(data){
  if(active)S.tab[S.mode]=S.history[S.mode].indexOf(active)
  if(!startComplete)return
  updateTools();updateModelBars()
- const structural=old.size!==data.length||data.some(j=>old.get(j.id)!==j.state)
+ const structural=old.size!==data.length||data.some(j=>old.get(j.id)!==j.state+'|'+(j.attempt||1)+'|'+(j.storageError?.code||''))
  if(structural){
   render()
-  if(popup==='tasks')tasksView()
+  if(popup==='tasks'&&typeof renderTasksPopup==='function')renderTasksPopup()
+  else if(popup==='tasks')tasksView()
   checkDeferred()
   }else{
    for(const p of sessions()){
@@ -169,32 +191,238 @@ function reconcile(data){
 }
 let checking=false,lastProbe=0,lastSensor=0,forceStateOnce=false
 let pollTimer, pollAgain=false
+const jobSummaryState={items:[],nextCursor:null,hasMore:false,loading:false,loaded:false,error:''}
+const pendingJobDetails=new Set()
+const deletedJobSessions=new Set()
+function jobToSummaryRow(j){
+ if(!j||!j.id)return j
+ const res=j.result&&typeof j.result==='object'?{
+  ...(j.result.textPreview!=null?{textPreview:j.result.textPreview}:(typeof j.result.text==='string'?{textPreview:j.result.text.slice(0,220)}:{})),
+  ...(Array.isArray(j.result.files)?{files:j.result.files}:{}),
+  ...(j.result.duration_s!=null?{duration_s:j.result.duration_s}:{}),
+ }:j.result
+ return {...j,result:res}
+}
+function reconcileJobSummaryWithJobs(updatedJobs){
+ if(!jobSummaryState.items.length||!Array.isArray(updatedJobs)||!updatedJobs.length)return false
+ const byId=new Map(updatedJobs.map(j=>[j.id,j]))
+ let changed=false
+ jobSummaryState.items=jobSummaryState.items.map(item=>{
+  const fresh=byId.get(item.id)
+  if(!fresh)return item
+  if(item.state!==fresh.state||(item.attempt||1)!==(fresh.attempt||1)||(item.storageError?.code||'')!==(fresh.storageError?.code||'')||item.ended!==fresh.ended||item.error?.message!==fresh.error?.message||item.progress?.stage!==fresh.progress?.stage){
+   changed=true
+   return jobToSummaryRow(fresh)
+  }
+  return item
+ })
+ return changed
+}
+function removeJobFromSummary(jobId){
+ if(!jobId)return
+ pendingJobDetails.delete(jobId)
+ const before=jobSummaryState.items.length
+ jobSummaryState.items=jobSummaryState.items.filter(j=>j.id!==jobId)
+ if(jobSummaryState.items.length!==before){
+  if(refs.jobs)refs.jobs.innerHTML=taskHTML()
+  if(popup==='tasks'&&typeof renderTasksPopup==='function')renderTasksPopup()
+ }
+}
+function removeSessionFromJobSummary(sessionId){
+ if(!sessionId)return
+ deletedJobSessions.add(sessionId)
+ for(const j of jobs)if(j.input?.session===sessionId)pendingJobDetails.delete(j.id)
+ const before=jobSummaryState.items.length
+ jobSummaryState.items=jobSummaryState.items.filter(j=>j.input?.session!==sessionId)
+ if(jobSummaryState.items.length!==before){
+  if(refs.jobs)refs.jobs.innerHTML=taskHTML()
+  if(popup==='tasks'&&typeof renderTasksPopup==='function')renderTasksPopup()
+ }
+}
+function mergeJobSummaryItems(incoming,reset){
+ if(reset){
+  const seen=new Set(incoming.map(j=>j.id))
+  const byJobId=new Map(jobs.map(j=>[j.id,j]))
+  const tail=[]
+  for(const item of jobSummaryState.items){
+   if(seen.has(item.id))continue
+   if(item.input?.session&&deletedJobSessions.has(item.input.session))continue
+   const fresh=byJobId.get(item.id)
+   tail.push(fresh?jobToSummaryRow(fresh):item)
+  }
+  jobSummaryState.items=[...incoming,...tail]
+ }else{
+  const seen=new Set(jobSummaryState.items.map(j=>j.id))
+  for(const j of incoming)if(!seen.has(j.id)){seen.add(j.id);jobSummaryState.items.push(j)}
+ }
+}
+async function loadJobSummaryPage(reset=false){
+ if(jobSummaryState.loading)return jobSummaryState
+ jobSummaryState.loading=true
+ jobSummaryState.error=''
+ if(typeof S==='object'&&S)S.jobSummaryError=''
+ try{
+  const q=new URLSearchParams({view:'summary',limit:'50'})
+  if(!reset&&jobSummaryState.nextCursor!=null)q.set('before',String(jobSummaryState.nextCursor))
+  const res=await api('jobs?'+q.toString())
+  const rows=Array.isArray(res?.jobs)?res.jobs:[]
+  if(reset){
+   jobSummaryState.items=rows
+   jobSummaryState.nextCursor=res?.nextCursor??null
+   jobSummaryState.hasMore=!!res?.hasMore
+  }else{
+   mergeJobSummaryItems(rows,false)
+   jobSummaryState.nextCursor=res?.nextCursor??null
+   jobSummaryState.hasMore=!!res?.hasMore
+  }
+  jobSummaryState.loaded=true
+  jobSummaryState.error=''
+  if(typeof S==='object'&&S)S.jobSummaryError=''
+ }catch(e){
+  const msg=e?.message||String(e)
+  jobSummaryState.error=msg
+  if(typeof S==='object'&&S)S.jobSummaryError=msg
+  reportError(e)
+ }finally{
+  jobSummaryState.loading=false
+  if(refs.jobs)refs.jobs.innerHTML=taskHTML()
+  if(popup==='tasks'){
+   if(typeof renderTasksPopup==='function')renderTasksPopup()
+   else dialog('tasks','任务与队列',taskHTML(true))
+  }
+ }
+ return jobSummaryState
+}
+function jobSummaryChanged(old,s){
+ if(!old)return true
+ return old.state!==s.state
+  ||(Number(old.attempt)||1)!==(Number(s.attempt)||1)
+  ||(old.ended??null)!==(s.ended??null)
+  ||(old.storageError?.code||'')!==(s.storageError?.code||'')
+}
+async function syncJobsIncremental({includeSummary=false}={}){
+ let ok=true
+ const snap=await api('jobs?view=active&snapshot=1')
+ const activeList=Array.isArray(snap)?snap:(snap?.jobs||[])
+ const activeIds=new Set(activeList.map(j=>j.id))
+ const prevById=new Map(jobs.map(j=>[j.id,j]))
+ const finishedIds=jobs.filter(j=>isActive(j)&&!activeIds.has(j.id)).map(j=>j.id)
+ for(const id of finishedIds)pendingJobDetails.add(id)
+ if(jobSummaryState.loaded){
+  for(const item of jobSummaryState.items){
+   if(isActive(item)&&!activeIds.has(item.id))pendingJobDetails.add(item.id)
+  }
+ }
+ if(includeSummary||finishedIds.length>0||pendingJobDetails.size>0||(!activeList.length&&!isNativeDialogChild)){
+  try{
+   let cursor=null,pages=0,firstPageRes=null
+   while(pages<5){
+    const q=new URLSearchParams({view:'summary',limit:'50'})
+    if(cursor!=null)q.set('before',String(cursor))
+    const sumRes=await api('jobs?'+q.toString())
+    const sumRows=Array.isArray(sumRes?.jobs)?sumRes.jobs:[]
+    if(pages===0){
+     firstPageRes=sumRes
+     if(jobSummaryState.loaded){
+      mergeJobSummaryItems(sumRows,true)
+      if(jobSummaryState.nextCursor==null&&sumRes?.nextCursor!=null){
+       jobSummaryState.nextCursor=sumRes.nextCursor
+       jobSummaryState.hasMore=!!sumRes.hasMore
+      }
+     }
+    }
+    let allChangedOrNew=sumRows.length>=50
+    for(const s of sumRows){
+     if(s.input?.session&&deletedJobSessions.has(s.input.session))continue
+     const old=prevById.get(s.id)
+     if(jobSummaryChanged(old,s))pendingJobDetails.add(s.id)
+     else allChangedOrNew=false
+    }
+    pages++
+    if(!allChangedOrNew||!sumRes?.hasMore||sumRes?.nextCursor==null)break
+    cursor=sumRes.nextCursor
+   }
+  }catch{
+   ok=false
+  }
+ }
+ const BATCH_SIZE=12,MAX_BATCHES_PER_TICK=4
+ const fetched=[],removedIds=[]
+ for(let b=0;b<MAX_BATCHES_PER_TICK&&pendingJobDetails.size>0;b++){
+  const batch=[...pendingJobDetails].slice(0,BATCH_SIZE)
+  const results=await Promise.all(batch.map(id=>
+   api('jobs/'+id)
+    .then(job=>({id,ok:true,job}))
+    .catch(err=>({id,ok:false,status:err?.status||0}))
+  ))
+  let batchFailed=false
+  for(const res of results){
+   if(res.ok&&res.job){
+    pendingJobDetails.delete(res.id)
+    if(!(res.job.input?.session&&deletedJobSessions.has(res.job.input.session))){
+     fetched.push(res.job)
+    }
+   }else if(res.status===404){
+    pendingJobDetails.delete(res.id)
+    removedIds.push(res.id)
+   }else{
+    ok=false
+    batchFailed=true
+   }
+  }
+  if(batchFailed)break
+ }
+ for(const id of removedIds){
+  prevById.delete(id)
+  removeJobFromSummary(id)
+ }
+ for(const j of activeList){
+  if(!(j.input?.session&&deletedJobSessions.has(j.input.session)))prevById.set(j.id,j)
+ }
+ for(const j of fetched)prevById.set(j.id,j)
+ const merged=[...prevById.values()].sort((a,b)=>(b.created||0)-(a.created||0))
+ reconcile(merged)
+ if(jobSummaryState.loaded&&(finishedIds.length>0||fetched.length>0||removedIds.length>0)){
+  if(refs.jobs)refs.jobs.innerHTML=taskHTML()
+  if(popup==='tasks'&&typeof renderTasksPopup==='function')renderTasksPopup()
+ }
+ const hasPending=pendingJobDetails.size>0
+ if(hasPending)pollAgain=true
+ return {ok,hasPending}
+}
 function pollingActive(){
- return tasks.length>0||Object.values(harnessRuns).some(r=>r&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(r.state))
+ return tasks.length>0||(!isNativeDialogChild&&Object.values(harnessRuns).some(r=>r&&['queued','running','waiting_resource','waiting_approval','cancelling'].includes(r.state)))
 }
 function schedulePoll(immediate=false){
  clearTimeout(pollTimer)
  if(checking){pollAgain ||= immediate;return}
+ const idleDelay=isNativeDialogChild?(nativeChild.panel==='dialog:dock'?6000:15000):5000
  pollTimer=setTimeout(async()=>{
   await poll()
   schedulePoll(pollAgain)
   pollAgain=false
- },immediate?0:pollingActive()?160:document.hidden?12000:5000)
+ },immediate?0:pollingActive()?160:document.hidden?12000:idleDelay)
 }
 async function poll(){
  if(checking)return
  checking=true
  try{
   const status=await api('status')
-  if(status.revision!==revision){
+  const nextPending=Number(status.pendingJobWrites)||0
+  const pendingChanged=nextPending!==pendingJobWrites
+  pendingJobWrites=nextPending
+  if(status.revision!==revision||pendingChanged||pendingJobDetails.size>0){
    const count=tasks.length
-   const treeChanged=await refreshTrees();reconcile(await api('jobs'));if(treeChanged)render();else harnessUpdateDom()
-   revision=status.revision
+   const treeChanged=isNativeDialogChild?false:await refreshTrees()
+   const syncRes=await syncJobsIncremental({includeSummary:pendingChanged||count===0||status.revision!==revision})
+   if(treeChanged||pendingChanged)render();else if(!isNativeDialogChild)harnessUpdateDom()
+   if(pendingChanged){buildStrip();if(popup==='tasks'&&typeof renderTasksPopup==='function')renderTasksPopup()}
+   if(syncRes?.ok&&!syncRes?.hasPending)revision=status.revision
    if(count!==tasks.length||!count||jobs.some(j=>isActive(j)&&j.progress?.ready&&!services[slotOf(j.input.model)]?.online))forceStateOnce=true
   }
   if(forceStateOnce){forceStateOnce=false;lastProbe=Date.now();await refreshState(true)}
   else if(Date.now()-lastProbe>(pollingActive()?6500:30000)){lastProbe=Date.now();await refreshState()}
-  else if(Date.now()-lastSensor>(pollingActive()||winMap.has('performance')?1500:15000)){
+  else if(!isNativeDialogChild&&Date.now()-lastSensor>(pollingActive()||winMap.has('performance')||nativeChild?.panel==='monitor'?1500:15000)){
    lastSensor=Date.now()
    const before=hardwareKey();Object.assign(hw,await api('hardware'))
    if(before!==hardwareKey()){restartSamples();topbar()}
@@ -207,7 +435,8 @@ async function boot(){
  if(window.moduHelmNative&&!nativeChild&&await bootDailyShell())return
  if(!S.defaultWorkspace)S.defaultWorkspace=initialState.workspaceDefault||''
  for(const row of S.history.flat())if(!row.workspace)row.workspace=S.defaultWorkspace
- await refreshTrees();reconcile(initialJobs)
+ if(!isNativeDialogChild)await refreshTrees()
+ reconcile(initialJobs)
  if(!S.last){
   S.history.forEach((rows,t)=>{
    const model=services.findIndex(m=>serviceModes(m).includes(t))
@@ -215,8 +444,17 @@ async function boot(){
    S.tab[t]=0
   })
  }
-  start();setScale();beginCharts();initSix();updateModelBars()
-  if(nativeChild)mountNativeChild()
+ if(nativeChild){
+  setScale();initSix();startNativeChild();updateModelBars()
+  startComplete=true;lastTime=JSON.stringify(timeData())
+  addEventListener('unhandledrejection',e=>{reportError(e.reason);e.preventDefault()})
+  await api('ready',{})
+  if(typeof initPluginsUI==='function')initPluginsUI()
+  document.addEventListener('visibilitychange',()=>schedulePoll(!document.hidden))
+  schedulePoll()
+  return
+ }
+ start();setScale();beginCharts();initSix();updateModelBars()
  startComplete=true;lastTime=JSON.stringify(timeData())
  document.addEventListener('pointerdown',e=>{
   if(!window.moduHelmNative||e.button!==0||!e.target.closest('#top')||e.target.closest('button,input'))return

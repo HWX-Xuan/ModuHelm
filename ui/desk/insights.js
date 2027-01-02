@@ -1,6 +1,7 @@
 // v0.3.1: three session-bound, dockable insight panels (statistics / token usage / context).
 // v0.3.2: compact composer entries open anchored info cards; cards can detach to the same panels.
-let contextVersionCache=null,contextVersionLoading=false,contextVersionError='',insightSig=new Map(),insightCardSession='';
+let contextVersionCache=null,contextVersionLoading=false,contextVersionError='',contextVersionSeq=0,insightSig=new Map(),insightCardSession='';
+function invalidateContextVersions(){contextVersionSeq++;contextVersionCache=null;contextVersionError='';contextVersionLoading=false}
 const nfmt=n=>n==null?'未知':Number(n).toLocaleString('zh-CN');
 const pctOf=(a,b)=>b>0?Math.round(a/b*100):0;
 const insightSession=id=>panelTarget(id).r?.id;
@@ -84,14 +85,18 @@ function providerMenu(anchor,session){
  const status=providerStatus.get(session),data=status?.data
  if(!data)return
  const options=data.providers.map(d=>'<option value="'+esc(d.id)+'">'+esc(d.id==='official-harness'?'官方执行器':d.id)+'</option>').join('')
- if(!dropdown('insight-provider',anchor,'<b>执行器切换与能力说明</b><label>本会话<select id="pickProvider">'+options+'</select></label><p class="icFoot"></p><strong class="nativeRisk" hidden></strong><button class="box" id="bindProvider">切换执行器</button>','执行器切换与能力说明'))return
- const select=layer.querySelector('#pickProvider'),button=layer.querySelector('#bindProvider'),hint=layer.querySelector('p')
+ if(!dropdown('insight-provider',anchor,'<div class="between"><b>执行器切换与能力说明</b><span id="providerIdentityBadge"></span></div><label>本会话<select id="pickProvider">'+options+'</select></label><p class="icFoot"></p><strong class="nativeRisk" hidden></strong><button class="box" id="bindProvider">切换执行器</button>','执行器切换与能力说明'))return
+ const select=layer.querySelector('#pickProvider'),button=layer.querySelector('#bindProvider'),hint=layer.querySelector('p'),badgeSlot=layer.querySelector('#providerIdentityBadge')
  select.value=data.bound
  select.onchange=()=>{
   const d=data.providers.find(x=>x.id===select.value)
-  hint.textContent=!d?'绑定已失效，请重新选择。':(d.id==='official-harness'?'官方工具调用，中断后需检查。':'外部执行器，支持单次模型调用与检查点恢复。')+'支持审批、取消和执行轨迹。切换对下次运行生效。'
+  const isOfficial=d?.identity?d.identity.trustOrigin==='builtin'&&d.identity.officialVerified===true:d?.id==='official-harness'
+  if(badgeSlot&&typeof trustBadgeHTML==='function'){
+   badgeSlot.innerHTML=d?trustBadgeHTML({identity:d.identity||{trustOrigin:isOfficial?'builtin':'third-party',officialVerified:isOfficial}}):''
+  }
+  hint.textContent=!d?'绑定已失效，请重新选择。':(isOfficial?'官方工具调用，中断后需检查。':'外部执行器，支持单次模型调用与检查点恢复。')+'支持审批、取消和执行轨迹。切换对下次运行生效。'
   const warning=layer.querySelector('.nativeRisk')
-  warning.hidden=!d||d.id==='official-harness'
+  warning.hidden=!d||isOfficial
   warning.textContent=data.nativeWarning
   button.disabled=!d
  }
@@ -120,7 +125,12 @@ const stats=`<b>${nfmt(s.chat)} 轮 ${nfmt(stepsCount)} 步</b>${m.speed?`<span 
  if(m.c&&m.used>0)chips.push(['context','上下文管理',context]);
  refreshProvider(r.id)
  const data=providerStatus.get(r.id)?.data,provider=data?.bound
- if(provider&&(provider!=='official-harness'||data.providers.length>1))chips.unshift(['provider','执行器切换与能力说明','<span data-harness="'+esc(provider)+'">'+esc(provider==='official-harness'?'官方执行器':provider)+'</span>'])
+ if(provider&&(provider!=='official-harness'||data.providers.length>1)){
+  const boundObj=data.providers?.find(x=>x.id===provider)
+  const idObj=data.boundIdentity||boundObj?.identity
+  const badge=idObj&&typeof trustBadgeHTML==='function'?trustBadgeHTML({identity:idObj}):''
+  chips.unshift(['provider','执行器切换与能力说明','<span data-harness="'+esc(provider)+'">'+esc(provider==='official-harness'?'官方执行器':provider)+'</span>'+badge])
+ }
  return chips.map(([k,label,body])=>{
   const active=Object.keys(refs).some(id=>kind(id)===k&&(S.owners[id]===r.id||(!S.bindings[id]&&kind(id)===k)));
   return `<button class="insightChip metric${active?' sel':''}" data-a="insight:${k}" title="查看当前会话的${label}" aria-haspopup="dialog">${k==='provider'?I('Workflow'):k==='stats'?I('ChartNoAxesCombined'):k==='tokens'?I('Database'):''}${body}</button>`;
@@ -204,7 +214,7 @@ function insightCardHTML(sid,k){
   <p class="icFoot">${c.over?'未发送 · 输入估算':'实际发送估算'} ${c.afterTokens==null?'未知':nfmt(c.afterTokens)+' tok'} · 输出预留 ${nfmt(c.reserveOutput||0)} · 安全余量 ${nfmt(c.safetyMargin||0)}${c.reportedInput!=null?'<br>总预算按上报输入 '+nfmt(c.reportedInput)+' 计算':''}</p>
   <div class="icBar${cls}"><i style="width:${pct==null?0:Math.min(100,Math.max(pct>0?2:0,pct))}%"></i></div>
   <div class="icRows">${rows.map(([label,v,dot])=>icRow(label,v>0?`~${nfmt(v)}`:'0',colors[dot])).join('')}</div>
-  <details><summary>高级诊断 · 片段与裁剪理由</summary>${(c.fragments||[]).map(x=>'<p>'+fragmentLabel(x.kind)+' · '+fragmentLabel(x.decision)+' · '+(x.tokens==null?'未知':nfmt(x.tokens)+' tok')+' · '+fragmentLabel(x.reason)+'</p>').join('')}</details>
+  <details class="icDiag"><summary>高级诊断 · 片段与裁剪理由</summary><div class="icDiagList">${(c.fragments||[]).map(x=>'<p>'+fragmentLabel(x.kind)+' · '+fragmentLabel(x.decision)+' · '+(x.tokens==null?'未知':nfmt(x.tokens)+' tok')+' · '+fragmentLabel(x.reason)+'</p>').join('')||'<p class="muted">暂无片段诊断记录</p>'}</div></details>
   <p class="icFoot">${unknown?unknown+" 张图片用量未知，未计入估算。":""}${contextFacts(l)}<br>${c.estimated?'预请求估算（~）· ':''}${src}${c.trimmed?` · 已压缩 ${c.removedTurns} 轮`:''}</p>`;
 }
 function insightShell(id,body){
@@ -239,8 +249,8 @@ function renderInsights(){
  syncInspectorButtons()
 }
 function contextViewsChanged(){renderInsights()}
-function contextRefreshSoon(){if(contextVersionLoading||contextVersionCache||contextVersionError)return;contextVersionLoading=true;api('context/versions').then(r=>{contextVersionCache=r;contextVersionError='';contextVersionLoading=false;contextViewsChanged()}).catch(e=>{contextVersionLoading=false;contextVersionError='摘要载入失败 · '+e.message;contextViewsChanged()})}
-async function ctxVersionCall(body,refresh=true){try{await api('context/versions',body);contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();say('已更新摘要/消息管理')}catch(e){say('操作失败 · '+e.message)}}
+function contextRefreshSoon(){if(contextVersionLoading||contextVersionCache||contextVersionError)return;const seq=++contextVersionSeq;contextVersionLoading=true;api('context/versions').then(r=>{if(seq!==contextVersionSeq)return;contextVersionCache=r;contextVersionError='';contextVersionLoading=false;contextViewsChanged()}).catch(e=>{if(seq!==contextVersionSeq)return;contextVersionLoading=false;contextVersionError='摘要载入失败 · '+e.message;contextViewsChanged()})}
+async function ctxVersionCall(body,refresh=true){try{await api('context/versions',body);invalidateContextVersions();contextViewsChanged();contextRefreshSoon();say('已更新摘要/消息管理')}catch(e){say('操作失败 · '+e.message)}}
 // v0.4.3: the policy used to be read only from the last request's context, so
 // clicking policy/auto-rules re-rendered the old value. Keep an effective-policy
 // cache from the backend and refresh it after every change; both the classic
@@ -374,7 +384,7 @@ async function aiSummaryFor(sid,x){
  if(mdl.cloud&&!await sessionConfirm(sid,'使用云端摘要',[mdl.name+' 将收到较早历史文本，可能产生费用。'],'允许发送'))return;
  S.summaryModel=mid;save();
  say('正在用摘要模型 '+mid+' 生成较早历史摘要…原文仍完整保留');
- api('context/summarize',{session:sid,model:mid,allowCloud:!!mdl.cloud}).then(()=>{contextVersionCache=null;contextVersionError='';contextVersionLoading=false;say('已生成 AI 摘要并设为当前；下次超预算时优先使用');contextViewsChanged();contextRefreshSoon()}).catch(e=>say('AI 摘要未执行 · '+e.message));
+ api('context/summarize',{session:sid,model:mid,allowCloud:!!mdl.cloud}).then(()=>{invalidateContextVersions();say('已生成 AI 摘要并设为当前；下次超预算时优先使用');contextViewsChanged();contextRefreshSoon()}).catch(e=>say('AI 摘要未执行 · '+e.message));
 }
 function insightAct(a,raw,i,x,e){
  const d=x.dataset;
@@ -387,6 +397,7 @@ function insightAct(a,raw,i,x,e){
   const label=({stats:'会话统计',tokens:'Token 用量',context:'上下文管理'})[k]||'会话信息';
   if(!dropdown('insight-'+k,x,insightCardHTML(sid,k),label))return true;
   layer.firstElementChild?.classList.add('insightCard','insight-'+k);
+  layer.querySelectorAll('.icDiag').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(locateQuick)));
   locateQuick();
   return true;
  }
@@ -395,8 +406,8 @@ function insightAct(a,raw,i,x,e){
   if(sid&&revealInspector(sid,raw))close();
   return true;
  }
- if(a==='refreshInsights'){contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();say('已刷新会话数据');return true}
- if(a==='ctxReload'){contextVersionCache=null;contextVersionError='';contextVersionLoading=false;contextViewsChanged();contextRefreshSoon();return true}
+ if(a==='refreshInsights'){invalidateContextVersions();contextViewsChanged();contextRefreshSoon();say('已刷新会话数据');return true}
+ if(a==='ctxReload'){invalidateContextVersions();contextViewsChanged();contextRefreshSoon();return true}
   if(a==='ctxPolicy'){const sid=ctxActionSid(x);contextSetPolicy(sid,{policy:d.p},'上下文策略已更新');return true}
    if(a==='ctxAutoRules'){const sid=ctxActionSid(x),on=!contextPolicyCurrent(sid).autoRules;contextSetPolicy(sid,{autoRules:on},on?'已开启自动裁剪；超预算时按所选策略处理':'已关闭自动裁剪；超预算时会停下询问');return true}
    if(a==='ctxLimit'||a==='ctxReserve'||a==='ctxImageLimit'||a==='ctxBudget'){const sid=ctxActionSid(x);ctxBudgetOpen(sid,x);return true}

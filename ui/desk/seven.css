@@ -11,9 +11,14 @@
 .tog7{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:13px}.tog7 label{display:flex;align-items:center;gap:6px}
 .win7 .grip7{position:absolute;right:0;bottom:0;cursor:nwse-resize;width:18px;height:18px;background:repeating-linear-gradient(135deg,transparent 0 2px,var(--muted) 3px 4px);clip-path:polygon(100% 10%,10% 100%,100% 100%);opacity:.5;touch-action:none}
 .win7.dock7{border-radius:0;box-shadow:none}.dock7 .grip7{left:0;top:0;height:100%;width:6px;clip-path:none;cursor:ew-resize;background:transparent}.dock7 .titlebar{cursor:default}
-#tray7{display:flex;gap:4px;max-width:28%;overflow-x:auto;scrollbar-width:thin}
-#tray7 button{white-space:nowrap;max-width:158px;overflow:hidden;justify-content:start;display:block;text-overflow:ellipsis;flex:none}
-#tray7 svg{display:inline-block;vertical-align:middle;margin-right:4px;width:14px}
+#foot .footLeft>:not(#tray7){flex-shrink:0}
+#tray7{display:flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;overflow:hidden}
+#tray7 .trayItems{display:flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow:hidden}
+#tray7 .trayChip{display:inline-flex;align-items:center;justify-content:flex-start;gap:5px;height:26px;padding:0 8px;flex:0 1 148px;min-width:64px;max-width:156px;white-space:nowrap;overflow:hidden}
+#tray7 .trayChip svg{flex:none;width:13px;height:13px}
+#tray7 .trayChip .ellipsis{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+#tray7 .trayMoreBtn{display:inline-flex;align-items:center;gap:3px;height:26px;padding:0 7px;flex:none;font-size:11.5px;font-variant-numeric:tabular-nums}
+#tray7 .trayMoreBtn svg{width:13px;height:13px}
 .layer.quickLayer{z-index:13500}
 #toast,.notice7{z-index:15500}
 .notice7{position:fixed;right:16px;bottom:50px;background:#1b2028;box-shadow:0 12px 34px #0004;border-radius:12px;padding:14px 16px;border:1px solid var(--line);max-width:338px}

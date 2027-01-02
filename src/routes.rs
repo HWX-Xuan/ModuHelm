@@ -134,6 +134,11 @@ pub(super) async fn api(
     }
     match handle(a, method, uri, data, manager).await {
         Ok(v) => v,
+        Err(e) if e.to_string() == conversations::CHANGED => error(
+            StatusCode::CONFLICT,
+            conversations::CHANGED,
+            "对话或尝试次数已变化，请刷新后重试".into(),
+        ),
         Err(e) => error(
             StatusCode::BAD_REQUEST,
             "INVALID_REQUEST",
@@ -164,6 +169,7 @@ fn route_methods(path: &[&str]) -> Option<(bool, bool)> {
             | ["api", "timeline"]
             | ["api", "jobs"]
             | ["api", "status"]
+            | ["api", "exit", "status"]
             | ["v1", "models"]
             | ["api", "harness", ..]
     ) || (p.len() == 3 && p[0] == "api" && p[1] == "jobs")
@@ -232,8 +238,8 @@ pub(super) fn model_busy(a: &App, id: &str) -> Result<bool> {
             .any(|j| s(&j["input"], "model") == id))
 }
 fn voice_engine_in_use(a: &App, engine_id: &str) -> bool {
-    let hub = a.voice.lock().unwrap();
-    hub.values().any(|s| {
+    let slots: Vec<_> = a.voice.lock().unwrap().values().cloned().collect();
+    slots.iter().any(|s| {
         s.spec.engine_id == engine_id
             && s.info
                 .lock()
@@ -247,9 +253,224 @@ fn voice_engine_in_use(a: &App, engine_id: &str) -> bool {
                 .unwrap_or(false)
     })
 }
-fn probe_cache() -> &'static std::sync::Mutex<HashMap<String, (Instant, Value)>> {
-    static CACHE: OnceLock<std::sync::Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+pub(crate) fn url_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(s) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(s, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+pub(crate) fn parse_query(query: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(q) = query else {
+        return map;
+    };
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(url_decode(k), url_decode(v));
+    }
+    map
+}
+fn clip_preview(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+fn summarize_job(j: Value) -> Value {
+    let mut out = json!({
+        "id": j["id"],
+        "state": j["state"],
+        "attempt": j["attempt"],
+        "created": j["created"],
+        "started": j["started"],
+        "ended": j["ended"],
+        "progress": j["progress"],
+        "error": j["error"],
+    });
+    if !j["storageError"].is_null() {
+        out["storageError"] = j["storageError"].clone();
+    }
+    if !j["acknowledgedAt"].is_null() {
+        out["acknowledgedAt"] = j["acknowledgedAt"].clone();
+    }
+    if let Some(binding) = j.get("binding") {
+        out["binding"] = binding.clone();
+    }
+    if let Some(inp) = j["input"].as_object() {
+        let mut slim = serde_json::Map::new();
+        for key in [
+            "kind",
+            "model",
+            "session",
+            "title",
+            "ownerSession",
+            "agentRun",
+            "internal",
+            "voice",
+            "format",
+            "checkJob",
+            "fast",
+            "reasoningLevel",
+        ] {
+            if let Some(v) = inp.get(key) {
+                slim.insert(key.to_string(), v.clone());
+            }
+        }
+        if let Some(msgs) = inp.get("messages").and_then(Value::as_array) {
+            slim.insert("messageCount".to_string(), json!(msgs.len()));
+        }
+        out["input"] = Value::Object(slim);
+    }
+    if let Some(ctx) = j["context"].as_object() {
+        let mut slim = serde_json::Map::new();
+        for key in [
+            "policy",
+            "capacity",
+            "capacitySource",
+            "beforeTokens",
+            "afterTokens",
+            "trimmed",
+            "removedTurns",
+            "over",
+            "versionId",
+            "reportedInput",
+            "offloadedImages",
+            "shortenedToolOutputs",
+            "summarySource",
+        ] {
+            if let Some(v) = ctx.get(key) {
+                slim.insert(key.to_string(), v.clone());
+            }
+        }
+        out["context"] = Value::Object(slim);
+    }
+    if let Some(part) = j["partial"].as_object() {
+        let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+        let reasoning = part.get("reasoning").and_then(Value::as_str).unwrap_or("");
+        out["partial"] = json!({
+            "textLen": text.len(),
+            "textPreview": clip_preview(text, 120),
+            "reasoningLen": reasoning.len(),
+            "reasoningStarted": part.get("reasoningStarted").cloned().unwrap_or(Value::Null),
+            "reasoningEnded": part.get("reasoningEnded").cloned().unwrap_or(Value::Null),
+            "reasoningMs": part.get("reasoningMs").cloned().unwrap_or(Value::Null),
+        });
+    }
+    if let Some(res) = j["result"].as_object() {
+        let mut slim = serde_json::Map::new();
+        for key in [
+            "wall_s",
+            "first_ms",
+            "tokens",
+            "tokens_s",
+            "chars_s",
+            "finish_reason",
+            "truncated",
+            "diagnosis",
+            "usage",
+            "duration_s",
+            "files",
+            "tracks",
+            "segments",
+            "ready",
+            "stateless",
+            "voice",
+            "blockedToolCalls",
+            "reasoningStarted",
+            "reasoningEnded",
+            "reasoningMs",
+        ] {
+            if let Some(v) = res.get(key) {
+                slim.insert(key.to_string(), v.clone());
+            }
+        }
+        if let Some(t) = res.get("text").and_then(Value::as_str) {
+            slim.insert("textLen".to_string(), json!(t.len()));
+            slim.insert("textPreview".to_string(), json!(clip_preview(t, 120)));
+        }
+        if let Some(r) = res.get("reasoning").and_then(Value::as_str) {
+            slim.insert("reasoningLen".to_string(), json!(r.len()));
+        }
+        if let Some(tc) = res.get("tool_calls").and_then(Value::as_array) {
+            slim.insert("toolCallCount".to_string(), json!(tc.len()));
+        }
+        out["result"] = Value::Object(slim);
+    }
+    out
+}
+pub(crate) fn read_log_tail(p: &Path, max_chars: usize) -> Result<(bool, bool, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !p.try_exists()? {
+        return Ok((false, false, String::new()));
+    }
+    let mut f = fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    const MAX_READ_BYTES: u64 = 64 * 1024;
+    let seeked = len > MAX_READ_BYTES;
+    if seeked {
+        f.seek(SeekFrom::End(-(MAX_READ_BYTES as i64)))?;
+    }
+    let mut buf = Vec::with_capacity(len.min(MAX_READ_BYTES) as usize);
+    f.read_to_end(&mut buf)?;
+    let slice = if seeked {
+        // Drop any partial leading UTF-8 continuation bytes after mid-file seek.
+        let mut start = 0usize;
+        while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+            start += 1;
+        }
+        &buf[start..]
+    } else {
+        &buf[..]
+    };
+    let text = String::from_utf8_lossy(slice);
+    let total = text.chars().count();
+    let truncated = seeked || total > max_chars;
+    let tail = if total > max_chars {
+        text.chars().skip(total - max_chars).collect()
+    } else {
+        text.into_owned()
+    };
+    Ok((true, truncated, tail))
+}
+struct ProbeCache {
+    entries: HashMap<String, (Instant, Value)>,
+    inflight: std::collections::HashSet<String>,
+}
+fn probe_cache() -> &'static std::sync::Mutex<ProbeCache> {
+    static CACHE: OnceLock<std::sync::Mutex<ProbeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(ProbeCache {
+            entries: HashMap::new(),
+            inflight: std::collections::HashSet::new(),
+        })
+    })
 }
 pub(super) async fn probe_model(a: &App, m: &Value) -> Value {
     let is_http = s(m, "source") == "http" || m.get("remote").is_some();
@@ -316,6 +537,19 @@ pub(super) fn ensure_model_port(a: &App, m: &mut Value) -> Result<()> {
     m["base"] = json!(format!("http://127.0.0.1:{port}/v1"));
     Ok(())
 }
+// Only data-plane calls and the legacy focus command accept a local bearer alone.
+// Plugin bridge/client credentials have their own earlier, narrower dispatch.
+fn bearer_post(path: &[&str]) -> bool {
+    matches!(
+        path,
+        ["api", "jobs" | "show"]
+            | ["api", "jobs", _, "cancel" | "retry"]
+            | ["api", "params", "resolve" | "validate"]
+            | ["api", "context", "plan"]
+            | ["v1", "chat", "completions"]
+    )
+}
+
 async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) -> Result<Response> {
     let path = uri.path().trim_matches('/').split('/').collect::<Vec<_>>();
     let req: Value = if data.is_empty() {
@@ -338,37 +572,11 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             "该接口不支持此请求方法".into(),
         ));
     }
-    if post
-        && !manager
-        && matches!(
-            path.as_slice(),
-            ["api", "workbench" | "workbench-ui"]
-                | ["api", "services" | "templates" | "recovery" | "scheduler"]
-                | ["api", "capability", _]
-                | ["api", "sessions", "search"]
-                | ["api", "context", "folds" | "engine"]
-                | ["api", "conversations"]
-                | ["api", "attachments"]
-                | ["api", "local-file"]
-                | ["api", "notify"]
-                | ["api", "harness", ..]
-        )
-    {
+    if post && !manager && !bearer_post(&path) {
         return Ok(error(
             StatusCode::FORBIDDEN,
             "MANAGEMENT_REQUIRED",
             "此操作需要桌面端或本机管理客户端授权".into(),
-        ));
-    }
-    if !manager
-        && post
-        && path == ["api", "providers"]
-        && matches!(s(&req, "action"), "open" | "reload")
-    {
-        return Ok(error(
-            StatusCode::FORBIDDEN,
-            "MANAGEMENT_REQUIRED",
-            "请从桌面设置中操作".into(),
         ));
     }
     if let ["api", "jobs", id, ..] = path.as_slice() {
@@ -399,68 +607,135 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 .iter()
                 .map(|m| {
                     format!(
-                        "{}|{}|{}|{}|{}|{}",
+                        "{}|{}|{}|{}|{}|{}|{}",
                         s(m, "id"),
                         s(m, "base"),
                         s(m, "remote"),
                         s(m, "source"),
                         s(m, "engineId"),
-                        s(m, "updatedAt")
+                        m["updatedAt"].as_u64().unwrap_or(0),
+                        s(m, "revision")
                     )
                 })
                 .collect();
             let mut probes: Vec<Value> = vec![Value::Null; models.len()];
             let mut fresh_indices = vec![];
+            let probing_placeholder = || {
+                json!({
+                    "status": "probing",
+                    "reachable": Value::Null,
+                    "listed": false,
+                    "detail": "正在后台探测外部服务..."
+                })
+            };
             for (i, m) in models.iter().enumerate() {
                 if m["cloud"] == true {
                     continue;
                 }
                 let is_http_probe = s(m, "source") == "http" || m.get("remote").is_some();
-                // External services can change state independently at any moment; always probe
-                // them synchronously. Local unreachable ports are the common slow case, so their
-                // last result is served immediately and refreshed in the background.
-                let hit = if force_probe || is_http_probe {
-                    None
+                let (hit, inflight) = if force_probe {
+                    (None, false)
                 } else {
-                    probe_cache()
-                        .lock()
-                        .unwrap()
-                        .get(&keys[i])
-                        .map(|(t, v)| (t.elapsed(), v.clone()))
+                    let cache = probe_cache().lock().unwrap();
+                    (
+                        cache
+                            .entries
+                            .get(&keys[i])
+                            .map(|(t, v)| (t.elapsed(), v.clone())),
+                        cache.inflight.contains(&keys[i]),
+                    )
                 };
                 match hit {
                     Some((age, v)) => {
-                        probes[i] = v;
-                        if age >= Duration::from_millis(1800) {
-                            let a2 = a.clone();
-                            let m2 = m.clone();
-                            let key = keys[i].clone();
-                            tokio::spawn(async move {
-                                let p = probe_model(&a2, &m2).await;
-                                probe_cache()
-                                    .lock()
-                                    .unwrap()
-                                    .insert(key, (Instant::now(), p));
-                            });
+                        probes[i] = v.clone();
+                        let stale_ms = if is_http_probe && v["status"] == "unreachable" {
+                            4000
+                        } else {
+                            1800
+                        };
+                        if age >= Duration::from_millis(stale_ms) {
+                            let mut cache = probe_cache().lock().unwrap();
+                            if cache.inflight.insert(keys[i].clone()) {
+                                drop(cache);
+                                let a2 = a.clone();
+                                let m2 = m.clone();
+                                let key = keys[i].clone();
+                                tokio::spawn(async move {
+                                    let p = probe_model(&a2, &m2).await;
+                                    let mut c = probe_cache().lock().unwrap();
+                                    c.entries.insert(key.clone(), (Instant::now(), p));
+                                    c.inflight.remove(&key);
+                                });
+                            }
                         }
                     }
-                    None => fresh_indices.push(i),
+                    None if !force_probe && is_http_probe && inflight => {
+                        probes[i] = probing_placeholder();
+                    }
+                    None => fresh_indices.push((i, is_http_probe)),
                 }
             }
-            let probes_fresh = futures_util::future::join_all(fresh_indices.iter().map(|&i| {
-                let a2 = a.clone();
-                let m2 = models[i].clone();
-                async move { (i, probe_model(&a2, &m2).await) }
-            }))
-            .await;
-            for (i, p) in probes_fresh {
-                probe_cache()
-                    .lock()
-                    .unwrap()
-                    .insert(keys[i].clone(), (Instant::now(), p.clone()));
-                probes[i] = p;
+            let probes_fresh =
+                futures_util::future::join_all(fresh_indices.iter().map(|&(i, is_http_probe)| {
+                    let a2 = a.clone();
+                    let m2 = models[i].clone();
+                    let key = keys[i].clone();
+                    async move {
+                        if !force_probe && is_http_probe {
+                            match tokio::time::timeout(
+                                Duration::from_millis(120),
+                                probe_model(&a2, &m2),
+                            )
+                            .await
+                            {
+                                Ok(p) => (i, p, true),
+                                Err(_) => {
+                                    let mut cache = probe_cache().lock().unwrap();
+                                    if cache.inflight.insert(key.clone()) {
+                                        drop(cache);
+                                        tokio::spawn(async move {
+                                            let p = probe_model(&a2, &m2).await;
+                                            let mut c = probe_cache().lock().unwrap();
+                                            c.entries.insert(key.clone(), (Instant::now(), p));
+                                            c.inflight.remove(&key);
+                                        });
+                                    }
+                                    (i, probing_placeholder(), false)
+                                }
+                            }
+                        } else {
+                            (i, probe_model(&a2, &m2).await, true)
+                        }
+                    }
+                }))
+                .await;
+            for (i, p, cacheable) in probes_fresh {
+                if cacheable {
+                    probe_cache()
+                        .lock()
+                        .unwrap()
+                        .entries
+                        .insert(keys[i].clone(), (Instant::now(), p.clone()));
+                    probes[i] = p;
+                } else {
+                    // Never overwrite or persist synthetic probing state into the shared cache.
+                    let existing = probe_cache()
+                        .lock()
+                        .unwrap()
+                        .entries
+                        .get(&keys[i])
+                        .map(|(_, v)| v.clone());
+                    probes[i] = existing.unwrap_or(p);
+                }
             }
             for (mi, m) in models.iter_mut().enumerate() {
+                // Legacy registrations could have captured a private directory.
+                // An ordinary state snapshot never needs ownership file lists.
+                if !manager {
+                    if let Some(fields) = m.as_object_mut() {
+                        fields.remove("manifest");
+                    }
+                }
                 let src = s(m, "source").to_string();
                 let is_http = src == "http" || m.get("remote").is_some();
                 let eng = engines
@@ -622,12 +897,13 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 .any(|e| s(e, "adapter") == "llama.cpp" && e["available"] == true);
             let workspace_default = a.root.join("workspace");
             let _ = std::fs::create_dir_all(&workspace_default);
-            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
+            let pending = a.pending_jobs.lock().unwrap().len();
+            json!({"pendingJobWrites":pending,"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"models":models,"engines":engines,"engineCandidates":candidates,"serverAvailable":server_available,"localServers":lm_backends(),"gpu":g,"system":a.system.lock().unwrap().clone(),"config":c,"voices":a.voices()?,"adapters":runtime::adapters(&a).unwrap_or_default(),"context":a.get("settings","context").unwrap_or(Value::Null),"root":a.root,"workspaceDefault":workspace_default.to_string_lossy(),"version":env!("CARGO_PKG_VERSION")})
         }
         (["api", "sessions", "search"], true) => {
             search::query(&a, &req, req["workspace"].as_str())?
         }
-        (["api", "conversations"], _) => conversations::api(&a, &req, post)?,
+        (["api", "conversations"], _) => conversations::handle(&a, &req, post, uri.query()).await?,
         (["api", "local-file"], true) => {
             let app = a.clone();
             tokio::task::spawn_blocking(move || platform::files::action(&app, &req)).await??
@@ -680,8 +956,10 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             } else {
                 req.clone()
             };
+            let _ = engines::configure(&a, &mut r)?;
             r["contextPreview"] = json!(true);
-            context::prepare(&a, &mut r)
+            let plan = context::prepare(&a, &mut r);
+            plan
         }
         (["api", "sdk"], false) => {
             json!({"schemaVersion":"1.0","appVersion":env!("CARGO_PKG_VERSION"),"start":"SDK/START-HERE.md","schema":"/api/sdk/schema.json","examples":["SDK/examples/inspect.cjs"]})
@@ -702,7 +980,10 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             },
         ),
         (["api", "adapters"], false) => json!({"adapters":runtime::adapters(&a)?}),
-        (["api", "adapters"], true) => runtime::adapter_action(&a, &req)?,
+        (["api", "adapters"], true) => {
+            let _op = a.operations.lock().await;
+            runtime::adapter_action(&a, &req)?
+        }
         (["api", "capabilities"], false) => platform::discovery(&a),
         (["api", "hardware"], false) => {
             json!({"gpu":a.gpu.lock().unwrap().clone(),"system":a.system.lock().unwrap().clone()})
@@ -719,7 +1000,8 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             platform::notifications::notify(&a.base, &req).await?
         }
         (["api", "window"], true) => {
-            if req["action"] == "detach" {
+            let act = s(&req, "action");
+            if act == "detach" {
                 if !manager {
                     return Ok(error(
                         StatusCode::FORBIDDEN,
@@ -734,7 +1016,97 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 }
                 return Ok(response);
             }
-            ensure!(s(&req, "action") != "nativeNotification", "请使用通知接口");
+            ensure!(act != "nativeNotification", "请使用通知接口");
+            if act == "setTheme" {
+                let theme = s(&req, "themeId");
+                let bg = viewer::parse_bg_rgb(&req["bg"]);
+                let rgb = viewer::save_theme_surface(&a.root, theme, bg)?;
+                if !platform::has_window() && viewer::display_pid(&a).is_some() {
+                    let _ = proxy_window(&a, &req).await;
+                }
+                return Ok(js(
+                    json!({"ok":true,"themeId":theme,"bg":[rgb[0],rgb[1],rgb[2]]}),
+                ));
+            }
+            if act == "geometry" {
+                let key = s(&req, "key");
+                if req["op"] == "save" {
+                    ensure!(!key.is_empty(), "缺少几何键 key");
+                    let geo: viewer::WindowGeometry =
+                        serde_json::from_value(req["geometry"].clone())?;
+                    viewer::save_geometry_entry(&a.root, key, geo.clone())?;
+                    return Ok(js(json!({"ok":true,"key":key,"geometry":geo})));
+                }
+                if req["op"] == "resolve" {
+                    let geo: viewer::WindowGeometry =
+                        serde_json::from_value(req["geometry"].clone())?;
+                    let monitors: Vec<viewer::MonitorWorkArea> = req["monitors"]
+                        .as_array()
+                        .context("需要 monitors 数组")?
+                        .iter()
+                        .map(|m| {
+                            Ok(viewer::MonitorWorkArea {
+                                name: s(m, "name").to_owned(),
+                                x: m["x"].as_i64().context("x")? as i32,
+                                y: m["y"].as_i64().context("y")? as i32,
+                                width: m["width"].as_u64().context("width")? as u32,
+                                height: m["height"].as_u64().context("height")? as u32,
+                                scale: m["scale"].as_f64().unwrap_or(1.0),
+                            })
+                        })
+                        .collect::<Result<_>>()?;
+                    let fallback = req["fallbackMonitor"].as_str();
+                    let min_w = req["minWidthDip"].as_f64().unwrap_or(360.0);
+                    let min_h = req["minHeightDip"].as_f64().unwrap_or(260.0);
+                    let placed =
+                        viewer::resolve_dip_geometry(&geo, &monitors, fallback, (min_w, min_h))
+                            .context("没有可用显示器")?;
+                    return Ok(js(json!({
+                        "monitor": placed.monitor,
+                        "xPx": placed.x_px,
+                        "yPx": placed.y_px,
+                        "widthPx": placed.width_px,
+                        "heightPx": placed.height_px,
+                        "maximized": placed.maximized,
+                        "alwaysOnTop": placed.always_on_top,
+                        "migrated": placed.migrated
+                    })));
+                }
+                return Ok(js(json!({"geometry":viewer::load_geometry_map(&a.root)})));
+            }
+            if act == "childClosed" {
+                let label = s(&req, "label");
+                let panel = s(&req, "panel");
+                let kind = s(&req, "kind");
+                ensure!(viewer::is_child_label(label), "子窗口 ID 无效");
+                viewer::validate_child_panel(panel)?;
+                viewer::validate_child_kind(kind)?;
+                a.events.emit(
+                    "window.closed",
+                    "window",
+                    &Value::Null,
+                    &Value::Null,
+                    json!({"label": label, "panel": panel, "kind": kind}),
+                );
+                return Ok(js(json!({"ok": true})));
+            }
+            if act == "openChild" {
+                let panel = if !s(&req, "panel").is_empty() {
+                    s(&req, "panel")
+                } else {
+                    s(&req, "child")
+                };
+                let kind = s(&req, "kind");
+                viewer::validate_child_panel(panel)?;
+                viewer::validate_child_kind(kind)?;
+                if req["dryRun"] == true {
+                    let label = viewer::child_label(panel);
+                    let url = viewer::child_url(&a.base, "TOKEN", panel, &label, kind, None);
+                    return Ok(js(
+                        json!({"ok":true,"panel":panel,"kind":kind,"label":label,"url":url,"maxChildren":viewer::MAX_CHILD_WINDOWS}),
+                    ));
+                }
+            }
             if platform::has_window() {
                 window_action(&Viewer::local(&a), &req)?
             } else {
@@ -774,8 +1146,19 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 let n = req["voiceTimeoutSeconds"]
                     .as_f64()
                     .context("语音超时必须是数字")?;
-                ensure!((0.05..=3600.0).contains(&n), "语音超时范围 0.05 到 3600 秒");
+                ensure!(
+                    (0.05..=voice::MAX_TIMEOUT_SECS).contains(&n),
+                    "语音超时范围 0.05 到 {} 秒",
+                    voice::MAX_TIMEOUT_SECS
+                );
                 c["voiceTimeoutSeconds"] = json!(n);
+            }
+            if req.get("themeId").is_some() || req.get("themeBg").is_some() {
+                let theme = req["themeId"].as_str().unwrap_or_else(|| s(&c, "themeId"));
+                let bg = viewer::parse_bg_rgb(&req["themeBg"]);
+                let rgb = viewer::save_theme_surface(&a.root, theme, bg)?;
+                c["themeId"] = json!(theme);
+                c["themeBg"] = json!([rgb[0], rgb[1], rgb[2]]);
             }
             a.save("settings", &c)?;
             c
@@ -818,6 +1201,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                         .to_string();
                     let p = Path::new(&file);
                     ensure!(p.exists(), "路径不存在：{file}");
+                    models::check_private(&a, p)?;
                     let is_dir = p.is_dir();
                     let ext = p
                         .extension()
@@ -954,6 +1338,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 if let Some(path) = req["path"].as_str() {
                     let path = path.trim().trim_matches('"');
                     ensure!(Path::new(path).exists(), "路径不存在：{path}");
+                    models::check_private(&a, Path::new(path))?;
                     model["path"] = json!(path);
                     if Path::new(path).is_dir() {
                         model["source"] = json!("dir");
@@ -1139,11 +1524,13 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         (["api", "models", "order"], true) => {
             let _op = a.operations.lock().await;
             let ids = req["ids"].as_array().context("请提供模型 ID 列表 ids")?;
+            let mut ordered = Vec::new();
             for (i, id) in ids.iter().enumerate() {
                 let mut m = a.model(s(&json!({"id":id}), "id"))?;
                 m["order"] = json!(i as u64);
-                a.save("models", &m)?;
+                ordered.push(m);
             }
+            a.save_records(&ordered.iter().map(|v| ("models", v)).collect::<Vec<_>>())?;
             json!({"ok":true,"models":a.models()?})
         }
         (["api", "engines", "probe"], true) => runtime::probe_engine(&a, s(&req, "id"))?,
@@ -1266,6 +1653,7 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 !voice_engine_in_use(&a, id),
                 "仍有语音常驻进程正在使用此引擎，请先卸载相关模型"
             );
+            let mut changed = vec![];
             for mut m in existing {
                 let primary = s(&m, "engineId") == id;
                 if primary {
@@ -1283,22 +1671,26 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 {
                     m["engineIds"] = json!(rest);
                     m["updatedAt"] = json!(now());
-                    a.save("models", &m)?;
+                    changed.push(m);
                 }
             }
-            a.remove("engines", id)?;
-            // Only now record forget ignores, and never shadow another still-registered engine.
             let remaining = a.engines()?;
+            let mut ignores = vec![];
             for c in engines::discover_all(&a) {
                 if engines::signature_match(&c, &old_engine)
-                    && !remaining.iter().any(|e| engines::signature_match(&c, e))
+                    && !remaining
+                        .iter()
+                        .any(|e| s(e, "id") != id && engines::signature_match(&c, e))
                 {
-                    let _ = a.save(
-                        "ignored",
-                        &json!({"id":s(&c,"key"),"kind":"engine","at":now()}),
-                    );
+                    ignores.push(json!({"id":s(&c,"key"),"kind":"engine","at":now()}));
                 }
             }
+            let rows = changed
+                .iter()
+                .map(|v| ("models", v))
+                .chain(ignores.iter().map(|v| ("ignored", v)))
+                .collect::<Vec<_>>();
+            a.change_records(&rows, &[("engines", id)])?;
             json!({"ok":true,"modelsCleared":cleared,"spareReferencesCleared":spare})
         }
         (["api", "engines", "discover"], true) => json!({"candidates":engines::discover(&a)}),
@@ -1348,40 +1740,78 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             json!({"ok":true})
         }
         (["api", "unload"], true) => {
-            let _op = a.operations.lock().await;
-            let id = s(&req, "id");
-            ensure!(
-                !a.active_jobs()?
-                    .iter()
-                    .any(|j| s(&j["input"], "model") == id),
-                "仍有任务使用此模型，请先取消或等候完成"
-            );
-            ensure!(!a.scheduler.in_use(id), "仍有 API 请求正在使用此模型");
-            let um = a.model(id)?;
-            if matches!(s(&um, "kind"), "tts" | "asr") {
-                voice::unload(&a, id).await?;
-            } else {
-                unload(&a, id).await?;
-            }
+            runtime::unload_model(&a, s(&req, "id")).await?;
             json!({"ok":true})
         }
         (["api", "jobs"], true) => {
             let _op = a.operations.lock().await;
+            ensure!(
+                req.get("ownerSession").is_none(),
+                "ownerSession 仅限内部任务"
+            );
             submit(a.clone(), req, None)?
         }
         (["api", "jobs"], false) => {
             // Capture the cursor before reading. A racing write is visible in the snapshot,
             // the replay ring, or both. Events only invalidate state, so duplicates are safe.
             let cursor = a.events.cursor();
-            let jobs = a
-                .list("jobs")?
-                .into_iter()
-                .filter(|j| j["binding"].is_null())
-                .collect::<Vec<_>>();
-            if uri.query() == Some("snapshot=1") {
-                json!({"instance":a.instance,"cursor":cursor.to_string(),"jobs":jobs})
-            } else {
-                json!(jobs)
+            let q = parse_query(uri.query());
+            let view = q.get("view").map(String::as_str).unwrap_or("");
+            let snapshot = q.get("snapshot").map(String::as_str) == Some("1");
+            match view {
+                "summary" => {
+                    let limit = match q.get("limit") {
+                        Some(raw) if !raw.is_empty() => raw
+                            .parse::<usize>()
+                            .context("limit 必须是正整数")?
+                            .clamp(1, 200),
+                        _ => 50,
+                    };
+                    let before = match q.get("before") {
+                        Some(raw) if !raw.is_empty() => {
+                            Some(raw.parse::<i64>().context("无效分页游标 before")?)
+                        }
+                        _ => None,
+                    };
+                    let (jobs, next_cursor, has_more) = a.list_jobs_page(limit, before)?;
+                    let summarized: Vec<Value> = jobs.into_iter().map(summarize_job).collect();
+                    json!({
+                        "instance": a.instance,
+                        "cursor": cursor.to_string(),
+                        "jobs": summarized,
+                        "nextCursor": next_cursor,
+                        "hasMore": has_more
+                    })
+                }
+                "active" => {
+                    let jobs = a
+                        .active_jobs()?
+                        .into_iter()
+                        .filter(|j| j["binding"].is_null())
+                        .collect::<Vec<_>>();
+                    if snapshot {
+                        json!({"instance":a.instance,"cursor":cursor.to_string(),"jobs":jobs})
+                    } else {
+                        json!(jobs)
+                    }
+                }
+                "" => {
+                    let jobs = a
+                        .list("jobs")?
+                        .into_iter()
+                        .filter(|j| j["binding"].is_null())
+                        .map(|mut j| {
+                            a.live.overlay_job(&mut j);
+                            j
+                        })
+                        .collect::<Vec<_>>();
+                    if snapshot {
+                        json!({"instance":a.instance,"cursor":cursor.to_string(),"jobs":jobs})
+                    } else {
+                        json!(jobs)
+                    }
+                }
+                other => bail!("不支持的视图参数 view={other}"),
             }
         }
         (["api", "jobs", id, "log"], false) => {
@@ -1393,14 +1823,8 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 .map(PathBuf::from)
                 .filter(|p| p.starts_with(&a.root))
                 .unwrap_or(fallback);
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let total = text.chars().count();
-            let tail: String = if total > 16000 {
-                text.chars().skip(total - 16000).collect()
-            } else {
-                text.clone()
-            };
-            json!({"id":id,"path":p.to_string_lossy(),"exists":p.exists(),"truncated":total>16000,"text":tail})
+            let (exists, truncated, tail) = read_log_tail(&p, 16000)?;
+            json!({"id":id,"path":p.to_string_lossy(),"exists":exists,"truncated":truncated,"text":tail})
         }
         (["api", "jobs", id], false) => {
             let j = a.get("jobs", id)?;
@@ -1409,15 +1833,21 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
         }
         (["api", "jobs", id, "cancel"], true) => {
             ensure!(valid(id), "无效 id");
-            a.save("cancel", &json!({"id":id}))?;
+            harness::cancel_job(&a, id).await?;
             json!({"ok":true})
         }
         (["api", "jobs", id, "retry"], true) => {
             let _op = a.operations.lock().await;
             let old = a.get("jobs", id)?;
             ensure!(
-                matches!(s(&old, "state"), "failed" | "cancelled" | "interrupted"),
-                "仅可恢复失败或中断的任务"
+                old.is_object()
+                    && req
+                        .get("expectedAttempt")
+                        .is_none_or(|v| v.as_u64() == Some(conversations::attempt(&old)))
+                    && req
+                        .get("expected")
+                        .is_none_or(|v| *v == format!("jobs/{id}")),
+                conversations::CHANGED
             );
             let mut r = old["input"].clone();
             for k in [
@@ -1534,9 +1964,30 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
             json!({"ok":true})
         }
         (["api", "status"], false) => {
-            json!({"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"instance":a.instance,"ui":viewer::display_pid(&a)==Some(a.ui_ready.load(Ordering::Relaxed)),"revision":a.revision()})
+            let pending = a.pending_jobs.lock().unwrap().len();
+            json!({"pendingJobWrites":pending,"safeMode":a.plugins.safe,"elevationGuard":platform::sandbox::elevation_guard(),"instance":a.instance,"ui":viewer::display_pid(&a)==Some(a.ui_ready.load(Ordering::Relaxed)),"revision":a.revision()})
         }
         (["api", "show"], true) => {
+            if !platform::has_window()
+                && viewer::display_pid(&a).is_none()
+                && a.ui_starting.load(Ordering::Acquire)
+            {
+                let deadline = Instant::now() + Duration::from_millis(2000);
+                while !platform::has_window()
+                    && viewer::display_pid(&a).is_none()
+                    && a.ui_starting.load(Ordering::Acquire)
+                {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let notified = a.ui_window_notify.notified();
+                    let _ =
+                        tokio::time::timeout(rem.min(Duration::from_millis(50)), notified).await;
+                }
+            }
             if platform::has_window() {
                 window_action(&Viewer::local(&a), &json!({"action":"activate"}))?;
                 json!({"ok":true})
@@ -1546,21 +1997,36 @@ async fn handle(a: App, method: Method, uri: Uri, data: Bytes, manager: bool) ->
                 json!({"ok":false,"status":"no_ui"})
             }
         }
-        (["api", "exit"], true) => {
-            ensure!(begin_exit(&a).await, "还有任务执行中，请先等待完成或取消");
-            // A viewer attached to this core watches for this intent marker. Without it an
-            // intentional Agent shutdown would look like a crash and be restarted forever.
-            let _ = fs::write(
-                a.root.join("core.exiting"),
-                json!({"at": now(), "pid": std::process::id()}).to_string(),
-            );
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                cleanup(&a).await;
-                std::process::exit(0);
-            });
-            json!({"ok":true})
-        }
+        (["api", "exit", "status"], false) => service::exit_status(&a).await?,
+        (["api", "exit"], true) => match service::request_exit(&a, &req).await? {
+            service::ExitDecision::Proceeding(v) => v,
+            service::ExitDecision::Conflict(status) => {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    js(json!({
+                        "error": {
+                            "code": "EXIT_STATE_CHANGED",
+                            "message": "退出前活动模型或任务状态已变化，请重新确认",
+                            "status": status
+                        }
+                    })),
+                )
+                    .into_response());
+            }
+            service::ExitDecision::PersistencePending(status) => {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    js(json!({
+                        "error": {
+                            "code": "PERSISTENCE_PENDING",
+                            "message": "仍有未落盘且未写入恢复日志的任务终态，为避免丢失结果已拒绝安全退出。请检查磁盘空间/权限后重试，或使用强制退出放弃结果。",
+                            "status": status
+                        }
+                    })),
+                )
+                    .into_response());
+            }
+        },
         (["api", "harness", ..], post) => {
             harness::handle(&a, &path[2..], post, &req, uri.query()).await?
         }
@@ -1587,4 +2053,39 @@ async fn file(p: PathBuf) -> Result<Response> {
         tokio::fs::read(p).await?,
     )
         .into_response())
+}
+
+#[test]
+fn cp1_bearer_post_allowlist() {
+    for route in [
+        "api/jobs",
+        "api/jobs/id/cancel",
+        "api/jobs/id/retry",
+        "api/show",
+        "api/params/resolve",
+        "api/params/validate",
+        "api/context/plan",
+        "v1/chat/completions",
+    ] {
+        let path = route.split('/').collect::<Vec<_>>();
+        assert!(route_methods(&path).is_some_and(|(_, post)| post) && bearer_post(&path));
+    }
+    for route in [
+        "api/jobs/id/retry/extra",
+        "api/unknown",
+        "api/engines",
+        "api/models",
+        "api/exit",
+        "api/harness/runs",
+        "api/ready",
+        "api/instances",
+        "api/providers",
+        "api/adapters",
+        "api/settings",
+        "api/window",
+        "api/attachments",
+        "api/unload",
+    ] {
+        assert!(!bearer_post(&route.split('/').collect::<Vec<_>>()));
+    }
 }

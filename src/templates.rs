@@ -47,7 +47,7 @@ fn project(a: &App, v: &Value, export: bool) -> Result<Value> {
                 steps.push(json!({"input":input,"output":format!("out{}",i+1),"service":key,"pause":pause}));
                 if export {
                     let mut nodes = vec![];
-                    services::expand(a, key, &mut vec![], &mut nodes, &mut ty)?;
+                    services::expand(a, key, &mut vec![], &mut nodes, &mut ty, &mut String::new())?;
                     for node in nodes {
                         ensure!(
                             s(&node, "id").strip_suffix("@1").is_some_and(contract_name),
@@ -173,10 +173,7 @@ pub fn action(a: &App, r: &Value) -> Result<Value> {
         "请补齐依赖并逐项确认当前绑定"
     );
     let row = json!({"id":uid(),"asset":v});
-    a.save(
-        "template_bindings",
-        &json!({"id":row["id"],"bindings":local}),
-    )?;
-    a.save("templates", &row)?;
+    let binding = json!({"id":row["id"],"bindings":local});
+    a.save_records(&[("template_bindings", &binding), ("templates", &row)])?;
     Ok(row)
 }

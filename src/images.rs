@@ -23,6 +23,7 @@ fn store(a: &App, session: &str, img: &Pixels, edge: u32) -> Result<Value> {
     let encoded = preview.png()?;
     let mut db = a.db.lock().unwrap();
     let tx = db.transaction()?;
+    conversations::live(&tx, session)?;
     tx.execute(
         "INSERT OR IGNORE INTO attachment_blobs VALUES(?,?,?,?,?,?,?,?)",
         params![id, raw, encoded, thumb, img.w, img.h, preview.w, preview.h],
@@ -125,6 +126,7 @@ pub fn resolve(a: &App, sid: &str, msgs: &mut Value) -> Result<()> {
 }
 fn image_dir(a: &App, sid: &str) -> Result<PathBuf> {
     let db = a.db.lock().unwrap();
+    conversations::live(&db, sid)?;
     let parent = a.root.join("sandbox-tmp");
     let _guard = security::pin_directory(&parent)?;
     let name = db
@@ -172,6 +174,22 @@ pub fn existing_dir(a: &App, sid: &str) -> Option<PathBuf> {
     let dir = a.root.join("sandbox-tmp").join(name);
     dir.is_dir().then_some(dir)
 }
+// Windows pin_directory excludes FILE_SHARE_DELETE. Keep the pin through
+// all content removal, then only attempt a non-recursive empty-dir removal.
+fn remove_images(dir: &Path) -> Result<()> {
+    let pin = security::pin_directory(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_file(),
+            "图片缓存目录包含非普通文件，已停止清理"
+        );
+        fs::remove_file(entry.path())?;
+    }
+    drop(pin);
+    fs::remove_dir(dir)?;
+    Ok(())
+}
 pub fn expire(a: &App) -> Result<()> {
     let folders = {
         let db = a.db.lock().unwrap();
@@ -197,6 +215,7 @@ pub fn expire(a: &App) -> Result<()> {
         rows
     };
     let parent = a.root.join("sandbox-tmp");
+    let _guard = security::pin_directory(&parent)?;
     if let Ok(entries) = fs::read_dir(&parent) {
         let cutoff = std::time::SystemTime::now()
             .checked_sub(Duration::from_secs(3600))
@@ -205,7 +224,7 @@ pub fn expire(a: &App) -> Result<()> {
             let name = ent.file_name().to_string_lossy().to_string();
             let path = ent.path();
             if safe_name(&name) && !active_folders.contains(&name) {
-                let _ = fs::remove_dir_all(&path);
+                let _ = remove_images(&path);
             } else if safe_name(&name) && active_folders.contains(&name) {
                 // An interrupted pre-upgrade session may have left low-labelled
                 // images in the former shared scratch directory.
@@ -220,7 +239,7 @@ pub fn expire(a: &App) -> Result<()> {
                     }
                 }
             } else if path.is_file()
-                && name.starts_with(".moduhelm-sandbox-")
+                && (name.starts_with(".moduhelm-sandbox-") || name.starts_with("mh-cmd-"))
                 && name.ends_with(".ps1")
                 && ent
                     .metadata()
@@ -248,9 +267,7 @@ pub fn clear(a: &App, sid: Option<&str>) -> Result<()> {
         ensure!(safe_name(&n), "图片目录标识无效");
         let dir = parent.join(n);
         if dir.try_exists()? {
-            let guard = security::pin_directory(&dir)?;
-            drop(guard);
-            fs::remove_dir_all(&dir)?;
+            remove_images(&dir)?;
         }
         db.execute("DELETE FROM image_dirs WHERE session=?", [s])?;
     }

@@ -25,7 +25,12 @@ pub struct Core {
     pub instance: String,
     pub desk: Mutex<workbench::Desk>,
     pub ui_ready: std::sync::atomic::AtomicU32,
+    pub ui_starting: std::sync::atomic::AtomicBool,
+    pub ui_window_notify: tokio::sync::Notify,
     pub operations: tokio::sync::Mutex<()>,
+    pub delete_tickets: Mutex<HashMap<String, models::DeleteTicket>>,
+    pub pending_jobs: Mutex<HashMap<String, Value>>,
+    pub live: live::LiveState,
 }
 pub fn read(path: impl AsRef<Path>) -> Value {
     std::fs::read(path)
@@ -112,6 +117,7 @@ impl Core {
     }
 
     pub fn open(root: PathBuf, base: String) -> Result<App> {
+        security::check_home(&root)?;
         fs::create_dir_all(&root)?;
         let mut options = fs::OpenOptions::new();
         #[cfg(windows)]
@@ -135,7 +141,19 @@ impl Core {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-16384; CREATE TABLE IF NOT EXISTS records(bucket TEXT,id TEXT,value TEXT,PRIMARY KEY(bucket,id));")?;
         db.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_active_jobs ON records(bucket)
- WHERE bucket='jobs' AND json_extract(value, '$.state') IN ('queued','waiting','running');",
+ WHERE bucket='jobs' AND json_extract(value, '$.state') IN ('queued','waiting','running');
+ CREATE INDEX IF NOT EXISTS idx_jobs_unbound ON records(bucket)
+ WHERE bucket='jobs' AND json_extract(value, '$.binding') IS NULL;
+ CREATE INDEX IF NOT EXISTS idx_harness_runs_rowid ON records(bucket)
+ WHERE bucket='harness_runs';
+ CREATE INDEX IF NOT EXISTS idx_harness_runs_session ON records(json_extract(value, '$.session'))
+ WHERE bucket='harness_runs';
+ CREATE INDEX IF NOT EXISTS idx_active_harness_runs ON records(bucket)
+ WHERE bucket='harness_runs' AND json_extract(value, '$.state') IN ('queued','running','waiting_resource','waiting_approval','cancelling');
+ CREATE INDEX IF NOT EXISTS idx_harness_approvals_state ON records(json_extract(value, '$.state'))
+ WHERE bucket='harness_approvals';
+ CREATE INDEX IF NOT EXISTS idx_context_versions_session ON records(json_extract(value, '$.session'))
+ WHERE bucket='context_versions';",
         )?;
         crate::images::init(&db)?;
         crate::conversations::init(&db)?;
@@ -172,9 +190,31 @@ impl Core {
             instance: uid(),
             desk: Default::default(),
             ui_ready: Default::default(),
+            ui_starting: Default::default(),
+            ui_window_notify: Default::default(),
             operations: Default::default(),
+            delete_tickets: Default::default(),
+            pending_jobs: Default::default(),
+            live: Default::default(),
         });
+        // Replay only the exact active attempt. Never recreate deleted jobs or
+        // overwrite a later retry after a crash between commit and file removal.
         for mut j in app.active_jobs()? {
+            if let Some(path) = app.terminal_path(&j) {
+                let finished = read(&path);
+                if finished["id"] == j["id"]
+                    && finished["created"] == j["created"]
+                    && conversations::attempt(&finished) == conversations::attempt(&j)
+                    && matches!(s(&finished, "state"), "done" | "failed" | "cancelled")
+                {
+                    if app.save("jobs", &finished).is_ok() {
+                        let _ = fs::remove_file(path);
+                    } else {
+                        app.mark_pending(finished, true);
+                    }
+                    continue;
+                }
+            }
             if matches!(s(&j, "state"), "queued" | "running" | "waiting") {
                 j["state"] = json!("interrupted");
                 app.save("jobs", &j)?;
@@ -184,6 +224,7 @@ impl Core {
         app.migrate_legacy(existed)?;
         catalog::initialize(&app)?;
         crate::harness::recover(&app)?;
+        app.db.lock().unwrap().execute("DELETE FROM records WHERE bucket='cancel' AND id NOT IN (SELECT id FROM records WHERE bucket='jobs' AND json_extract(value,'$.state') IN ('queued','running','waiting'))",[])?;
         Ok(app)
     }
     pub fn create_run(&self, run: &Value) -> Result<()> {
@@ -219,28 +260,276 @@ impl Core {
         ensure!(inserted == 1, "运行 ID 已存在，请使用新的 ID");
         tx.execute("INSERT INTO records VALUES('harness_sessions',?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![session,cfg.to_string()])?;
         tx.commit()?;
+        drop(db);
+        self.live.sync_run(run);
         self.events.record("harness_runs", run);
         Ok(())
     }
+
+    pub fn admit_job(
+        &self,
+        job: &Value,
+        old: Option<&Value>,
+        summary: Option<&Value>,
+    ) -> Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = s(job, "id");
+        if let Some(prior) = old {
+            let raw: String = tx
+                .query_row(
+                    "SELECT value FROM records WHERE bucket='jobs' AND id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .context(conversations::CHANGED)?;
+            let current: Value = serde_json::from_str(&raw)?;
+            ensure!(
+                current == *prior
+                    && conversations::attempt(&current).checked_add(1) == job["attempt"].as_u64(),
+                conversations::CHANGED
+            );
+            let parent = conversations::retry_parent(&tx, &current)?;
+            ensure!(
+                job["input"]["kind"] != "chat" || job["input"]["conversation"]["parent"] == parent,
+                conversations::CHANGED
+            );
+        } else {
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records WHERE bucket='jobs' AND id=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "任务 ID 已存在"
+            );
+        }
+        tx.execute("DELETE FROM records WHERE bucket='cancel' AND id=?", [id])?;
+        Self::write_record(&tx, "jobs", job)?;
+        if let Some(version) = summary {
+            Self::write_record(&tx, "context_versions", version)?;
+        }
+        tx.commit()?;
+        drop(db);
+        self.live.register_job(job);
+        self.events.record("jobs", job);
+        Ok(())
+    }
+
+    pub fn write_record(tx: &Connection, bucket: &str, v: &Value) -> Result<()> {
+        let id = s(v, "id");
+        ensure!(!id.is_empty(), "缺少 id");
+        let sid = match bucket {
+            "jobs" => {
+                let owner = s(&v["input"], "ownerSession");
+                if owner.is_empty() {
+                    s(&v["input"], "session")
+                } else {
+                    owner
+                }
+            }
+            "context_versions" | "harness_approvals" | "harness_runs" => s(v, "session"),
+            "session_context" | "usage_anchor" | "harness_bindings" | "harness_sessions" => id,
+            "harness_memory" if v["scope"] == "session" => s(v, "owner"),
+            _ => "",
+        };
+        conversations::live(tx, sid)?;
+        conversations::project(tx, bucket, v, false)?;
+        if bucket == "jobs" && !matches!(s(v, "state"), "running" | "queued" | "waiting") {
+            tx.execute("DELETE FROM records WHERE bucket='cancel' AND id=?", [id])?;
+        }
+        if bucket == "harness_runs"
+            && (v["state"] == "cancelled" || v["acknowledgedAt"].is_number())
+        {
+            tx.execute("UPDATE records SET value=json_set(value,'$.state','cancelled','$.decided',?2)
+                WHERE bucket='harness_approvals' AND json_extract(value,'$.run')=?1 AND json_extract(value,'$.state')='pending'",params![id,now()])?;
+        }
+        let index;
+        let value = if bucket == "models" && v["cloud"] == true {
+            index = catalog::index(v);
+            &index
+        } else {
+            v
+        };
+        tx.execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![bucket,id,value.to_string()])?;
+        Ok(())
+    }
     pub fn save_records(&self, records: &[(&str, &Value)]) -> Result<()> {
+        self.change_records(records, &[])
+    }
+    pub fn change_records(
+        &self,
+        records: &[(&str, &Value)],
+        remove: &[(&str, &str)],
+    ) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         for (bucket, v) in records {
-            crate::conversations::project(&tx, bucket, v, false)?;
-            ensure!(!s(v, "id").is_empty(), "缺少 id");
-            tx.execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value", params![bucket,s(v,"id"),v.to_string()])?;
+            Self::write_record(&tx, bucket, v)?;
+        }
+        for (bucket, id) in remove {
+            tx.execute(
+                "DELETE FROM records WHERE bucket=? AND id=?",
+                params![bucket, id],
+            )?;
         }
         tx.commit()?;
         drop(db);
         for (b, v) in records {
+            if *b == "jobs" {
+                self.live.register_job(v);
+            } else if *b == "harness_runs" {
+                self.live.sync_run(v);
+            }
             self.events.record(b, v);
         }
         Ok(())
     }
+    fn terminal_path(&self, j: &Value) -> Option<PathBuf> {
+        let id = s(j, "id");
+        let created = j["created"].as_u64()?;
+        valid(id).then(|| self.root.join(format!("pending-job-{id}-{created}.json")))
+    }
+
+    fn mark_pending(&self, mut j: Value, journaled: bool) {
+        j["storageError"] = json!({"code":"JOB_SAVE_PENDING","journaled":journaled,
+            "message":"作业已结束，数据库写入失败。请检查数据目录与磁盘空间，勿重复执行。"});
+        self.pending_jobs
+            .lock()
+            .unwrap()
+            .insert(s(&j, "id").into(), j.clone());
+        self.events.record("jobs", &j);
+    }
+
+    // Late completions, including storage-only retries, cannot recreate a
+    // deleted record or overwrite a later attempt sharing the same job ID.
+    fn commit_terminal(&self, j: &Value) -> Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let current=tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE bucket='jobs' AND id=?1
+            AND json_extract(value,'$.created') IS ?2 AND coalesce(json_extract(value,'$.attempt'),1)=?3
+            AND json_extract(value,'$.state') IN ('queued','running','waiting'))",
+            params![s(j,"id"),j["created"].as_u64(),conversations::attempt(j)],|r|r.get::<_,bool>(0))?;
+        if !current {
+            return Ok(());
+        }
+        Self::write_record(&tx, "jobs", j)?;
+        tx.commit()?;
+        drop(db);
+        self.live.remove_job(s(j, "id"));
+        self.events.record("jobs", j);
+        Ok(())
+    }
+    fn try_write_journal(&self, j: &Value) -> bool {
+        let Some(path) = self.terminal_path(j) else {
+            return false;
+        };
+        if path.is_file() {
+            return true;
+        }
+        let write = || -> Result<()> {
+            use std::io::Write;
+            let cleanup;
+            let mut file = fs::File::create_new(&path)?;
+            cleanup = security::Temporary(&path);
+            file.write_all(&serde_json::to_vec(j)?)?;
+            file.sync_all()?;
+            std::mem::forget(cleanup);
+            Ok(())
+        };
+        write().is_ok()
+    }
+
+    pub async fn flush_pending_jobs(&self, max_wait: Duration) -> (usize, usize) {
+        let deadline = Instant::now() + max_wait;
+        let delays = [80u64, 150, 250, 350];
+        let mut attempt = 0usize;
+        loop {
+            let snapshot: Vec<(String, Value)> = self
+                .pending_jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if snapshot.is_empty() {
+                return (0, 0);
+            }
+            for (id, stored) in snapshot {
+                let mut clean = stored.clone();
+                if let Some(obj) = clean.as_object_mut() {
+                    obj.remove("storageError");
+                }
+                if self.commit_terminal(&clean).is_ok() {
+                    self.pending_jobs.lock().unwrap().remove(&id);
+                    if let Some(path) = self.terminal_path(&clean) {
+                        let _ = fs::remove_file(path);
+                    }
+                    self.events.record("jobs", &clean);
+                } else if stored["storageError"]["journaled"] != true
+                    && self.try_write_journal(&clean)
+                {
+                    if let Some(entry) = self.pending_jobs.lock().unwrap().get_mut(&id) {
+                        entry["storageError"]["journaled"] = json!(true);
+                    }
+                }
+            }
+            if self.pending_jobs.lock().unwrap().is_empty() {
+                return (0, 0);
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+            let step = Duration::from_millis(delays[attempt.min(delays.len() - 1)]).min(rem);
+            attempt += 1;
+            tokio::time::sleep(step).await;
+        }
+        let pending = self.pending_jobs.lock().unwrap();
+        let total = pending.len();
+        let unjournaled = pending
+            .values()
+            .filter(|j| {
+                j["storageError"]["journaled"] != true
+                    || !self.terminal_path(j).is_some_and(|p| p.is_file())
+            })
+            .count();
+        (total, unjournaled)
+    }
+
+    pub async fn finish_job(&self, j: Value) {
+        self.live.remove_job(s(&j, "id"));
+        if self.commit_terminal(&j).is_ok() {
+            return;
+        }
+        let path = self.terminal_path(&j);
+        let journaled = self.try_write_journal(&j);
+        self.mark_pending(j.clone(), journaled);
+        for delay in [100, 400, 1500] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if self.commit_terminal(&j).is_ok() {
+                self.pending_jobs.lock().unwrap().remove(s(&j, "id"));
+                if let Some(path) = path {
+                    let _ = fs::remove_file(path);
+                }
+                self.events.record("jobs", &j);
+                return;
+            }
+        }
+    }
+
     pub fn revision(&self) -> u64 {
         self.db.lock().unwrap().total_changes()
     }
     pub fn get(&self, b: &str, id: &str) -> Result<Value> {
+        if b == "jobs" {
+            if let Some(j) = self.pending_jobs.lock().unwrap().get(id) {
+                return Ok(j.clone());
+            }
+        }
         let row: Option<String> = self
             .db
             .lock()
@@ -251,22 +540,21 @@ impl Core {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(serde_json::from_str(row.as_deref().unwrap_or("null"))?)
+        let mut val: Value = serde_json::from_str(row.as_deref().unwrap_or("null"))?;
+        if b == "jobs" {
+            self.live.overlay_job(&mut val);
+        }
+        Ok(val)
     }
     pub fn save(&self, b: &str, v: &Value) -> Result<()> {
-        if matches!(b, "harness_runs" | "jobs") {
-            return self.save_records(&[(b, v)]);
+        if b == "cancel" {
+            let id = s(v, "id");
+            self.live.cancel_job(id);
+            // Conditional insert shares the same SQLite writer as terminal cleanup.
+            self.db.lock().unwrap().execute("INSERT OR REPLACE INTO records SELECT 'cancel',id,?2 FROM records WHERE bucket='jobs' AND id=?1 AND json_extract(value,'$.state') IN ('queued','running','waiting')",params![id,v.to_string()])?;
+            return Ok(());
         }
-        let reduced;
-        let v = if b == "models" && v["cloud"] == true {
-            reduced = catalog::index(v);
-            &reduced
-        } else {
-            v
-        };
-        ensure!(!s(v, "id").is_empty(), "缺少 id");
-        self.db.lock().unwrap().execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET value=excluded.value",params![b,s(v,"id"),v.to_string()])?;
-        Ok(())
+        self.save_records(&[(b, v)])
     }
     pub fn remove(&self, b: &str, id: &str) -> Result<()> {
         self.db.lock().unwrap().execute(
@@ -280,13 +568,315 @@ impl Core {
         let mut q = db.prepare("SELECT value FROM records WHERE bucket='jobs'
             AND json_extract(value, '$.state') IN ('queued','waiting','running') ORDER BY rowid DESC")?;
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        let mut jobs = rows
+            .map(|r| Ok(serde_json::from_str(&r?)?))
+            .collect::<Result<Vec<Value>>>()?;
+        let pending = self.pending_jobs.lock().unwrap();
+        jobs.retain(|j| !pending.contains_key(s(j, "id")));
+        drop(pending);
+        for j in &mut jobs {
+            self.live.overlay_job(j);
+        }
+        Ok(jobs)
+    }
+    pub fn list_jobs_page(
+        &self,
+        limit: usize,
+        before_rowid: Option<i64>,
+    ) -> Result<(Vec<Value>, Option<String>, bool)> {
+        let fetch = (limit.clamp(1, 200) + 1) as i64;
+        let raw_rows: Vec<(i64, String)> = {
+            let db = self.db.lock().unwrap();
+            match before_rowid {
+                None => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='jobs'
+                           AND json_extract(value, '$.binding') IS NULL
+                         ORDER BY rowid DESC
+                         LIMIT ?1",
+                    )?;
+                    let rows = q.query_map(params![fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                Some(before) => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='jobs'
+                           AND json_extract(value, '$.binding') IS NULL
+                           AND rowid < ?1
+                         ORDER BY rowid DESC
+                         LIMIT ?2",
+                    )?;
+                    let rows = q.query_map(params![before, fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+            }
+        };
+        let has_more = raw_rows.len() > limit;
+        let slice = if has_more {
+            &raw_rows[..limit]
+        } else {
+            &raw_rows[..]
+        };
+        let next_cursor = if has_more {
+            slice.last().map(|(rowid, _)| rowid.to_string())
+        } else {
+            None
+        };
+        let pending = self.pending_jobs.lock().unwrap().clone();
+        let mut items = Vec::with_capacity(slice.len());
+        for (_, raw) in slice {
+            let mut j: Value = serde_json::from_str(raw)?;
+            if let Some(done) = pending.get(s(&j, "id")) {
+                j = done.clone();
+            } else {
+                self.live.overlay_job(&mut j);
+            }
+            items.push(j);
+        }
+        Ok((items, next_cursor, has_more))
+    }
+    pub fn list_tasks_page(&self, state: &str, limit: usize) -> Result<Vec<Value>> {
+        let cap = limit.clamp(1, 200) as i64;
+        let raw_rows: Vec<String> = {
+            let db = self.db.lock().unwrap();
+            let mut q = db.prepare(
+                "SELECT value FROM records
+                 WHERE bucket='jobs'
+                   AND json_extract(value, '$.binding') IS NULL
+                   AND (?1 = '' OR json_extract(value, '$.state') = ?1)
+                 ORDER BY rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = q.query_map(params![state, cap], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let pending = self.pending_jobs.lock().unwrap().clone();
+        let mut out = Vec::with_capacity(raw_rows.len());
+        for raw in raw_rows {
+            let mut j: Value = serde_json::from_str(&raw)?;
+            if let Some(done) = pending.get(s(&j, "id")) {
+                j = done.clone();
+            } else {
+                self.live.overlay_job(&mut j);
+            }
+            out.push(j);
+        }
+        Ok(out)
+    }
+    pub fn list_harness_runs_cursor(
+        &self,
+        session: Option<&str>,
+        limit: usize,
+        before_rowid: Option<i64>,
+    ) -> Result<(Vec<Value>, Option<String>, bool)> {
+        let cap = limit.clamp(1, 500);
+        let fetch = (cap + 1) as i64;
+        let sess = session.filter(|s| !s.is_empty());
+        let raw_rows: Vec<(i64, String)> = {
+            let db = self.db.lock().unwrap();
+            match (sess, before_rowid) {
+                (None, None) => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='harness_runs'
+                         ORDER BY rowid DESC
+                         LIMIT ?1",
+                    )?;
+                    let rows = q.query_map(params![fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                (None, Some(before)) => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='harness_runs'
+                           AND rowid < ?1
+                         ORDER BY rowid DESC
+                         LIMIT ?2",
+                    )?;
+                    let rows = q.query_map(params![before, fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                (Some(s_id), None) => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='harness_runs'
+                           AND json_extract(value, '$.session') = ?1
+                         ORDER BY rowid DESC
+                         LIMIT ?2",
+                    )?;
+                    let rows = q.query_map(params![s_id, fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                (Some(s_id), Some(before)) => {
+                    let mut q = db.prepare(
+                        "SELECT rowid, value FROM records
+                         WHERE bucket='harness_runs'
+                           AND json_extract(value, '$.session') = ?1
+                           AND rowid < ?2
+                         ORDER BY rowid DESC
+                         LIMIT ?3",
+                    )?;
+                    let rows = q.query_map(params![s_id, before, fetch], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+            }
+        };
+        let has_more = raw_rows.len() > cap;
+        let slice = if has_more {
+            &raw_rows[..cap]
+        } else {
+            &raw_rows[..]
+        };
+        let next_cursor = if has_more {
+            slice.last().map(|(rowid, _)| rowid.to_string())
+        } else {
+            None
+        };
+        let items = slice
+            .iter()
+            .map(|(_, r)| Ok(serde_json::from_str(r)?))
+            .collect::<Result<Vec<Value>>>()?;
+        Ok((items, next_cursor, has_more))
+    }
+    pub fn list_harness_runs_page(
+        &self,
+        session: Option<&str>,
+        limit: usize,
+        before_rowid: Option<i64>,
+    ) -> Result<Vec<Value>> {
+        self.list_harness_runs_cursor(session, limit, before_rowid)
+            .map(|(runs, _, _)| runs)
+    }
+    pub fn list_harness_approvals_page(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let cap = limit.clamp(1, 500) as i64;
+        let st = state.filter(|s| !s.is_empty());
+        let raw_rows: Vec<String> = {
+            let db = self.db.lock().unwrap();
+            let mut q = db.prepare(
+                "SELECT value FROM records
+                 WHERE bucket='harness_approvals'
+                   AND (?1 IS NULL OR json_extract(value, '$.state') = ?1)
+                 ORDER BY rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = q.query_map(params![st, cap], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        raw_rows
+            .into_iter()
+            .map(|r| Ok(serde_json::from_str(&r)?))
+            .collect()
+    }
+    pub fn list_context_versions_for(&self, session: &str) -> Result<Vec<Value>> {
+        let sess = (!session.is_empty()).then_some(session);
+        let raw_rows: Vec<String> = {
+            let db = self.db.lock().unwrap();
+            let mut q = db.prepare(
+                "SELECT value FROM records
+                 WHERE bucket='context_versions'
+                   AND (?1 IS NULL OR json_extract(value, '$.session') = ?1)
+                 ORDER BY rowid DESC
+                 LIMIT 500",
+            )?;
+            let rows = q.query_map(params![sess], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        raw_rows
+            .into_iter()
+            .map(|r| Ok(serde_json::from_str(&r)?))
+            .collect()
+    }
+    pub fn latest_session_messages(&self, session: &str) -> Option<Vec<Value>> {
+        if session.is_empty() {
+            return None;
+        }
+        let db = self.db.lock().unwrap();
+        let run_raw: Option<String> = db
+            .query_row(
+                "SELECT value FROM records
+                 WHERE bucket='harness_runs'
+                   AND json_extract(value, '$.session') = ?1
+                   AND json_type(value, '$.messages') = 'array'
+                   AND json_array_length(value, '$.messages') > 1
+                 ORDER BY coalesce(json_extract(value,'$.ended'), json_extract(value,'$.updated'), json_extract(value,'$.created'), 0) DESC, rowid DESC
+                 LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(raw) = run_raw {
+            drop(db);
+            if let Ok(run) = serde_json::from_str::<Value>(&raw) {
+                if let Some(msgs) = run["messages"].as_array() {
+                    return Some(msgs.clone());
+                }
+            }
+            return None;
+        }
+        let job_raw: Option<String> = db
+            .query_row(
+                "SELECT value FROM records
+                 WHERE bucket='jobs'
+                   AND json_extract(value, '$.input.kind') = 'chat'
+                   AND json_extract(value, '$.input.session') = ?1
+                   AND json_type(value, '$.input.messages') = 'array'
+                   AND json_array_length(value, '$.input.messages') > 0
+                 ORDER BY coalesce(json_extract(value,'$.ended'), json_extract(value,'$.created'), 0) DESC, rowid DESC
+                 LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        drop(db);
+        let raw = job_raw?;
+        let job: Value = serde_json::from_str(&raw).ok()?;
+        job["input"]["messages"].as_array().cloned()
+    }
+    pub fn shrink_memory(&self) {
+        if let Ok(db) = self.db.try_lock() {
+            let _ = db.execute_batch("PRAGMA shrink_memory;");
+        }
     }
     pub fn list(&self, b: &str) -> Result<Vec<Value>> {
         let db = self.db.lock().unwrap();
         let mut q = db.prepare("SELECT value FROM records WHERE bucket=? ORDER BY rowid DESC")?;
         let rows = q.query_map([b], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        let mut items = rows
+            .map(|r| Ok(serde_json::from_str(&r?)?))
+            .collect::<Result<Vec<Value>>>()?;
+        if b == "jobs" {
+            let pending = self.pending_jobs.lock().unwrap();
+            if !pending.is_empty() {
+                for j in &mut items {
+                    if let Some(done) = pending.get(s(j, "id")) {
+                        *j = done.clone();
+                    }
+                }
+            }
+        }
+        Ok(items)
     }
     pub fn config(&self) -> Value {
         // v0.2.3 has no machine-specific defaults. Models and engines are explicit records.
@@ -546,4 +1136,135 @@ impl Core {
     pub fn jobdir(&self, id: &str) -> PathBuf {
         self.root.join("jobs").join(id)
     }
+}
+
+#[test]
+fn cp2_attempt_commit_and_tombstone_guards() -> Result<()> {
+    struct TemporaryHome(PathBuf);
+    impl Drop for TemporaryHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TemporaryHome(std::env::temp_dir().join(format!("mh-cp2-{}", uid())));
+    let app = Core::open(root.0.join("home"), "http://127.0.0.1:17846".into())?;
+    let failed = json!({"id":"chat","created":1,"state":"failed","input":{"session":"s","kind":"chat","messages":[{"role":"user","content":"test"}],"conversation":{"expected":"","parent":""}}});
+    app.admit_job(&failed, None, None)?;
+    let mut retry = failed.clone();
+    retry["input"]["conversation"]["expected"] = json!("jobs/chat");
+    retry["state"] = json!("queued");
+    retry["attempt"] = json!(2);
+    let mut other = failed.clone();
+    other["id"] = json!("changed");
+    other["input"]["conversation"] = json!({"expected":"jobs/chat","parent":"jobs/chat"});
+    app.admit_job(&other, None, None)?;
+    assert_eq!(
+        app.admit_job(&retry, Some(&failed), None)
+            .unwrap_err()
+            .to_string(),
+        conversations::CHANGED
+    );
+    let deletion =
+        json!({"session":"s","action":"delete","expected":"jobs/changed","confirm":true});
+    conversations::api(&app, &deletion, true)?;
+    app.commit_terminal(&failed)?;
+    assert!(app.get("jobs", "chat")?.is_null());
+    assert!(app
+        .save("context_versions", &json!({"id":"late","session":"s"}))
+        .is_err());
+    assert!(app.get("context_versions", "late")?.is_null());
+    let job = json!({"id":"b","created":2,"attempt":2,"state":"running"});
+    app.admit_job(&job, None, None)?;
+    app.commit_terminal(&json!({"id":"b","created":2,"attempt":1,"state":"done"}))?;
+    assert_eq!(app.get("jobs", "b")?, job);
+    Ok(())
+}
+
+#[test]
+fn f08_f10_n08_index_binding_parity_and_runs_cursor() -> Result<()> {
+    struct TemporaryHome(PathBuf);
+    impl Drop for TemporaryHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TemporaryHome(std::env::temp_dir().join(format!("mh-f08-{}", uid())));
+    let app = Core::open(root.0.join("home"), "http://127.0.0.1:17846".into())?;
+
+    // Seed jobs: omitted binding, explicit binding: null, and non-null binding object
+    app.save(
+        "jobs",
+        &json!({"id":"j1","state":"done","created":1,"input":{"kind":"chat"}}),
+    )?;
+    app.save(
+        "jobs",
+        &json!({"id":"j2","state":"done","created":2,"binding":null,"input":{"kind":"chat"}}),
+    )?;
+    app.save(
+        "jobs",
+        &json!({"id":"j3","state":"done","created":3,"binding":{"id":"b1"},"input":{"kind":"chat"}}),
+    )?;
+
+    // F10: both omitted binding and explicit binding: null appear in summary page; bound job excluded
+    let (items, next_cursor, has_more) = app.list_jobs_page(50, None)?;
+    assert!(!has_more);
+    assert!(next_cursor.is_none());
+    let ids: Vec<&str> = items.iter().map(|j| s(j, "id")).collect();
+    assert_eq!(ids, vec!["j2", "j1"]);
+    assert!(items[0].get("binding") == Some(&Value::Null));
+
+    // F08: verify SQLite EXPLAIN QUERY PLAN uses idx_jobs_unbound without TEMP B-TREE
+    {
+        let db = app.db.lock().unwrap();
+        let mut q = db.prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT rowid, value FROM records
+             WHERE bucket='jobs'
+               AND json_extract(value, '$.binding') IS NULL
+               AND rowid < 999999
+             ORDER BY rowid DESC
+             LIMIT 50",
+        )?;
+        let details: Vec<String> = q
+            .query_map([], |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let joined = details.join(" | ");
+        assert!(
+            joined.contains("idx_jobs_unbound"),
+            "expected idx_jobs_unbound in query plan: {joined}"
+        );
+        assert!(
+            !joined.contains("TEMP B-TREE"),
+            "unexpected TEMP B-TREE in query plan: {joined}"
+        );
+    }
+
+    // N-08: harness runs cursor pagination
+    for i in 0..5 {
+        app.save(
+            "harness_runs",
+            &json!({"id":format!("r{i}"),"session":"s1","state":"done","created":i}),
+        )?;
+    }
+    let (p1, cur1, more1) = app.list_harness_runs_cursor(None, 2, None)?;
+    assert_eq!(p1.len(), 2);
+    assert!(more1);
+    let cur1 = cur1.unwrap().parse::<i64>()?;
+    let (p2, cur2, more2) = app.list_harness_runs_cursor(None, 2, Some(cur1))?;
+    assert_eq!(p2.len(), 2);
+    assert!(more2);
+    let cur2 = cur2.unwrap().parse::<i64>()?;
+    let (p3, cur3, more3) = app.list_harness_runs_cursor(None, 2, Some(cur2))?;
+    assert_eq!(p3.len(), 1);
+    assert!(!more3);
+    assert!(cur3.is_none());
+    let mut all_ids: Vec<&str> = p1
+        .iter()
+        .chain(p2.iter())
+        .chain(p3.iter())
+        .map(|r| s(r, "id"))
+        .collect();
+    all_ids.sort_unstable();
+    assert_eq!(all_ids, vec!["r0", "r1", "r2", "r3", "r4"]);
+    Ok(())
 }

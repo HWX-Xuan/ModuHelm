@@ -202,8 +202,7 @@ fn dispatch(a: &App, r: &Value) -> Result<Call> {
                 let raw = serde_json::to_vec(&data)?;
                 ensure!(raw.len() <= 65536, "数据配额已满");
                 let tmp = dir.join(uid());
-                fs::write(&tmp, raw)?;
-                fs::rename(tmp, path)?;
+                security::replace_bytes(&tmp, &path, &raw)?;
                 json!({"ok":true})
             } else {
                 json!({"value":data[key]})

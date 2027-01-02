@@ -8,20 +8,97 @@ const coreDev = fs.existsSync(path.join(__dirname, 'ModuHelm-core.exe'))
 const home =
   process.env.MODUHELM_HOME ||
   path.join(process.env.LOCALAPPDATA || '.', coreDev ? 'ModuHelm-CloudDev-Core' : 'ModuHelm')
-const address =
-  'http://127.0.0.1:' + Number(process.env.MODUHELM_PORT || (coreDev ? 19892 : 17846))
-const token = () => fs.readFileSync(path.join(home, 'token'), 'utf8').trim()
+function resolveAddress(
+  rawBase = process.env.MODUHELM_BASE,
+  rawPort = process.env.MODUHELM_PORT,
+  defaultPort = coreDev ? 19892 : 17846,
+) {
+  if (rawBase !== undefined && rawBase !== '') {
+    let url
+    try {
+      url = new URL(String(rawBase))
+    } catch {
+      throw Error('MODUHELM_BASE 必须是有效的本机回环 HTTP 地址')
+    }
+    const host = url.hostname.toLowerCase()
+    if (
+      url.protocol !== 'http:' ||
+      url.username ||
+      url.password ||
+      !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host) ||
+      (url.pathname && url.pathname !== '/') ||
+      url.search ||
+      url.hash
+    ) {
+      throw Error('MODUHELM_BASE 仅允许本机回环地址 (127.0.0.1 / localhost / [::1])')
+    }
+    const port = Number(url.port)
+    if (!url.port || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw Error('MODUHELM_BASE 必须指定有效端口 (1-65535)')
+    }
+    return url.origin
+  }
+  const port = Number(rawPort || defaultPort)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw Error('MODUHELM_PORT 必须是有效端口 (1-65535)')
+  }
+  return 'http://127.0.0.1:' + port
+}
+const address = resolveAddress()
+const tokenPath = () => path.join(home, 'token')
+const token = () => fs.readFileSync(tokenPath(), 'utf8').trim()
+let verifiedAddress = ''
+async function verifyPeer(target = address) {
+  const port = new URL(target).port
+  const rootRes = await fetch(target + '/', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(1200),
+  })
+  if (!rootRes.ok || !/<title>ModuHelm 万象坞<\/title>/.test(await rootRes.text())) {
+    throw Error('服务端口被占用')
+  }
+  if (process.platform === 'win32') {
+    try {
+      await management(port)
+    } catch {
+      throw Error('服务端口被占用（未通过本机 ModuHelm 身份校验）')
+    }
+  }
+  verifiedAddress = target
+}
 async function alive() {
+  const hasToken = fs.existsSync(tokenPath())
   try {
-    const res = await fetch(address + '/', {
+    await verifyPeer(address)
+    if (!hasToken) {
+      throw Error('服务端口被另一 ModuHelm 实例占用或令牌不匹配')
+    }
+    const statusRes = await fetch(address + '/api/status', {
       redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token() },
       signal: AbortSignal.timeout(1200),
     })
-    if (!res.ok || !/<title>ModuHelm 万象坞<\/title>/.test(await res.text()))
+    if (statusRes.ok) {
+      const body = await statusRes.json().catch(() => null)
+      if (
+        body &&
+        typeof body === 'object' &&
+        typeof body.revision === 'number' &&
+        (typeof body.instance === 'string' || typeof body.ui === 'boolean')
+      ) {
+        return true
+      }
       throw Error('服务端口被占用')
-    return true
+    }
+    if (statusRes.status === 401) {
+      throw Error('服务端口被另一 ModuHelm 实例占用或令牌不匹配')
+    }
+    throw Error('服务端口被占用')
   } catch (e) {
-    if (e.cause?.code === 'ECONNREFUSED') return false
+    if (e.cause?.code === 'ECONNREFUSED') {
+      verifiedAddress = ''
+      return false
+    }
     throw e
   }
 }
@@ -50,17 +127,22 @@ async function ensure() {
 }
 async function management(port) {
   const pipe = '\\\\.\\pipe\\ModuHelm-admin-' + port
-  const key = await fs.promises.readFile(pipe,'utf8')
+  const key = (await fs.promises.readFile(pipe, 'utf8')).trim()
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('无效的本机管理授权')
   return key
 }
 async function call(route, body, managed = false) {
   if (!/^\/(api|v1)\/[a-zA-Z0-9/_-]+(?:\?[^#\s]*)?$/.test(route))
     throw Error('请输入 /api/ 或 /v1/ 路径')
+  const port = new URL(address).port
+  const adminKey = managed ? await management(port) : null
+  if (verifiedAddress !== address) {
+    await verifyPeer(address)
+  }
   const r = await fetch(address + route, {
     redirect: 'error',
     headers: {
-      ...(managed ?{'X-ModuHelm-Management':await management(new URL(address).port)}:{}),
+      ...(adminKey ? { 'X-ModuHelm-Management': adminKey } : {}),
       Authorization: 'Bearer ' + token(),
       'Content-Type': 'application/json',
     },
@@ -228,7 +310,7 @@ async function invoke(name, args) {
     case 'retry':
       return call('/api/jobs/' + id + '/' + name, { policy })
     case 'unload':
-      return call('/api/unload', { id })
+      return call('/api/unload', { id }, true)
     case 'harness_start':
       return call('/api/harness/runs', args.body || {}, true)
     case 'harness_get':
@@ -263,7 +345,7 @@ async function serve() {
         result = {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: 'moduhelm', version: '0.6.0' },
+          serverInfo: { name: 'moduhelm', version: '0.6.1' },
         }
       else if (method === 'ping') result = {}
       else if (method === 'tools/list') result = { tools }
@@ -305,7 +387,7 @@ async function main() {
   if (verb === 'mcp') return serve()
   if (verb === 'help')
     return console.log(
-      'node agent.cjs workbench <body.json> | capability_list | capability_<action> [body.json] | state | providers | engines | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
+      'node agent.cjs workbench <body.json> | capability_list | capability_<action> [body.json] | state | providers [body.json] | engines [body.json] | models <body.json> | settings <body.json> | plugins <body.json> | recovery <body.json> | show | exit | submit <job.json> | get <id> | cancel <id> | retry <id> [queue|force] | unload <id> | plugin_schema [topic.json] | plugin_validate|plugin_preview|plugin_propose <body.json> | request /api/path [body.json] | mcp (includes harness_start/get/events/stop/resume/approve/inbox)',
     )
   const read = (f) =>
     JSON.parse(
@@ -324,13 +406,21 @@ async function main() {
     return console.log(JSON.stringify(await pluginAction(verb,arg ? read(arg) : {}),null,2))
   if (verb === 'harness_start') return console.log(JSON.stringify(await invoke(verb,{body:read(arg)}),null,2))
   if (verb === 'providers')
-    return console.log(JSON.stringify(await call('/api/providers'), null, 2))
+    return console.log(JSON.stringify(arg ? await call('/api/providers', read(arg), true) : await call('/api/providers'), null, 2))
   if (verb === 'engines')
-    return console.log(JSON.stringify(await call('/api/engines'), null, 2))
+    return console.log(JSON.stringify(arg ? await call('/api/engines', read(arg), true) : await call('/api/engines'), null, 2))
+  if (verb === 'models')
+    return console.log(JSON.stringify(await call('/api/models', read(arg), true), null, 2))
+  if (verb === 'settings')
+    return console.log(JSON.stringify(await call('/api/settings', read(arg), true), null, 2))
+  if (verb === 'plugins')
+    return console.log(JSON.stringify(await call('/api/plugins', read(arg), true), null, 2))
+  if (verb === 'recovery')
+    return console.log(JSON.stringify(await call('/api/recovery', read(arg), true), null, 2))
   if (verb === 'show')
     return console.log(JSON.stringify(await call('/api/show', {}), null, 2))
   if (verb === 'exit')
-    return console.log(JSON.stringify(await call('/api/exit', {}), null, 2))
+    return console.log(JSON.stringify(await call('/api/exit', {}, true), null, 2))
   const v =
     verb === 'request'
       ? await call(arg, extra ? read(extra) : undefined)
@@ -340,7 +430,7 @@ async function main() {
         )
   console.log(JSON.stringify(v, null, 2))
 }
-module.exports = { pluginAction, capabilityAction }
+module.exports = { pluginAction, capabilityAction, management, resolveAddress, verifyPeer }
 if (require.main === module) main().catch((err) => {
   console.error(JSON.stringify({ error: err.message }))
   process.exitCode = 1

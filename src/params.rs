@@ -306,16 +306,19 @@ fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 pub fn validate(schema: &Value, values: &Value) -> Value {
+    let checked = schema["params"].as_array().map_or(0, |x| x.len());
+    let Some(_) = values.as_object() else {
+        return json!({
+            "valid": false,
+            "errors": [{"key": "", "path": "", "message": "参数值必须是 JSON 对象"}],
+            "checked": checked
+        });
+    };
     let mut errors = Vec::new();
-    let map = values.as_object();
     for d in schema["params"].as_array().cloned().unwrap_or_default() {
         let key = s(&d, "key");
         let path = d["path"].as_str().unwrap_or(key);
-        let Some(v) = (if map.is_some() {
-            values.get(key).or_else(|| lookup(values, path))
-        } else {
-            None
-        }) else {
+        let Some(v) = values.get(key).or_else(|| lookup(values, path)) else {
             continue;
         };
         if v.is_null() {
@@ -330,7 +333,11 @@ pub fn validate(schema: &Value, values: &Value) -> Value {
                 .as_array()
                 .is_some_and(|o| o.iter().any(|x| x == v)),
             "string" => v.is_string(),
-            "string_list" => v.is_string() || v.is_array(),
+            "string_list" => {
+                v.is_string()
+                    || v.as_array()
+                        .is_some_and(|arr| arr.iter().all(Value::is_string))
+            }
             _ => true,
         };
         if let Some(x) = v.as_f64() {
@@ -345,7 +352,7 @@ pub fn validate(schema: &Value, values: &Value) -> Value {
             errors.push(json!({"key":key,"path":path,"message":format!("{} 的值无效或超出范围", d["label"].as_str().unwrap_or(key))}));
         }
     }
-    json!({"valid":errors.is_empty(),"errors":errors,"checked":schema["params"].as_array().map_or(0,|x|x.len())})
+    json!({"valid":errors.is_empty(),"errors":errors,"checked":checked})
 }
 
 pub fn resolve(target: &Value, defs: &[Value], defaults: &Value, layers: &Value) -> Result<Value> {

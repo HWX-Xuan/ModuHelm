@@ -3,9 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>极其猫桌面挂件 v2</title>
 <style>
 :root{
+  color-scheme:light;
   --accent:#7c6cff;
   --accent-deep:#2d2d6b;
   --ink:#1b2040;
@@ -18,13 +20,13 @@
 *{box-sizing:border-box}
 html,body{
   margin:0;width:100%;height:100%;overflow:hidden;
-  background:transparent;color:var(--panel-fg);
+  background:transparent!important;background-color:transparent!important;color:var(--panel-fg);
   font:13px/1.45 var(--mh-font-sans,"PingFang SC","HarmonyOS Sans SC","Noto Sans SC","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif);
   user-select:none;-webkit-user-select:none;
 }
 button,input,select,textarea{font-family:inherit}
 body.desktopMode{
-  background:radial-gradient(circle at 75% 85%, color-mix(in srgb, var(--accent) 26%, #131724), #0e111b 72%);
+  background:radial-gradient(circle at 75% 85%, color-mix(in srgb, var(--accent) 26%, #131724), #0e111b 72%)!important;
 }
 body.still *,body.still *::before,body.still *::after{animation:none!important;transition:none!important}
 .stage{
@@ -698,13 +700,25 @@ function applyConfigToUI() {
 }
 
 let saveSettingsTimer = 0;
+let pendingSettingsPatch = {};
+function flushPendingSettings() {
+  const batch = pendingSettingsPatch;
+  if (!Object.keys(batch).length) return;
+  pendingSettingsPatch = {};
+  callBridge('mh.settings.set', { values: batch }).catch((err) => {
+    // 保留失败批次中未被更新值覆盖的字段，避免连续修改时丢失前项
+    pendingSettingsPatch = { ...batch, ...pendingSettingsPatch };
+    const hint = document.getElementById('panelHint');
+    if (hint) hint.textContent = '设置保存失败，已保留待保存更改喵：' + (err?.message || err);
+    reportRuntime('warn', 'Failed to save widget settings: ' + (err?.message || err));
+  });
+}
 function persistSettings(patch) {
   Object.assign(cfg, patch);
+  Object.assign(pendingSettingsPatch, patch);
   applyConfigToUI();
   clearTimeout(saveSettingsTimer);
-  saveSettingsTimer = setTimeout(() => {
-    callBridge('mh.settings.set', { values: patch }).catch(() => {});
-  }, 160);
+  saveSettingsTimer = setTimeout(flushPendingSettings, 160);
 }
 
 function spawnSparkles(x, y) {
@@ -884,6 +898,13 @@ document.getElementById('actClearImg').addEventListener('click', () => {
   document.getElementById('panelHint').textContent = '已恢复极其猫官方 12 态立绘喵！';
 });
 
+function syncHostColorScheme(d) {
+  if (desktopWindow) return;
+  const explicit = d.iframeColorScheme;
+  document.documentElement.style.colorScheme =
+    explicit === 'dark' || explicit === 'light' ? explicit : 'light';
+}
+
 // Message listener from host
 window.addEventListener('message', (e) => {
   if (e.source !== parent) return;
@@ -891,6 +912,7 @@ window.addEventListener('message', (e) => {
   if (d.type === 'mh:host-env') {
     envState = { ...(envState || {}), ...d, context: d.context !== undefined ? d.context : envState?.context };
     document.body.classList.toggle('still', !!(d.appearance?.reducedMotion ?? d.reducedMotion));
+    syncHostColorScheme(d);
     for (const key of ['--mh-font-sans', '--mh-font-mono']) {
       const value = d.theme?.[key] ?? d.appearance?.fonts?.[key];
       if (value && CSS.supports('font-family', value)) document.documentElement.style.setProperty(key, value);

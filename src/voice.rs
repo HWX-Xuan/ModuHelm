@@ -10,6 +10,15 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub const MAX_TIMEOUT_SECS: f64 = 600.0;
+pub fn timeout_seconds(req: &Value, cfg: &Value) -> f64 {
+    req["timeout_s"]
+        .as_f64()
+        .or_else(|| cfg["voiceTimeoutSeconds"].as_f64())
+        .unwrap_or(120.0)
+        .clamp(0.05, MAX_TIMEOUT_SECS)
+}
+
 pub fn supported(adapter: &str) -> bool {
     matches!(adapter, "voxcpm" | "qwen3tts" | "qwen3asr")
 }
@@ -44,10 +53,9 @@ pub struct VoiceInfo {
     pub explicit: bool,
     pub current: Option<String>,
     pub error: Option<String>,
-    pub kind: String,
 }
 impl VoiceInfo {
-    fn new(kind: &str) -> Self {
+    fn new() -> Self {
         Self {
             state: "released".into(),
             pid: None,
@@ -60,8 +68,10 @@ impl VoiceInfo {
             explicit: false,
             current: None,
             error: None,
-            kind: kind.into(),
         }
+    }
+    fn reusable(&self) -> bool {
+        self.pid.is_some() && matches!(self.state.as_str(), "ready" | "idle" | "running")
     }
     fn json(&self, spec: &VoiceSpec) -> Value {
         let label = match self.state.as_str() {
@@ -89,6 +99,7 @@ impl VoiceInfo {
 enum VoiceCmd {
     Ensure {
         reply: oneshot::Sender<Result<Value, String>>,
+        accepted: oneshot::Receiver<()>,
         timeout_s: f64,
         explicit: bool,
         allow_start: bool,
@@ -111,6 +122,7 @@ pub struct VoiceSlot {
     pub spec: VoiceSpec,
     pub info: Arc<SyncMutex<VoiceInfo>>,
     tx: mpsc::UnboundedSender<VoiceCmd>,
+    actor: tokio::task::AbortHandle,
 }
 
 pub const NEEDS_START: &str = "__VOICE_NEEDS_START__";
@@ -225,7 +237,18 @@ struct WorkerProc {
 }
 
 fn log_tail(p: &Path) -> String {
-    let text = fs::read_to_string(p).unwrap_or_default();
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(p) else {
+        return String::new();
+    };
+    let start = file
+        .metadata()
+        .map(|m| m.len().saturating_sub(8192))
+        .unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(start));
+    let mut bytes = Vec::new();
+    let _ = file.take(8192).read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let tail: String = text
         .chars()
         .rev()
@@ -260,6 +283,7 @@ pub fn get_or_create(
     let engine_id = s(m, "engineId").to_string();
     let key = format!("{id}:{kind}:{fingerprint}");
     let mut hub = a.voice.lock().unwrap();
+    ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
     if let Some(slot) = hub.get(&key) {
         return Ok(slot.clone());
     }
@@ -283,10 +307,15 @@ pub fn get_or_create(
         // Hash keeps directory names bounded even after long absolute binding strings.
         dir,
     };
-    let info = Arc::new(SyncMutex::new(VoiceInfo::new(kind)));
+    let info = Arc::new(SyncMutex::new(VoiceInfo::new()));
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(actor(a.clone(), spec.clone(), info.clone(), rx));
-    let slot = Arc::new(VoiceSlot { spec, info, tx });
+    let task = tokio::spawn(actor(a.clone(), spec.clone(), info.clone(), rx));
+    let slot = Arc::new(VoiceSlot {
+        spec,
+        info,
+        tx,
+        actor: task.abort_handle(),
+    });
     hub.insert(key, slot.clone());
     Ok(slot)
 }
@@ -304,9 +333,11 @@ pub async fn ensure_ready(
 ) -> Result<Value> {
     let slot = get_or_create(a, m, kind, adapter, studio, python)?;
     let (tx, rx) = oneshot::channel();
+    let (accept, accepted) = oneshot::channel();
     if slot
         .tx
         .send(VoiceCmd::Ensure {
+            accepted,
             reply: tx,
             timeout_s,
             explicit,
@@ -317,7 +348,12 @@ pub async fn ensure_ready(
         bail!("语音工作进程管理器已退出");
     }
     match rx.await {
-        Ok(Ok(v)) => Ok(v),
+        Ok(Ok(v)) => {
+            accept
+                .send(())
+                .map_err(|_| anyhow::anyhow!("语音管理器已退出"))?;
+            Ok(v)
+        }
         Ok(Err(e)) => bail!("{}", e),
         Err(_) => bail!("语音工作进程管理器已退出"),
     }
@@ -355,27 +391,6 @@ pub fn spawn_request(
     Ok(rx)
 }
 
-pub async fn request(
-    a: &App,
-    m: &Value,
-    kind: &str,
-    adapter: &str,
-    studio: &Path,
-    python: &Path,
-    job_id: &str,
-    dir: &Path,
-    timeout_s: f64,
-) -> Result<Value> {
-    let rx = spawn_request(
-        a, m, kind, adapter, studio, python, job_id, dir, timeout_s, false, None,
-    )?;
-    match rx.await {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => bail!("{}", e),
-        Err(_) => bail!("语音工作进程管理器已退出"),
-    }
-}
-
 pub fn resident(a: &App, model_id: &str) -> bool {
     let slots: Vec<_> = a
         .voice
@@ -385,7 +400,11 @@ pub fn resident(a: &App, model_id: &str) -> bool {
         .filter(|s| s.spec.model_id == model_id)
         .cloned()
         .collect();
-    slots.iter().any(|s| slot_reusable(s))
+    slots.iter().any(|s| {
+        s.info.lock().map_or(true, |i| {
+            i.pid.is_some() || matches!(i.state.as_str(), "loading" | "unloading")
+        })
+    })
 }
 
 /// Read-only snapshot of voice worker slots for the unified instance view.
@@ -400,7 +419,7 @@ pub fn instance_rows(a: &App) -> Vec<Value> {
                 "adapter": s.spec.adapter, "kind": s.spec.kind,
                 "state": i.state, "managed": true, "pid": i.pid,
                 "startedAt": i.started_at, "readyAt": i.ready_at,
-                "lastUsed": i.last_used, "explicit": i.explicit, "reusable": slot_reusable(&s),
+                "lastUsed": i.last_used, "explicit": i.explicit, "reusable": i.reusable(),
                 "initCount": i.init_count, "initMs": i.init_ms, "error": i.error,
                 "fingerprint": s.spec.fingerprint, "device": s.spec.device, "dtype": s.spec.dtype,
                 "current": i.current
@@ -412,11 +431,7 @@ pub fn instance_rows(a: &App) -> Vec<Value> {
 /// Only a live, ready process with a PID counts as reusable. Loading/crashed/released slots
 /// must always take the cold-start path with a full reservation.
 pub fn slot_reusable(slot: &VoiceSlot) -> bool {
-    let i = match slot.info.lock() {
-        Ok(i) => i,
-        Err(_) => return false,
-    };
-    i.pid.is_some() && matches!(i.state.as_str(), "ready" | "idle" | "running")
+    slot.info.lock().is_ok_and(|i| i.reusable())
 }
 
 pub fn slot_state(slot: &VoiceSlot) -> String {
@@ -436,38 +451,70 @@ pub async fn unload(a: &App, model_id: &str) -> Result<()> {
             .cloned()
             .collect()
     };
+    // Caller holds only this model's gate. Queue all stops before awaiting any.
+    let mut replies = Vec::new();
     for slot in slots {
         let (tx, rx) = oneshot::channel();
-        if slot.tx.send(VoiceCmd::Unload { reply: tx }).is_err() {
-            continue;
-        }
-        if let Ok(Err(e)) = rx.await {
-            bail!("{}", e);
-        }
+        slot.tx
+            .send(VoiceCmd::Unload { reply: tx })
+            .map_err(|_| anyhow::anyhow!("语音管理器已退出"))?;
+        replies.push(rx);
     }
-    Ok(())
+    timeout(Duration::from_secs(3), async {
+        for rx in replies {
+            rx.await
+                .context("语音管理器已退出")?
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
+    })
+    .await
+    .context("卸载语音模型超时，请刷新实例状态")?
 }
 
 pub async fn shutdown_all(a: &App) {
-    let slots: Vec<_> = { a.voice.lock().unwrap().values().cloned().collect() };
-    for slot in slots {
+    let slots: Vec<_> = a.voice.lock().unwrap().values().cloned().collect();
+    for slot in &slots {
         let _ = slot.tx.send(VoiceCmd::Shutdown);
     }
-    let wait = async {
-        loop {
-            let active = a
-                .voice
-                .lock()
-                .unwrap()
-                .values()
-                .any(|s| s.info.lock().map(|i| i.pid.is_some()).unwrap_or(false));
-            if !active {
-                break;
-            }
-            sleep(Duration::from_millis(60)).await;
+    // Covers startup too, before a PID is published. Aborting drops the Managed job.
+    if timeout(Duration::from_secs(3), async {
+        for slot in &slots {
+            slot.tx.closed().await;
         }
-    };
-    let _ = timeout(Duration::from_secs(3), wait).await;
+    })
+    .await
+    .is_err()
+    {
+        for slot in slots {
+            slot.actor.abort();
+        }
+    }
+}
+
+pub fn primary<'a>(slots: impl Iterator<Item = &'a Value>) -> Option<&'a Value> {
+    // Several fingerprints and purposes can coexist for one model. A released
+    // slot from an earlier binding must never hide a live process.
+    const ORDER: [&str; 7] = [
+        "running",
+        "loading",
+        "idle",
+        "ready",
+        "unloading",
+        "crashed",
+        "released",
+    ];
+    slots.min_by_key(|v| {
+        (
+            ORDER
+                .iter()
+                .position(|&state| v["state"] == state)
+                .unwrap_or(ORDER.len()),
+            std::cmp::Reverse(v["lastUsed"].as_u64().unwrap_or(0)),
+            s(v, "kind"),
+            s(v, "fingerprint"),
+        )
+    })
 }
 
 pub fn model_state(a: &App, m: &Value) -> Value {
@@ -488,26 +535,24 @@ pub fn model_state(a: &App, m: &Value) -> Value {
         .or_else(|| validate(global))
         .unwrap_or_else(|| "auto".into());
     let idle_minutes = cfg["voiceIdleMinutes"].as_f64().unwrap_or(5.0).max(0.0);
-    let timeout_s = cfg["voiceTimeoutSeconds"]
-        .as_f64()
-        .unwrap_or(120.0)
-        .max(0.1);
+    let timeout_s = timeout_seconds(&Value::Null, &cfg);
     let instances: Vec<Value> = if supported_here {
-        let hub = a.voice.lock().unwrap();
-        let mut list: Vec<_> = hub
+        let mut list: Vec<_> = a
+            .voice
+            .lock()
+            .unwrap()
             .values()
-            .filter(|slot| {
-                slot.spec.model_id == s(m, "id")
-                    && slot
-                        .info
-                        .lock()
-                        .map(|i| {
-                            !(i.init_count == 0 && i.pid.is_none() && i.request_ids.is_empty())
-                        })
-                        .unwrap_or(false)
-            })
+            .filter(|slot| slot.spec.model_id == s(m, "id"))
             .cloned()
             .collect();
+        list.retain(|slot| {
+            slot.info.lock().is_ok_and(|i| {
+                i.init_count != 0
+                    || i.pid.is_some()
+                    || !i.request_ids.is_empty()
+                    || i.state == "loading"
+            })
+        });
         list.sort_by(|x, y| x.spec.kind.cmp(&y.spec.kind));
         list.iter()
             .map(|slot| {
@@ -520,28 +565,9 @@ pub fn model_state(a: &App, m: &Value) -> Value {
     } else {
         vec![]
     };
-    let states: Vec<&str> = instances
-        .iter()
-        .filter_map(|v| v["state"].as_str())
-        .collect();
-    let pick = [
-        "running",
-        "loading",
-        "idle",
-        "ready",
-        "unloading",
-        "crashed",
-        "released",
-    ]
-    .into_iter()
-    .find(|x| states.contains(x))
-    .unwrap_or("released");
-    let state = if supported_here { pick } else { "released" };
+    let primary = primary(instances.iter());
+    let state = primary.map(|v| s(v, "state")).unwrap_or("released");
     let online = matches!(state, "running" | "idle" | "ready" | "loading");
-    let primary = instances
-        .iter()
-        .find(|v| v["state"].as_str() == Some(state))
-        .or_else(|| instances.first());
     json!({
         "supported": supported_here, "resident": supported_here, "mode": if supported_here { "resident" } else if is_voice { "batch" } else { "none" },
         "adapter": adapter, "policy": mode, "locked": locked, "idleMinutes": idle_minutes, "timeoutSeconds": timeout_s,
@@ -601,7 +627,7 @@ fn deadline_from(last_ms: u64, idle_minutes: f64) -> tokio::time::Instant {
     let now_ms = now();
     let target = last_ms.saturating_add((idle_minutes * 60000.0) as u64);
     let delta = target.saturating_sub(now_ms);
-    tokio::time::Instant::now() + Duration::from_millis(delta)
+    tokio::time::Instant::now() + Duration::from_millis(delta.min(365 * 86400 * 1000))
 }
 
 async fn start_worker(
@@ -667,7 +693,7 @@ async fn start_worker(
         .ok_or_else(|| "无法连接语音工作进程输出".to_string())?;
     let mut lines = BufReader::new(stdout).lines();
     let log_path = spec.dir.join("worker.log");
-    let secs = timeout_s.max(0.05);
+    let secs = timeout_s.clamp(0.05, MAX_TIMEOUT_SECS);
     let wait = async {
         loop {
             match lines.next_line().await {
@@ -719,7 +745,7 @@ async fn start_worker(
             })
         }
         Ok(Err(e)) => {
-            let _ = proc.child.kill().await;
+            let _ = proc.child.start_kill();
             update(info, |i| {
                 i.state = "crashed".into();
                 i.pid = None;
@@ -730,7 +756,7 @@ async fn start_worker(
             Err(e)
         }
         Err(_) => {
-            let _ = proc.child.kill().await;
+            let _ = proc.child.start_kill();
             let e = format!(
                 "语音模型加载超时（实际等待 {secs:.1} 秒）{}",
                 log_tail(&log_path)
@@ -749,15 +775,19 @@ async fn start_worker(
 
 async fn stop_worker(mut p: WorkerProc, info: &Arc<SyncMutex<VoiceInfo>>) {
     update(info, |i| i.state = "unloading".into());
-    let _ = p.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n").await;
-    let _ = p.stdin.flush().await;
-    let _ = timeout(Duration::from_secs(2), p.proc.child.wait()).await;
-    let _ = p.proc.child.kill().await;
-    let _ = p.proc.child.wait().await;
+    let _ = timeout(Duration::from_secs(2), async {
+        p.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n").await?;
+        p.stdin.flush().await?;
+        p.proc.child.wait().await
+    })
+    .await;
+    drop(p);
+    released(info);
+}
+
+fn released(info: &Arc<SyncMutex<VoiceInfo>>) {
     update(info, |i| {
-        if i.state != "crashed" {
-            i.state = "released".into();
-        }
+        i.state = "released".into();
         i.pid = None;
         i.ready_at = None;
         i.current = None;
@@ -765,45 +795,58 @@ async fn stop_worker(mut p: WorkerProc, info: &Arc<SyncMutex<VoiceInfo>>) {
     });
 }
 
-async fn wait_result(
-    p: &mut WorkerProc,
-    id: &str,
+async fn wait_start(
+    a: &App,
+    spec: &VoiceSpec,
+    info: &Arc<SyncMutex<VoiceInfo>>,
     timeout_s: f64,
-) -> Result<Result<Value, String>, String> {
-    let secs = timeout_s.max(0.05);
-    let wait = async {
-        loop {
-            match p.lines.next_line().await {
-                Ok(Some(line)) => {
-                    let v: Value = match serde_json::from_str(&line) {
-                        Ok(v) => v,
-                        Err(_) => continue,
-                    };
-                    if s(&v, "id") != id {
-                        continue;
-                    }
-                    if s(&v, "event") == "result" {
-                        return Ok(if v["ok"] == true {
-                            Ok(v["result"].clone())
-                        } else {
-                            Err(format!("语音任务失败：{}", s(&v, "message")))
-                        });
-                    }
-                }
-                Ok(None) => {
-                    return Err(format!(
-                        "语音工作进程异常退出（PID {}）{}",
-                        p.pid,
-                        log_tail(&p.log)
-                    ))
-                }
-                Err(e) => return Err(format!("读取语音工作进程输出失败：{e}")),
-            }
-        }
+    reply: &mut oneshot::Sender<Result<Value, String>>,
+) -> Result<WorkerProc, String> {
+    let result = tokio::select! {
+        biased;
+        _ = reply.closed() => Err("任务已取消".to_string()),
+        r = start_worker(a,spec,info,timeout_s) => r,
     };
-    match timeout(Duration::from_secs_f64(secs), wait).await {
-        Ok(v) => v,
-        Err(_) => Err(format!("语音任务超时（{secs:.1} 秒），已释放该语音工作进程；同模型的其他请求会在需要时重新加载")),
+    if let Err(e) = &result {
+        released(info);
+        if !reply.is_closed() {
+            update(info, |i| {
+                i.state = "crashed".into();
+                i.error = Some(e.clone());
+            });
+        }
+    }
+    result
+}
+
+async fn wait_result(p: &mut WorkerProc, id: &str) -> Result<Result<Value, String>, String> {
+    loop {
+        match p.lines.next_line().await {
+            Ok(Some(line)) => {
+                let v: Value = match serde_json::from_str(&line) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                if s(&v, "id") != id {
+                    continue;
+                }
+                if s(&v, "event") == "result" {
+                    return Ok(if v["ok"] == true {
+                        Ok(v["result"].clone())
+                    } else {
+                        Err(format!("语音任务失败：{}", s(&v, "message")))
+                    });
+                }
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "语音工作进程异常退出（PID {}）{}",
+                    p.pid,
+                    log_tail(&p.log)
+                ))
+            }
+            Err(e) => return Err(format!("读取语音工作进程输出失败：{e}")),
+        }
     }
 }
 
@@ -824,15 +867,17 @@ async fn actor(
                     break;
                 };
                 match cmd {
-                    VoiceCmd::Ensure { reply, timeout_s, explicit, allow_start } => {
+                    VoiceCmd::Ensure { mut reply, accepted, timeout_s, explicit, allow_start } => {
                         if reply.is_closed() { continue; }
+                        let cold = proc.is_none();
+                        let was_explicit = info.lock().unwrap().explicit;
                         if proc.is_none() {
                             if !allow_start {
                                 let _ = reply.send(Err(NEEDS_START.to_string()));
                                 continue;
                             }
                             update(&info, |i| i.explicit = explicit);
-                            match start_worker(&a, &spec, &info, timeout_s).await {
+                            match wait_start(&a, &spec, &info, timeout_s, &mut reply).await {
                                 Ok(p) => proc = Some(p),
                                 Err(e) => { let _ = reply.send(Err(e)); continue; }
                             }
@@ -840,9 +885,13 @@ async fn actor(
                             update(&info, |i| { if explicit { i.explicit = true; } if i.state == "idle" { i.state = "ready".into(); } i.last_used = now(); });
                         }
                         let out = info.lock().ok().map(|i| i.json(&spec)).unwrap_or(Value::Null);
-                        let _ = reply.send(Ok(out));
+                        // A successful send can still race cancellation before the caller polls.
+                        if reply.send(Ok(out)).is_err() || accepted.await.is_err() {
+                            if cold { drop(proc.take()); released(&info); }
+                            else { update(&info, |i| i.explicit=was_explicit); }
+                        }
                     }
-                    VoiceCmd::Request { id, dir, reply, timeout_s, allow_start, started } => {
+                    VoiceCmd::Request { id, dir, mut reply, timeout_s, allow_start, started } => {
                         if reply.is_closed() { continue; }
                         if proc.is_none() {
                             if !allow_start {
@@ -850,7 +899,7 @@ async fn actor(
                                 continue;
                             }
                             update(&info, |i| i.explicit = false);
-                            match start_worker(&a, &spec, &info, timeout_s).await {
+                            match wait_start(&a, &spec, &info, timeout_s, &mut reply).await {
                                 Ok(p) => {
                                     proc = Some(p);
                                     if reply.is_closed() {
@@ -872,14 +921,16 @@ async fn actor(
                             if n > 30 { i.request_ids.drain(0..n - 30); }
                         });
                         let line = json!({"cmd":"request","id":id,"dir":dir.to_string_lossy()}).to_string() + "\n";
-                        let sent = async {
-                            p.stdin.write_all(line.as_bytes()).await?;
-                            p.stdin.flush().await
-                        }.await;
-                        let outcome = if let Err(e) = sent {
-                            Err(format!("写入语音工作进程失败：{e}{}", log_tail(&p.log)))
-                        } else {
-                            wait_result(p, &id, timeout_s).await
+                        let io = async {
+                            p.stdin.write_all(line.as_bytes()).await.map_err(|e|format!("写入语音工作进程失败：{e}"))?;
+                            p.stdin.flush().await.map_err(|e|e.to_string())?;
+                            wait_result(p, &id).await
+                        };
+                        let secs = timeout_s.clamp(0.05,MAX_TIMEOUT_SECS);
+                        let outcome = tokio::select! {
+                            biased;
+                            _ = reply.closed() => {drop(proc.take()); released(&info); continue;}
+                            r = timeout(Duration::from_secs_f64(secs), io) => r.unwrap_or_else(|_|Err(format!("语音任务超时（{secs:.1} 秒），已释放语音工作进程"))),
                         };
                         match outcome {
                             Ok(Ok(v)) => {
@@ -891,14 +942,14 @@ async fn actor(
                                 let _ = reply.send(Err(e));
                             }
                             Err(fatal) => {
-                                if let Some(mut p) = proc.take() { let _ = p.proc.child.kill().await; let _ = p.proc.child.wait().await; }
+                                drop(proc.take()); released(&info);
                                 update(&info, |i| { i.state = "crashed".into(); i.pid = None; i.ready_at = None; i.current = None; i.error = Some(fatal.clone()); });
                                 let _ = reply.send(Err(fatal));
                             }
                         }
                     }
                     VoiceCmd::Unload { reply } => {
-                        if let Some(p) = proc.take() { stop_worker(p, &info).await; } else { update(&info, |i| i.state = "released".into()); }
+                        if let Some(p) = proc.take() { stop_worker(p, &info).await; } else { released(&info); }
                         let _ = reply.send(Ok(json!({"ok": true})));
                     }
                     VoiceCmd::Shutdown => {
@@ -919,9 +970,10 @@ async fn actor(
                 let exited = proc.as_mut().and_then(|p| p.proc.child.try_wait().ok().flatten());
                 if let Some(status) = exited {
                     let log = proc.as_ref().map(|p| p.log.clone()).unwrap_or_default();
+                    let tail=log_tail(&log);
                     update(&info, |i| {
                         i.state = "crashed".into(); i.pid = None; i.ready_at = None; i.current = None;
-                        i.error = Some(format!("语音工作进程异常退出（{status}）{}", log_tail(&log)));
+                        i.error = Some(format!("语音工作进程异常退出（{status}）{tail}"));
                     });
                     proc = None;
                 }

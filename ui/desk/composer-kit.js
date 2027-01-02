@@ -153,22 +153,24 @@ function makeEditor(initial, onChange) {
     nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, CodeNode, LinkNode, AutoLinkNode, AttachmentNode],
     onError(error) { console.error('composer editor', error) }
   })
-  registerRichText(editor)
-  registerList(editor)
-  registerMarkdownShortcuts(editor, TRANSFORMERS)
-  // Enter sends from the host composer. Shift+Enter is the editor's "new
-  // block" gesture so block Markdown (heading/list/quote/code) works at the
-  // new line; plain paragraphs serialize back to Markdown source.
-  editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
-    if (event?.shiftKey && !event.isComposing) {
-      event.preventDefault()
-      const selection = $getSelection()
-      if ($isRangeSelection(selection)) selection.insertParagraph()
-      return true
-    }
-    return false
-  }, COMMAND_PRIORITY_HIGH)
-  return { editor, ready: false, emit: onChange, onAttSync: null }
+  const cleanups = [
+    registerRichText(editor),
+    registerList(editor),
+    registerMarkdownShortcuts(editor, TRANSFORMERS),
+    // Enter sends from the host composer. Shift+Enter is the editor's "new
+    // block" gesture so block Markdown (heading/list/quote/code) works at the
+    // new line; plain paragraphs serialize back to Markdown source.
+    editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
+      if (event?.shiftKey && !event.isComposing) {
+        event.preventDefault()
+        const selection = $getSelection()
+        if ($isRangeSelection(selection)) selection.insertParagraph()
+        return true
+      }
+      return false
+    }, COMMAND_PRIORITY_HIGH)
+  ]
+  return { editor, ready: false, emit: onChange, onAttSync: null, cleanups }
 }
 
 export function mountComposer(key, root, initial, onChange, onAttSync) {
@@ -193,7 +195,7 @@ export function mountComposer(key, root, initial, onChange, onAttSync) {
     h.ready = true
     // The constructor runs the initial state before listeners attach. Listen
     // now and sync the root/placeholder through a discrete update.
-    h.editor.registerUpdateListener(({ editorState }) => {
+    h.cleanups.push(h.editor.registerUpdateListener(({ editorState }) => {
       editorState.read(() => {
         const md = exportMarkdown()
         const plain = $getRoot().getTextContent()
@@ -211,7 +213,7 @@ export function mountComposer(key, root, initial, onChange, onAttSync) {
           if (h.onAttSync) h.onAttSync(attIds)
         }
       })
-    })
+    }))
   }
   if (h.md === undefined) {
     h.editor.update(() => {
@@ -383,6 +385,26 @@ export function focusComposer(key) {
 export function getComposerMarkdown(key) {
   const h = handles.get(key); if (!h) return ''
   return markdownOf(h.editor).text
+}
+
+export function disposeComposer(key) {
+  const h = handles.get(key)
+  if (!h) return false
+  handles.delete(key)
+  h.syncing = true
+  try {
+    h.editor.setRootElement(null)
+  } catch {}
+  if (Array.isArray(h.cleanups)) {
+    for (const fn of h.cleanups) {
+      try { if (typeof fn === 'function') fn() } catch {}
+    }
+    h.cleanups.length = 0
+  }
+  h.root = null
+  h.emit = null
+  h.onAttSync = null
+  return true
 }
 
 export function execComposer(key, command) {

@@ -133,25 +133,6 @@ pub(super) fn loaded_toolsets(run: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
-pub(super) fn toolset_catalog(run: &Value) -> Value {
-    let loaded = loaded_toolsets(run);
-    let loaded_set: std::collections::HashSet<&str> = loaded.iter().map(String::as_str).collect();
-    Value::Array(
-        toolset_names()
-            .into_iter()
-            .filter_map(|id| {
-                let (label, description, tools) = toolset_info(id)?;
-                let allowed = toolset_allowed(run, id);
-                Some(json!({
-                    "id": id, "label": label, "description": description, "tools": tools,
-                    "allowed": allowed, "loaded": loaded_set.contains(id),
-                    "available": allowed && !loaded_set.contains(id)
-                }))
-            })
-            .collect(),
-    )
-}
-
 pub(super) fn tool_specs() -> Vec<Value> {
     vec![tool_spec("session_search","Search literal history. Use scope=\"current\" for the current workspace (default; all for full), scope=\"all\" across workspaces, or scope=\"workspace\" with an explicit workspace path.",json!({"query":{"type":"string"},"scope":{"enum":["current","all","workspace"],"description":"current = current workspace, all = all workspaces, workspace = specific directory (requires workspace arg)"},"workspace":{"type":"string","description":"Required only when scope is workspace"},"limit":{"type":"integer","minimum":1,"maximum":100}}),vec!["query"]),
         tool_spec(

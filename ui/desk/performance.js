@@ -59,7 +59,7 @@ function buildStrip(){
  if(buffer.length)buffer[buffer.length-1]=sample(Date.now())
  else restartSamples()
  const plugFoot=typeof pluginStatusbarSlotsHTML==='function'?pluginStatusbarSlotsHTML():''
- node('foot').innerHTML=`<div class="footLeft row"><div class="row">${ico('settings','Settings2','设置')+btn('guide','使用指南','CircleHelp','mini desktop')}</div><span id="pins7" class="row"></span><div id="tray7" hidden></div></div><button class="strip" data-a="hardware" draggable="true" title="打开性能管理器 · 也可拖入会话区">${I('GripVertical')}${machines().map(d=>`<span data-strip="${d.id}" class="ministat" style="--tone:${d.tone}"><b>${d.label}</b><em></em><i></i></span>`).join('')}</button><div class="row footRight">${plugFoot}${btn('tasks','任务 '+tasks.length+(wait.length?' · 等待 '+wait.length:''),'ListChecks','mini')+ico('news','Bell','通知与事件')}</div>`
+ node('foot').innerHTML=`<div class="footLeft row"><div class="row">${ico('settings','Settings2','设置')+btn('guide','使用指南','CircleHelp','mini desktop')}</div><span id="pins7" class="row"></span><div id="tray7" hidden></div></div><button class="strip" data-a="hardware" draggable="true" title="打开性能管理器 · 也可拖入会话区">${I('GripVertical')}${machines().map(d=>`<span data-strip="${d.id}" class="ministat" style="--tone:${d.tone}"><b>${d.label}</b><em></em><i></i></span>`).join('')}</button><div class="row footRight">${plugFoot}${pendingJobWrites?btn('tasks','写入待完成 '+pendingJobWrites,'TriangleAlert','mini warn','有作业终态尚未写入数据库，请检查数据目录与磁盘空间，待写期间禁止重复执行'):''}${btn('tasks','任务 '+tasks.length+(wait.length?' · 等待 '+wait.length:''),'ListChecks','mini')+ico('news','Bell','通知与事件')}</div>`
  tray7();drawPins7();if(popup==='hardware'){quickAnchor=node('foot').querySelector('.strip');requestAnimationFrame(locateQuick)}
  updateStrip()
 }
@@ -199,7 +199,8 @@ function drawCurve(canvas,seq,lim,hover){
  const ctx=canvas.getContext('2d')
  canvas.width=Math.round(w*pixel);canvas.height=Math.round(h*pixel);ctx.scale(pixel,pixel)
  const color=win.getComputedStyle(canvas).color
- ctx.strokeStyle='#ffffff12';ctx.lineWidth=1
+ const isLight=['云白','暖砂'].includes(win.document.documentElement.dataset.theme)
+ ctx.strokeStyle=isLight?'rgba(32,44,66,0.10)':'rgba(255,255,255,0.08)';ctx.lineWidth=1
  ctx.beginPath()
  for(let i=0;i<=4;i++){const y=(h-2)*i/4+.5;ctx.moveTo(0,y);ctx.lineTo(w,y)}
  for(let i=0;i<=6;i++){const x=Math.round(w*i/6)+.5;ctx.moveTo(x,0);ctx.lineTo(x,h)}
@@ -209,9 +210,9 @@ function drawCurve(canvas,seq,lim,hover){
  ctx.lineWidth=1.8;ctx.strokeStyle=color;ctx.lineJoin='round';ctx.stroke()
  ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath()
  const fill=ctx.createLinearGradient(0,0,0,h);fill.addColorStop(0,color);fill.addColorStop(1,'transparent')
- ctx.globalAlpha=.32;ctx.fillStyle=fill;ctx.fill();ctx.globalAlpha=1
+ ctx.globalAlpha=isLight?.22:.32;ctx.fillStyle=fill;ctx.fill();ctx.globalAlpha=1
  if(hover!==undefined){
-  ctx.beginPath();ctx.moveTo(x(hover),0);ctx.lineTo(x(hover),h);ctx.strokeStyle='#ffffff90';ctx.lineWidth=1;ctx.stroke()
+  ctx.beginPath();ctx.moveTo(x(hover),0);ctx.lineTo(x(hover),h);ctx.strokeStyle=isLight?'rgba(32,44,66,0.45)':'rgba(255,255,255,0.56)';ctx.lineWidth=1;ctx.stroke()
   ctx.beginPath();ctx.arc(x(hover),y(seq[hover]),3,0,2*Math.PI);ctx.fillStyle=color;ctx.fill()
  }
 }

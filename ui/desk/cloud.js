@@ -266,16 +266,18 @@ function cloudRow(m={}){
  <div class="row wrap cloudCapChecks"><label><input type="checkbox" name="vision" ${m.vision?'checked':''}> 图片</label><label><input type="checkbox" name="tools" ${m.tools!==false?'checked':''}> 工具调用</label><label title="为支持 service_tier / priority 的云端模型提供 Fast 开关"><input type="checkbox" name="fastEnabled" ${fastOn?'checked':''}> 支持 Fast 加速</label></div>
  </div></details></section>`
 }
-async function mountCloud(root){
+async function mountCloud(root,carriedBackupWarning=''){
  if(!root)return
  root.innerHTML='<small>正在读取提供商…</small>'
  const find=(q,el=root)=>el.querySelector(q)
  let data
  try{data=await api('providers')}catch(e){root.textContent=e.message;return}
  const list=data.providers,catalog=data.catalog
- root.innerHTML=`<div class="row wrap"><span class="grow muted">已配置 ${list.length} 个提供商</span><button class="box" data-cloud="reload">重新载入</button><button class="box" data-cloud="open">打开配置文件</button></div>${data.configError?'<p class="warn">已保留上次有效配置 · '+esc(data.configError)+'</p>':''}<div class="stack">${list.map((p,i)=>`<div class="cloudItem row wrap">
+ const backupWarn=data.backupWarning==='CLOUD_BACKUP_FAILED'||carriedBackupWarning==='CLOUD_BACKUP_FAILED'
+ const backupBanner=backupWarn?`<div class="cloudBackupWarn" role="status"><b>主配置已保存生效，但本地备份文件写入失败</b><small>当前云端配置已正常生效，无需重复提交保存。请检查数据目录权限或磁盘空间。</small></div>`:''
+ root.innerHTML=`<div class="cloudTopBar row wrap"><span class="grow muted">已配置 ${list.length} 个提供商</span><button class="box" data-cloud="reload">重新载入</button><button class="box" data-cloud="open">打开配置文件</button></div>${data.configError?'<p class="warn">已保留上次有效配置 · '+esc(data.configError)+'</p>':''}${backupBanner}<div class="cloudList stack">${list.map((p,i)=>`<div class="cloudItem row wrap">
  <div class="grow"><b>${esc(p.name)}</b> ${chip(esc(catalog.find(d=>d.id===p.preset)?.name||'自定义'))}<small>${p.models.length} 个模型 · ${p.hasKey?'已保存密钥':p.useEnv&&catalog.find(d=>d.id===p.preset)?.envDetected?'环境凭据':'未检测到环境凭据'} · ${esc(new URL(p.base).host)}</small></div>
- <button class="box" data-cloud="edit" data-i="${i}">编辑</button><button class="red" data-cloud="delete" data-i="${i}">删除</button></div>`).join('')}</div>
+ <div class="row cloudItemActs"><button class="box" data-cloud="edit" data-i="${i}">编辑</button><button class="red" data-cloud="delete" data-i="${i}">删除</button></div></div>`).join('')}</div>
  <div class="cloudEditor stack"></div><div role="status" class="warn"></div>`
  let existing,preset
  const editor=find('.cloudEditor'),status=find('[role=status]')
@@ -340,7 +342,14 @@ async function mountCloud(root){
   if(action==='edit'){openEditor(p.preset,p);editor.scrollIntoView({block:'start'});return}
   if(['custom','catalog','cancel'].includes(action))return openEditor(action==='custom'?action:catalog[0].id)
   if(action==='open'||action==='reload'){
-    try{await api('providers',{action});if(action==='reload'){await refreshState(true);render();if(root.isConnected)await mountCloud(root)}}catch(e){status.textContent=e.message}
+    try{
+     const res=await api('providers',{action})
+     if(action==='reload'){
+      await refreshState(true);render()
+      if(root.isConnected)await mountCloud(root,res?.backupWarning||'')
+      if(res?.backupWarning==='CLOUD_BACKUP_FAILED')say('主配置已重新载入生效，但本地备份文件写入失败')
+     }
+    }catch(e){status.textContent=e.message}
     return
   }
   if(action==='remove')return b.closest('section').remove()
@@ -355,11 +364,12 @@ async function mountCloud(root){
   }
   b.disabled=true
   try{
+   let res=null
    if(action==='delete'){
     b.disabled=false
     if(!await paneConfirm(root.closest('[data-win="settings"]'),'删除云端提供商',['将删除「'+p.name+'」的模型和已保存密钥。历史记录仍保留。'],'删除提供商',b))return
     b.disabled=true
-    await api('providers',{action,id:p.id,revision:p.revision})
+    res=await api('providers',{action,id:p.id,revision:p.revision})
    }else{
     const body={action,preset,id:val('id'),name:val('name'),base:val('base'),apiKey:val('apiKey'),useEnv:!!field('env')?.checked,retry:!!val('retry'),revision:existing?.revision}
     if(action==='discover'){
@@ -371,12 +381,17 @@ async function mountCloud(root){
      return
     }
     body.models=[...rows.children].map(x=>({remote:val('remote',x),name:val('name',x),contextWindow:cloudSize(val('contextWindow',x)),maxOutput:cloudSize(val('maxOutput',x)),vision:field('vision',x).checked,tools:field('tools',x).checked,effort:val('effort',x),reasoningProfile:buildReasoningProfile(x)}))
-    await api('providers',body)
+    res=await api('providers',body)
    }
    editor.replaceChildren()
    await refreshState(true);render()
-   if(root.isConnected){await mountCloud(root);root.closest('.prefPane').scrollTop=0}
-   say(action==='delete'?'已删除提供商':'已保存，可在聊天模型列表选择')
+   const bw=res?.backupWarning||''
+   if(root.isConnected){await mountCloud(root,bw);root.closest('.prefPane').scrollTop=0}
+   if(bw==='CLOUD_BACKUP_FAILED'){
+    say(action==='delete'?'已删除提供商并生效，但本地备份文件写入失败':'主配置已保存生效，但本地备份文件写入失败（无需重复保存）')
+   }else{
+    say(action==='delete'?'已删除提供商':'已保存，可在聊天模型列表选择')
+   }
   }catch(err){status.textContent=err.message;status.scrollIntoView({block:'nearest'})}
   finally{b.disabled=false}
  }

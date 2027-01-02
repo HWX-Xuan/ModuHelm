@@ -302,22 +302,26 @@ fn parse(raw: &str) -> Result<Vec<Value>> {
 }
 fn atomic(root: &Path, name: &str, rows: &[Value]) -> Result<()> {
     let path = root.join(format!("cfg-{}.tmp", uid()));
+    let cleanup;
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)?;
+    cleanup = security::Temporary(&path);
     security::secure_file(&path)?;
     serde_json::to_writer_pretty(&mut f, &json!({"schemaVersion":1,"providers":rows}))?;
     f.write_all(b"\n")?;
     f.sync_all()?;
     drop(f);
-    fs::rename(path, root.join(name))?;
+    fs::rename(&path, root.join(name))?;
+    std::mem::forget(cleanup);
     Ok(())
 }
 #[derive(Default)]
 pub struct Snapshot {
     pub providers: Vec<Value>,
     pub error: Option<String>,
+    pub backup_warning: Option<String>,
     raw: String,
 }
 pub fn provider(a: &App, id: &str) -> Result<Value> {
@@ -421,9 +425,13 @@ fn install(a: &App, rows: Vec<Value>, updated: Option<&Value>, write: bool) -> R
     *state = Snapshot {
         providers: rows,
         error: None,
+        backup_warning: None,
         raw,
     };
-    atomic(&a.root, "cloud.last-good.json", &state.providers)?;
+    // Both authoritative stores committed. Do not encourage callers to repeat a write.
+    if atomic(&a.root, "cloud.last-good.json", &state.providers).is_err() {
+        state.backup_warning = Some("CLOUD_BACKUP_FAILED".into());
+    }
     Ok(())
 }
 pub fn reload(a: &App) -> Result<()> {

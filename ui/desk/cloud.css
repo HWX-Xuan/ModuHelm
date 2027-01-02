@@ -1,6 +1,9 @@
-.cloudSettings{container-type:inline-size}
+.cloudSettings{container-type:inline-size;display:flex;flex-direction:column;gap:12px}
+.cloudTopBar{margin-bottom:4px;gap:8px}
+.cloudList{gap:10px;margin-bottom:4px}
+.cloudItemActs{gap:8px;flex-shrink:0}
 .cloudSettings .cloudItem,.cloudEditor,.cloudModel{padding:14px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
-.cloudEditor{margin-top:12px;background:var(--lighter);gap:16px}
+.cloudEditor{margin-top:4px;background:var(--lighter);gap:16px}
 .cloudEditor .segments{align-self:start;flex-wrap:wrap}
 .cloudEditor summary{cursor:pointer;font-size:13px;color:var(--accent)}
 .cloudEditor details[open]>summary{margin-bottom:12px}
@@ -15,4 +18,7 @@
 .effortCheckChip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--edge);font-size:12px;cursor:pointer}
 .effortCheckChip input{width:auto;margin:0}
 .cloudCapChecks{grid-column:1 / -1;gap:12px}
+.cloudBackupWarn{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:9px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));background:color-mix(in srgb,var(--amber) 11%,var(--panel));color:var(--ink)}
+.cloudBackupWarn b{font-size:12.5px;font-weight:600;color:var(--amber)}
+.cloudBackupWarn small{font-size:12px;line-height:1.5;color:var(--muted)}
 @container (max-width:440px){.cloudGrid{grid-template-columns:1fr}.cloudEditor{padding:10px}.cloudModel>.row{flex-wrap:wrap}.cloudModel>.row input{flex:1 1 130px}}

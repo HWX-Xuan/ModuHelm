@@ -18,6 +18,21 @@ fn descriptor(a: &App, id: &str) -> Result<Value> {
     );
     Ok(entry)
 }
+fn engine_identity(a: &App, engine: &Value) -> Value {
+    let id = s(engine, "id");
+    if matches!(id, DEFAULT | FOLDED) {
+        return publisher::builtin_identity();
+    }
+    let pid = s(&engine["subject"], "id");
+    if !pid.is_empty() {
+        if let Ok(p) = a.get("plugins", pid) {
+            if p.is_object() {
+                return publisher::plugin_identity(&p);
+            }
+        }
+    }
+    publisher::native_identity(false)
+}
 pub fn overview(a: &App) -> Result<Vec<Value>> {
     let mut rows = vec![];
     {
@@ -37,6 +52,7 @@ pub fn overview(a: &App) -> Result<Vec<Value>> {
             r["authorized"] == true
                 && descriptor(a, s(&r["engine"], "id")).is_ok_and(|d| d == r["engine"])
         );
+        r["identity"] = engine_identity(a, &r["engine"]);
     }
     Ok(rows)
 }
@@ -93,7 +109,24 @@ pub fn action(a: &App, r: &Value) -> Result<Value> {
         }
         _ => bail!("未知操作"),
     }
-    Ok(json!({"engines":engines,"engine":m["contextEngine"]["id"].as_str().unwrap_or(DEFAULT)}))
+    let selected_id = m["contextEngine"]["id"]
+        .as_str()
+        .unwrap_or(DEFAULT)
+        .to_owned();
+    let selected_identity = if m["contextEngine"].is_object() {
+        engine_identity(a, &m["contextEngine"])
+    } else {
+        publisher::builtin_identity()
+    };
+    let display_engines: Vec<Value> = engines
+        .into_iter()
+        .map(|mut e| {
+            let id_obj = engine_identity(a, &e);
+            e["identity"] = id_obj;
+            e
+        })
+        .collect();
+    Ok(json!({"engines":display_engines,"engine":selected_id,"identity":selected_identity}))
 }
 
 // No App, credentials or foreign handles in the strategy input. Output indexes are local to this call.

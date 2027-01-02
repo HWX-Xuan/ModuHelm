@@ -6,13 +6,44 @@ fn shell(a: &App) -> Result<Value> {
     let p = a.get("plugins", s(&selected, "id"))?;
     let active =
         services::matches(&p, &selected) && plugins::available(a, &p) && access::trusted(&p);
-    Ok(json!({"selected":selected,"active":active,"safeMode":a.plugins.safe}))
+    let selected_identity = if selected.is_object() {
+        if p.is_object() {
+            publisher::plugin_identity(&p)
+        } else {
+            publisher::native_identity(false)
+        }
+    } else {
+        publisher::builtin_identity()
+    };
+    let (effective_id, effective_identity) = if active {
+        (s(&selected, "id").to_owned(), selected_identity.clone())
+    } else {
+        (
+            "official-workbench".to_owned(),
+            publisher::builtin_identity(),
+        )
+    };
+    Ok(json!({
+        "selected": selected,
+        "selectedIdentity": selected_identity,
+        "active": active,
+        "safeMode": a.plugins.safe,
+        "effective": {
+            "id": effective_id,
+            "official": !active,
+            "identity": effective_identity
+        },
+        "identity": effective_identity
+    }))
 }
 
 fn state(a: &App) -> Result<Value> {
     let mut out = shell(a)?;
     let mut tasks = vec![];
-    for (kind, rows) in [("run", a.list("harness_runs")?), ("job", a.active_jobs()?)] {
+    for (kind, rows) in [
+        ("run", a.list_harness_runs_page(None, 200, None)?),
+        ("job", a.active_jobs()?),
+    ] {
         for row in rows {
             if kind == "job" || harness::active_state(s(&row, "state")) {
                 tasks.push(json!({"kind":kind,"id":row["id"],"state":row["state"]}));
@@ -20,9 +51,9 @@ fn state(a: &App) -> Result<Value> {
         }
     }
     let capabilities=capabilities::registered(a)?.into_iter().filter(|v|v["enabled"]==true)
-        .map(|v|json!({"id":v["id"],"provider":v["declaration"]["provider"],"generation":v["generation"],"revision":v["revision"],"active":v["authorized"]==true && v["runnable"]==true})).collect::<Vec<_>>();
+        .map(|v|json!({"id":v["id"],"provider":v["declaration"]["provider"],"generation":v["generation"],"revision":v["revision"],"active":v["authorized"]==true && v["runnable"]==true,"identity":v["identity"]})).collect::<Vec<_>>();
     out["bindings"] = json!({"nativeWarning":capabilities::NATIVE_WARNING,"capabilities":capabilities,"harness":harness::native_overview(a)?,
-        "context":context_engine::overview(a)?,"scheduler":scheduler::overview(a)?,"shell":{"selected":out["selected"],"active":out["active"]}});
+        "context":context_engine::overview(a)?,"scheduler":scheduler::overview(a)?,"shell":{"selected":out["selected"],"selectedIdentity":out["selectedIdentity"],"active":out["active"],"effective":out["effective"],"identity":out["identity"]}});
     out["tasks"] = json!(tasks);
     out["plugins"] = json!(a
         .list("plugins")?
@@ -32,7 +63,11 @@ fn state(a: &App) -> Result<Value> {
             || p["workspaceGrants"]
                 .as_object()
                 .is_some_and(|m| !m.is_empty()))
-        .map(services::identity)
+        .map(|p| {
+            let mut row = services::identity(p);
+            row["identity"] = publisher::plugin_identity(p);
+            row
+        })
         .collect::<Vec<_>>());
     Ok(out)
 }
@@ -56,6 +91,14 @@ fn export(a: &App) -> Result<Value> {
         }
     }
     let dir = a.root.join(format!("recovery-{}", uid()));
+    struct Export<'a>(&'a Path);
+    impl Drop for Export<'_> {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0);
+        }
+    }
+    fs::create_dir(&dir)?;
+    let cleanup = Export(&dir);
     security::private_dir(&dir)?;
     let mut files = vec![];
     for row in a.list("artifacts")? {
@@ -74,6 +117,7 @@ fn export(a: &App) -> Result<Value> {
         dir.join("manifest.json"),
         serde_json::to_vec(&json!({"major":1,"sessions":sessions,"artifacts":files}))?,
     )?;
+    std::mem::forget(cleanup);
     Ok(report)
 }
 
@@ -127,7 +171,7 @@ pub async fn action(a: &App, r: &Value) -> Result<Value> {
                 r["kind"] == "job" && a.active_jobs()?.iter().any(|j| j["id"] == id),
                 "任务已结束或不存在"
             );
-            a.save("cancel", &json!({"id":id}))?;
+            harness::cancel_job(a, id).await?;
             Ok(json!({"requested":true}))
         }
         "revoke" => {

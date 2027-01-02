@@ -1,4 +1,4 @@
-# ModuHelm v0.6.0 安全边界
+# ModuHelm v0.6.1 安全边界
 
 [English](SECURITY.en.md)
 
@@ -40,6 +40,12 @@
 ## 4. 插件安装、更新和撤销
 
 包安装阶段执行静态解析和校验，不运行 npm 安装脚本。网络包单次下载上限 16 MiB，包内解码后的文件总量另受 8 MiB 限制。下载文件的 SHA-256 和 Core 对包内容计算的摘要用途不同。单次网络预览绑定待安装内容、摘要和有效期。下载记录的 `verified` 描述预期字节摘要，发布者身份另看 `publisher.status` 和完整指纹。
+
+## v0.6.1 安全加固与官方身份认证
+
+- **三层加密官方认证与防仿冒**：宿主内置官方发布者 Ed25519 公钥（SHA-256 指纹 `8412fb73e40ef1a91397625e41f536351e6cb2b173bbc2adbd4088505ac8b3f0`），统一输出 `builtin`、`official-signed` 与 `third-party` 三层身份并在扩展中心及 `/recovery` 救生舱展示。保留 ID 与显示名规范化引入 Unicode 组合音标、连字、罗马数字、全角及西里尔/希腊同形字折叠拦截。
+- **默认管理授权与凭据收敛**：常规 API `POST` 默认要求同时提供本机 Bearer 与 `X-ModuHelm-Management`（仅保留 8 个本机 Bearer 兼容白名单入口），缺失返回 `403 MANAGEMENT_REQUIRED`。Core 与 Viewer 辅助路由最外层增加回环 `Host` 头校验（`403 INVALID_HOST`）。CLI `agent.cjs` 在发送 Bearer 前预校验本机宿主身份；`SDK/moduhelm.mjs` 对全部请求强制回环 `MODUHELM_BASE` 校验。
+- **并发、激活与文件边界补强**：插件管理读-改-写按插件串行化，防止并发撤权与授信导致权限复活；`pendingActivation` 新增进程内超时自动回滚（与重启恢复形成双保险）；模型删除/回收站校验独立私有路径与随机一次性 120 秒 `confirmToken`；PNG 图片入口前置校验 IHDR 宽高、总像素与 64 MiB 解码缓冲上限；Windows 下 `read_file` 采用句柄固定打开并核对最终路径，消除解析与重开之间的 TOCTOU 窗口；权限配置展开后逐项取交集封顶；前端宿主窗口标题与按钮属性渲染消除潜在 XSS。
 
 ## v0.6.0 新增信任面与安全边界
 

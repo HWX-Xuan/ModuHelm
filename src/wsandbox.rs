@@ -112,6 +112,7 @@ pub fn prepare(root: &Path) -> Result<()> {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+    crate::security::private_dir(&root.join("direct-tmp").join("cmd"))?;
     crate::security::private_dir(&root.join("sandbox-tmp"))
 }
 
@@ -541,10 +542,15 @@ fn launch(
     };
     let mut files = LaunchFiles(vec![], None);
     let tmp_sid_text = derive_write_sid(&sandbox_tmp.to_string_lossy(), true);
+    let runner_dir = sandbox_tmp.join("cmd");
     if restricted {
         fs::create_dir(&sandbox_tmp)?;
+        fs::create_dir(&runner_dir)?;
         files.1 = Some(sandbox_tmp.clone());
         crate::security::low_dir(&sandbox_tmp, &tmp_sid_text)?;
+    } else if !runner_dir.try_exists()? {
+        let _ = fs::create_dir(&runner_dir);
+        crate::security::private_dir(&runner_dir)?;
     }
     let cwd = if pipes.is_some() {
         sandbox_tmp.as_path()
@@ -552,6 +558,7 @@ fn launch(
         cwd
     };
     let _tmp_guard = crate::security::pin_directory(&sandbox_tmp)?;
+    let _runner_guard = crate::security::pin_directory(&runner_dir)?;
     let _direct_guard = crate::security::pin_directory(&root.join("direct-tmp"))?;
     let own = root.join("workspace");
     let mut grants = Vec::new();
@@ -573,8 +580,9 @@ fn launch(
     let ws_sid_text = derive_write_sid(&own.to_string_lossy(), false);
     let ws_sid = parse_sid(&ws_sid_text)?;
     let tmp_sid = parse_sid(&tmp_sid_text)?;
-    let script_path = sandbox_tmp.join(format!(".moduhelm-sandbox-{id}.ps1"));
-    let diagnostics_path = sandbox_tmp.join(format!(".moduhelm-{id}.diag"));
+    let short_id = &id[..10];
+    let script_path = runner_dir.join(format!("mh-cmd-{short_id}.ps1"));
+    let diagnostics_path = runner_dir.join(format!("mh-cmd-{short_id}.diag"));
     let mut diagnostics = None;
     files.0.push(script_path.clone());
     if pipes.is_none() {
@@ -716,6 +724,8 @@ fn launch(
         if ok == 0 {
             bail!("OpenProcessToken 失败（{}）", unsafe { GetLastError() });
         }
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        let _primary_guard = unsafe { OwnedHandle::from_raw_handle(primary_token) };
         // Positive list only. Ambient group SIDs must never co-sign writes.
         let mut need = 0u32;
         unsafe {
@@ -796,9 +806,6 @@ fn launch(
                 &mut restricted_token,
             )
         };
-        unsafe {
-            CloseHandle(primary_token);
-        }
         if ok == 0 {
             bail!(
                 "CreateRestrictedToken(WRITE_RESTRICTED) 失败（{}）",

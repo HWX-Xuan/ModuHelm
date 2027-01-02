@@ -40,6 +40,10 @@ function updateTools(){
 window.addEventListener('notice',e=>say(e.detail))
 function openTool(page){
  close()
+ if(window.moduHelmNative&&!nativeChild&&nativeOut.has('dialog:'+page)){
+  api('window',{action:'focusChild',label:nativeOut.get('dialog:'+page).label}).catch(()=>{})
+  return
+ }
  if(page==='settings'){
   settingsTab=9
   settings(true)
@@ -50,7 +54,7 @@ function openTool(page){
  if(!Object.hasOwn(tools022,page))return
  const old=winMap.get(page)
  if(old){front7(old);return}
- prefSizes[page]=page==='dock'?[890,600]:[950,650]
+ prefSizes[page]=page==='dock'?[980,660]:[960,660]
  const w=window7(page,tools022[page],'<div class="workTool"></div>')
  if(page==='capabilities')return mountCapabilities(w)
  if(page!=='dock')return mountTool(w.querySelector('.workTool'),page)
@@ -73,7 +77,7 @@ function paintHub(w){
   <small class="modelPath">${esc(m.path||m.base||'')}${m.remote?' · '+esc(m.remote):''}</small>${m.cloud?'<small>通过云端 API 调用 · 发送时连接</small>':m.source==='http'?'<small class="'+(m.online?'':'warn')+'">'+esc(m.serviceDetail||m.statusLabel||'')+'</small><small>由外部程序启动和管理 · ModuHelm 只连接，不加载或卸载其权重</small>':''}
   <div class="between wrap"><small>最近使用　${recent7(i)}</small><div class="row">${m.kind==='chat'&&!m.remote?btn('instanceConf:'+i,'配置','Settings2','mini'):''}${loadButton(i)}${btn('use:'+i,'使用','ArrowRight','box')}</div></div>
    ${active&&active.state==='running'?`<div class="row wrap loadDetail"><small class="warn" data-loadstate="${i}">${esc(active.progress?.stage||'准备中')}</small>${btn('loadLog:'+active.id,'日志','FileText','mini box','查看当前加载日志')}</div>`:''}
-  ${lj?`<div class="loadFailure"><small class="warn">上次加载失败（${esc(jobElapsed(lj))}）：${esc(lj.error?.message||'')}</small><div class="row wrap">${btn('retryJob:'+lj.id,'重试','RotateCcw','mini box')}${btn('retryCpuJob:'+lj.id,'纯 CPU 重试','','mini box','本次以 layers=0、ctx=2048 重试；不改变保存的配置')}${btn('load:'+i,'改配置','Settings2','mini box')}${btn('loadLog:'+lj.id,'日志','FileText','mini box','查看加载日志')}</div></div>`:''}</article>`
+  ${lj?`<div class="loadFailure"><small class="warn">${isJobSavePending(lj)?esc(lj.storageError.message||'作业已结束，数据库写入待完成，禁止重复执行'):'上次加载失败（'+esc(jobElapsed(lj))+'）：'+esc(lj.error?.message||'')}</small><div class="row wrap">${isJobSavePending(lj)?'':btn('retryJob:'+lj.id,'重试','RotateCcw','mini box')+btn('retryCpuJob:'+lj.id,'纯 CPU 重试','','mini box','本次以 layers=0、ctx=2048 重试；不改变保存的配置')+btn('load:'+i,'改配置','Settings2','mini box')}${btn('loadLog:'+lj.id,'日志','FileText','mini box','查看加载日志')}</div></div>`:''}</article>`
    }).join('')||'<p>暂无匹配的模型。可以添加 GGUF 或本机服务，也可检查引擎路径。</p>'
  const box=w.querySelector('.hubList');if(w._hubHtml===html)return;w._hubHtml=html
  const tpl=document.createElement('div');tpl.innerHTML=html;const ac=[...box.childNodes],bc=[...tpl.childNodes]
@@ -112,17 +116,23 @@ function updateModelBars(){
  for(const p of sessions()){
   const r=entry(p.id),box=refs[p.id]?.querySelector('.paneltools .pick')
   if(!box)continue
-  const j=loadingJob(r.model)||batchJob(r.model),b=box.querySelector('.modelbtn')
+  const b=box.querySelector('.modelbtn')
   if(!b)continue
-  const pct=j?.progress?.total>0?Math.min(100,100*j.progress.current/j.progress.total):null
+  const loadJ=loadingJob(r.model),j=loadJ||batchJob(r.model)
+  const svc=services[r.model]
+  const isUnloading=unloadingModels.has(r.model)||svc?.voice?.state==='unloading'
+  const isLoading=!!loadJ||svc?.voice?.state==='loading'
+  const isBusy=isLoading||isUnloading
+  const pct=j?.progress?.total>0?Math.max(0,Math.min(100,100*(Number(j.progress.current)||0)/j.progress.total)):null
   const label=b.querySelector('.loadState')
-   label.textContent=(j||services[r.model]?.batch||unloadingModels.has(r.model))?modelStatus(r.model):''
+  label.textContent=(j||svc?.batch||isUnloading||isLoading)?modelStatus(r.model):''
   b.title=name(r.model)+' · '+modelStatus(r.model)
-  b.classList.toggle('busyModel',!!loadingJob(r.model)&&j.state==='running'&&j.progress?.stage==='加载模型权重')
-  b.classList.toggle('knownProgress',Number.isFinite(pct))
-  b.style.setProperty('--loaded',(pct||0)+'%')
-  b.setAttribute('aria-busy',String(!!j))
-   b.querySelector('.dot')?.classList.toggle('off',unloadingModels.has(r.model)||!(live[r.model]||services[r.model]?.stateless||j?.progress?.ready))
+  b.classList.toggle('busyModel',isBusy)
+  b.classList.toggle('unloadingModel',isUnloading&&!isLoading)
+  b.classList.toggle('knownProgress',isBusy&&!isUnloading&&Number.isFinite(pct)&&pct>0)
+  b.style.setProperty('--loaded',(Number.isFinite(pct)?pct:0)+'%')
+  b.setAttribute('aria-busy',String(isBusy||!!j))
+  b.querySelector('.dot')?.classList.toggle('off',isUnloading||!(live[r.model]||svc?.stateless||j?.progress?.ready))
  }
  for(const card of document.querySelectorAll('.modelCard[data-model]')){
   const i=Number(card.dataset.model),j=loadingJob(i),s=card.querySelector('[data-loadstate]')
@@ -148,7 +158,7 @@ async function confirmRecycle(i){
   ${skipped?'<div class="alert"><b>跳过项</b>'+skipped+'</div>':''}
   ${files?'<details><summary>待回收文件清单</summary><pre class="jobLog">'+esc(files)+'</pre></details>':''}
   ${p.deletable?`<label>输入上方完整规范路径确认<input autocomplete="off" data-confirm-path></label><div class="row actions">${btn('winX','取消','','box')+btn('recycleGo:'+i,'删除本地文件','Trash2','danger')}</div>`:`<div class="row actions">${btn('winX','返回','','box')}</div>`}`
-  window7('recycle','删除本地文件 · '+name(i),body,'recycle',true)
+  window7('recycle','删除本地文件 · '+rawName(i),body,'recycle',true)
  }catch(e){reportError(e)}
 }
 async function recycleGo(i,w){
@@ -162,7 +172,7 @@ async function recycleGo(i,w){
   if(r.ok){end7(w);say(`已回收 ${r.deleted?.length||0} 个文件并移除登记`)}
   else{
    const fails=(r.failed||[]).map(f=>`<li><code>${esc(f.path)}</code> — ${esc(f.reason)}</li>`).join('')
-   window7('recycle','删除未完全完成 · '+name(i),`<p class="warn">已回收 ${r.deleted?.length||0} 个文件；仍有 ${r.failed?.length||0} 个文件未处理，登记已保留，可解除占用后重试。</p><ul>${fails}</ul><p class="muted">未静默永久删除任何文件。</p><div class="row actions">${btn('winX','返回','','box')}</div>`,'recycle',true)
+   window7('recycle','删除未完全完成 · '+rawName(i),`<p class="warn">已回收 ${r.deleted?.length||0} 个文件；仍有 ${r.failed?.length||0} 个文件未处理，登记已保留，可解除占用后重试。</p><ul>${fails}</ul><p class="muted">未静默永久删除任何文件。</p><div class="row actions">${btn('winX','返回','','box')}</div>`,'recycle',true)
   }
  }catch(e){reportError(e)}
 }

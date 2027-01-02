@@ -107,6 +107,14 @@ fn development(old: &Value) -> Result<Value> {
 pub fn inspect_directory(a: &App, p: &Value) -> Result<Value> {
     package::preview(a, &development(p)?)
 }
+pub fn activation_timeout_ms() -> u64 {
+    std::env::var("MODUHELM_ACTIVATION_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&ms| (100..=600_000).contains(&ms))
+        .unwrap_or(45_000)
+}
+
 pub async fn request(a: &App, r: &Value) -> Result<Value> {
     let id = s(r, "id");
     let p = a.get("plugins", id)?;
@@ -131,6 +139,8 @@ pub async fn request(a: &App, r: &Value) -> Result<Value> {
         )
     };
     ensure!(b["manifest"]["id"] == id, "更新目标不符");
+    let plock = a.plugins.lock_plugin(id);
+    let _pguard = plock.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = a.plugins.instances.lock().unwrap();
     ensure!(a.get("plugins", id)? == p, "插件状态已变化");
     let mut preview = package::preview(a, &b)?;
@@ -210,7 +220,10 @@ pub fn replacement(b: Value, old: &Value, preview: &Value, r: &Value) -> Result<
         }
         next["workspaceGrants"] = work;
     }
+    let started = now();
     next["pendingActivation"] = json!(true);
+    next["pendingActivationAt"] = json!(started);
+    next["pendingActivationDeadline"] = json!(started.saturating_add(activation_timeout_ms()));
     next["updateState"] = json!("pendingActivation");
     Ok(next)
 }
@@ -220,6 +233,8 @@ pub fn rollback(p: &Value) -> Result<Value> {
     publisher::check_record(&prev)?;
     prev["enabled"] = json!(false);
     prev["pendingActivation"] = json!(false);
+    prev["pendingActivationAt"] = Value::Null;
+    prev["pendingActivationDeadline"] = Value::Null;
     prev["updateState"] = json!("rolledBack");
     prev["highestSigned"] = p["highestSigned"].clone();
     prev["publisherPin"] =
@@ -251,7 +266,9 @@ pub fn activation(
     ensure!(r["ok"] == true, "需要激活结果");
     p["updateState"] = json!("active");
     p["pendingActivation"] = json!(false);
-    a.save("plugins", p)?;
+    p["pendingActivationAt"] = Value::Null;
+    p["pendingActivationDeadline"] = Value::Null;
+    plugins::persist(a, p)?;
     a.events.plugin(s(p, "id"), "activated");
     Ok(plugins::public(a, p, map))
 }

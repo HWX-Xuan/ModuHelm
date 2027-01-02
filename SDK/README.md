@@ -1,4 +1,4 @@
-# ModuHelm SDK · v0.5.0
+# ModuHelm SDK · v0.6.1
 
 [接入指南](START-HERE.md) · [插件开发](docs/PLUGIN-API.md) · [权限](docs/PERMISSIONS.md) · [English plugin guide](docs/PLUGIN-API.en.md)
 
@@ -6,6 +6,13 @@
 - `schema/agent-api.v1.json` – Schema 1.0，同时由 `GET /api/sdk/schema.json` 返回。
 - `examples/inspect.cjs` – 只读发现与参数校验最小示例，支持 `--check`。
 - 许可：本项目 SDK 与示例为 MIT；无额外第三方依赖。
+
+## 本机管理授权（v0.6.1）
+
+除数据面 POST 白名单（`/api/jobs`、`/api/jobs/{id}/cancel`、`/api/jobs/{id}/retry`、`/api/show`、`/api/params/resolve`、`/api/params/validate`、`/api/context/plan`、`/v1/chat/completions`）外，其余管理与配置写入 POST 路由（模型、引擎、适配器、实例、设置、提供者、插件、恢复、`exit`、`unload`、Harness 写操作等）均需同时携带 `Authorization: Bearer` 与本机命名管道签发的 `X-ModuHelm-Management` 请求头；缺少管理头将返回 `403 MANAGEMENT_REQUIRED`。
+
+- `agent.cjs` 与 `SDK/moduhelm.mjs` 的具名管理命令会自动从本机回环命名管道获取管理头；
+- 通用 `node agent.cjs request <path>` 仅发送 Bearer，**严禁**自动提权或在收到 `403 MANAGEMENT_REQUIRED` 后补头重放。
 
 ## CLI
 `node SDK/moduhelm.mjs discover | validate <manifest.json> | register <manifest.json> [--update] | rollback <id> | engine <manifest.json> | model ... | test --model <id> | integrate <package.json> | --check`

@@ -57,7 +57,7 @@ function config(){
  ${option('context')+option('layers')}
  ${advanced?keysFor(d.id).slice(2).map(option).join(''):''}`:engineOf(d.id)?.adapter==='kintsugi'?'<div class="segments profiles"><button class="sel" type="button">原配置</button><button disabled>混合 · 未验证</button><button disabled>纯 CPU · 未验证</button></div><p>原配置使用专用分层脚本。资源不足仍可选择强制尝试。</p>':''}</div>
  <div class="loadFoot"><div id="error4" class="warn"></div><div class="between wrap">${gg?`<div><label class="row"><input type="checkbox" id="keep" ${d.keep?'checked':''}>记住配置</label><label class="row blue"><input type="checkbox" id="advanced" ${advanced?'checked':''}>高级设置</label></div>`:''}<div class="row">${btn('close','取消','','box')+(live[d.id]?btn('pending','下次加载应用','','box'):'')+btn('proceed',live[d.id]?'应用并重载':'加载模型　Ctrl + Enter','','primary')}</div></div></div>`
- dialog('load',name(d.id),html,true)
+ dialog('load',rawName(d.id),html,true)
  const form=form7();if(!form.querySelector('[data-a=models]')&&d.host7)form.querySelector('.titlebar').insertAdjacentHTML('afterbegin',ico('models','ChevronLeft','返回模型列表'))
 }
 function refreshBudget(){$('budget').innerHTML=budgetHTML();checkDraft()}
@@ -72,7 +72,7 @@ function packed(d){return {profile:d.profile,device:d.device,socket:d.socket,opt
 function remember(d){S.configs[d.id]=packed(d);S.saved[d.id]=d.keep;delete S.pending[d.id];S.data[root(d.id)]=Date.now();save()}
 function reloadCheck(d){
 const jobs=usage(d.id)
-dialog('reload','重新加载 '+name(d.id),`<p>${S.history.flat().filter(r=>r.model===d.id).length} 个会话使用此实例。加载参数由它们共享。</p>${jobs.length?'<div class="alert">重载会中断以下任务</div>'+jobs.map(j=>'<p>'+esc(j.label)+'</p>').join(''):''}<div class="row actions">${btn('config','返回','','box')+btn('pending','下次加载应用','','box')+btn('reloadGo',jobs.length?'取消相关任务并重载':'确认重载','',jobs.length?'danger':'primary')}</div>`)
+dialog('reload','重新加载 '+rawName(d.id),`<p>${S.history.flat().filter(r=>r.model===d.id).length} 个会话使用此实例。加载参数由它们共享。</p>${jobs.length?'<div class="alert">重载会中断以下任务</div>'+jobs.map(j=>'<p>'+esc(j.label)+'</p>').join(''):''}<div class="row actions">${btn('config','返回','','box')+btn('pending','下次加载应用','','box')+btn('reloadGo',jobs.length?'取消相关任务并重载':'确认重载','',jobs.length?'danger':'primary')}</div>`)
 }
 function proceed(){
  const d=draftLoad
@@ -103,7 +103,8 @@ async function executeDraft(policy){
 }
 async function waitIdle(i){
  for(let n=0;n<40;n++){
-  if(!(await api('jobs')).some(j=>j.input.model===S.slots[i]&&isActive(j)))return
+  const activeList=await api('jobs?view=active')
+  if(!(Array.isArray(activeList)?activeList:activeList?.jobs||[]).some(j=>j.input.model===S.slots[i]&&isActive(j)))return
   await new Promise(r=>setTimeout(r,150))
  }
  throw Error('仍有任务运行，暂时无法卸载')

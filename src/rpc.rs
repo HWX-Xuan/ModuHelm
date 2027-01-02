@@ -107,8 +107,17 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
         snap,
         "requested",
     )?;
+    let run_cancel = run.and_then(|id| a.live.run_cancel_handles(id));
     let cancelled = || -> Result<bool> {
         Ok(if let Some(id) = run {
+            if let Some((ref flag, _)) = run_cancel {
+                if flag.load(Ordering::Acquire) {
+                    return Ok(true);
+                }
+                if let Some(snap) = a.live.run_snapshot(id) {
+                    return Ok(snap.cancel_requested || snap.state != "running");
+                }
+            }
             let r = a.get("harness_runs", id)?;
             r["cancelRequested"] == true || r["state"] != "running"
         } else {
@@ -135,18 +144,31 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
     tokio::pin!(deadline);
     let res = loop {
         tokio::select! {
-        reply=&mut worker=>break reply.ok().and_then(Result::ok),
-        _=&mut deadline=>break None,
-        _=tokio::time::sleep(Duration::from_millis(75))=>{
-        if cancelled()?{bail!("CANCELLED")}
-        check(a,snap)?;
-        }
+            reply = &mut worker => break reply.ok().and_then(Result::ok),
+            _ = &mut deadline => break None,
+            _ = async {
+                if let Some((ref flag, ref notify)) = run_cancel {
+                    if !flag.load(Ordering::Acquire) {
+                        notify.notified().await;
+                    }
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                if cancelled()? { bail!("CANCELLED") }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(75)) => {
+                if cancelled()? { bail!("CANCELLED") }
+                check(a, snap)?;
+            }
         }
     };
     child.terminate();
+    let id = s(snap, "id");
+    let plock = a.plugins.lock_plugin(id);
+    let _pguard = plock.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = a.plugins.instances.lock().unwrap();
     let mut p = check(a, snap)?;
-    let id = s(snap, "id");
     if cancelled()? {
         bail!("CANCELLED")
     }
@@ -173,7 +195,7 @@ pub async fn call(a: &App, snap: &Value, mut args: Value, run: Option<&str>) -> 
         plugins::invalidate(a, id, &mut map);
         a.events.plugin(id, "quarantine");
     }
-    a.save("plugins", &p)?;
+    plugins::persist(a, &mut p)?;
     if p["enabled"] != true {
         plugins::track(a, &p)
     }

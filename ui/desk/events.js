@@ -18,7 +18,7 @@ case 'commands':commands();break
 case 'scale':setScale(i);break
 case 'full':close();(document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>say('请使用浏览器全屏'));break
 case 'zen':toggleZen();break
-case 'news':dialog('news','通知与事件',S.memo.slice().reverse().map(t=>'<p class="item">'+t+'</p>').join('')||'<p>暂无通知</p>');break
+case 'news':dialog('news','通知与事件',S.memo.slice().reverse().map(t=>'<p class="item">'+esc(t)+'</p>').join('')||'<p>暂无通知</p>');break
 case 'duplicate':duplicate(raw);break
 case 'out':pop(raw);break
 case 'record':go(raw,k,e.shiftKey?'right':e.ctrlKey?'within':'auto');break

@@ -1,4 +1,4 @@
-# 插件包与宿主管理接口 v2 · ModuHelm v0.6.0
+# 插件包与宿主管理接口 v2 · ModuHelm v0.6.1
 
 所有 /api/plugins 和 /api/plugin-dev/* 请求携带 Bearer 与 X-ModuHelm-Management。除图片、列表外均 POST JSON。不要把管理凭据或实例密钥传给 iframe。
 

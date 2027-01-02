@@ -103,7 +103,9 @@ impl LocalFile {
             .and_then(|s| s.strip_prefix(r"\\?\"))
             .context("无效本地路径")?;
         ensure!(
-            path.to_str().unwrap().eq_ignore_ascii_case(canonical),
+            path.to_str()
+                .context("路径包含无效 Unicode 字符")?
+                .eq_ignore_ascii_case(canonical),
             "拒绝别名或重定向路径"
         );
         Ok(Self {
@@ -131,18 +133,15 @@ impl LocalFile {
 }
 const CHAT_ERROR: &str =
     "普通聊天仅可解析不超过 512 KiB 的 UTF-8 纯文本或代码文件，二进制或超大文件请切换到 Agent 模式";
-pub fn attachments(a: &App, r: &Value) -> Result<Value> {
-    let session = s(r, "session");
-    let mode = s(r, "mode");
+const MAX_ATTACHMENTS: usize = 8;
+
+fn process_attachment_paths(a: &App, session: &str, mode: &str, paths: &[String]) -> Result<Value> {
     ensure!(
-        !session.trim().is_empty() && matches!(mode, "agent" | "preset" | "chat"),
-        "缺少会话或附件模式不支持"
+        !paths.is_empty() && paths.len() <= MAX_ATTACHMENTS,
+        "每次请选择 1 至 8 个文件"
     );
-    let paths = r["paths"].as_array().context("缺少 paths")?;
-    ensure!((1..=8).contains(&paths.len()), "每次请选择 1 至 8 个文件");
     let mut items = vec![];
-    for raw in paths {
-        let path = raw.as_str().context("附件路径必须为字符串")?;
+    for path in paths {
         let image = Path::new(path)
             .extension()
             .and_then(|v| v.to_str())
@@ -153,7 +152,11 @@ pub fn attachments(a: &App, r: &Value) -> Result<Value> {
                 )
             });
         let f = LocalFile::checked(a, path, image || mode == "chat")?;
-        let name = f.path.file_name().unwrap().to_str().unwrap();
+        let name = f
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("无效附件文件名")?;
         let mut item =
             json!({"path":f.path,"name":name,"bytes":f.file.metadata()?.len(),"ext":f.ext()});
         if image {
@@ -184,6 +187,98 @@ pub fn attachments(a: &App, r: &Value) -> Result<Value> {
         items.push(item);
     }
     Ok(json!({"items":items}))
+}
+
+unsafe fn extract_hdrop_paths(hdrop: HGLOBAL, max: usize) -> (Vec<String>, usize) {
+    use windows_sys::Win32::UI::Shell::DragQueryFileW;
+    if hdrop.is_null() {
+        return (vec![], 0);
+    }
+    let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) as usize;
+    let take = count.min(max);
+    let mut out = Vec::with_capacity(take);
+    for i in 0..take {
+        let len = DragQueryFileW(hdrop, i as u32, std::ptr::null_mut(), 0);
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let copied = DragQueryFileW(hdrop, i as u32, buf.as_mut_ptr(), len + 1);
+        if copied > 0 {
+            if let Ok(path) = String::from_utf16(&buf[..copied as usize]) {
+                if !path.is_empty() {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    (out, count)
+}
+
+fn read_clipboard_files(max: usize) -> Result<(Vec<String>, usize)> {
+    const CF_HDROP: u32 = 15;
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseClipboard();
+            }
+        }
+    }
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+        return Ok((vec![], 0));
+    }
+    let mut opened = false;
+    for _ in 0..3 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    ensure!(opened, "剪贴板正忙，请重试");
+    let _guard = ClipboardGuard;
+    let handle = unsafe { GetClipboardData(CF_HDROP) };
+    if handle.is_null() {
+        return Ok((vec![], 0));
+    }
+    Ok(unsafe { extract_hdrop_paths(handle, max) })
+}
+
+pub fn attachments(a: &App, r: &Value) -> Result<Value> {
+    let session = s(r, "session");
+    let mode = s(r, "mode");
+    ensure!(
+        !session.trim().is_empty() && matches!(mode, "agent" | "preset" | "chat"),
+        "缺少会话或附件模式不支持"
+    );
+    let action = s(r, "action");
+    if action == "paste" {
+        ensure!(
+            r.get("paths").is_none() || r["paths"].is_null(),
+            "paste 动作由宿主读取系统剪贴板，请勿传递 paths"
+        );
+        let (paths, total_count) = read_clipboard_files(MAX_ATTACHMENTS)?;
+        let truncated = total_count > MAX_ATTACHMENTS;
+        if paths.is_empty() {
+            return Ok(json!({"items":[],"truncated":false,"totalCount":0}));
+        }
+        let mut out = process_attachment_paths(a, session, mode, &paths)?;
+        out["truncated"] = json!(truncated);
+        out["totalCount"] = json!(total_count);
+        return Ok(out);
+    }
+    ensure!(action.is_empty(), "未知附件操作：{action}");
+    let raw_paths = r["paths"].as_array().context("缺少 paths")?;
+    ensure!(
+        (1..=MAX_ATTACHMENTS).contains(&raw_paths.len()),
+        "每次请选择 1 至 8 个文件"
+    );
+    let mut paths = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        paths.push(raw.as_str().context("附件路径必须为字符串")?.to_owned());
+    }
+    process_attachment_paths(a, session, mode, &paths)
 }
 
 // Default-deny includes executable, script, installer, shell link, URL and
@@ -351,13 +446,45 @@ mod tests {
     fn hdrop_round_trip() -> Result<()> {
         let path = r"C:\目录\a b.txt";
         let data = drop_block(Path::new(path))?;
-        let mut buf = [0u16; 256];
-        unsafe {
-            use windows_sys::Win32::UI::Shell::DragQueryFileW;
-            assert_eq!(DragQueryFileW(data.0, u32::MAX, std::ptr::null_mut(), 0), 1);
-            let n = DragQueryFileW(data.0, 0, buf.as_mut_ptr(), 256);
-            assert_eq!(String::from_utf16(&buf[..n as usize])?, path);
+        let (paths, total) = unsafe { extract_hdrop_paths(data.0, MAX_ATTACHMENTS) };
+        assert_eq!(paths, vec![path.to_string()]);
+        assert_eq!(total, 1);
+        Ok(())
+    }
+    #[test]
+    fn hdrop_truncation_metadata() -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        let all: Vec<String> = (0..10).map(|i| format!(r"C:\tmp\file-{i}.txt")).collect();
+        let mut wide: Vec<u16> = Vec::new();
+        for p in &all {
+            wide.extend(Path::new(p).as_os_str().encode_wide());
+            wide.push(0);
         }
+        wide.push(0);
+        let offset = std::mem::size_of::<DROPFILES>();
+        let block = unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, offset + wide.len() * 2);
+            ensure!(!mem.is_null(), "GlobalAlloc failed");
+            let guard = DropBlock(mem);
+            let ptr = GlobalLock(mem) as *mut u8;
+            ensure!(!ptr.is_null(), "GlobalLock failed");
+            *(ptr as *mut DROPFILES) = DROPFILES {
+                pFiles: offset as u32,
+                fWide: 1,
+                ..std::mem::zeroed()
+            };
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                ptr.add(offset),
+                wide.len() * 2,
+            );
+            GlobalUnlock(mem);
+            guard
+        };
+        let (paths, total) = unsafe { extract_hdrop_paths(block.0, MAX_ATTACHMENTS) };
+        assert_eq!(paths.len(), MAX_ATTACHMENTS);
+        assert_eq!(total, 10);
+        assert_eq!(paths, all[..MAX_ATTACHMENTS]);
         Ok(())
     }
     #[test]

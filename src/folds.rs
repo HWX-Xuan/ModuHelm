@@ -80,7 +80,6 @@ pub fn recall(
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-    let needle = term.to_lowercase();
     let mut ranked = vec![];
     for (i, n) in rows.iter().enumerate().rev() {
         if !matches.contains(s(n, "id")) {
@@ -91,13 +90,10 @@ pub fn recall(
             search::body(&n["content"]),
             search::body(&n["answer"])
         );
-        let lower = text.to_lowercase();
-        let Some(pos) = lower.find(&needle) else {
+        let Some((part, occurrences)) = search::unicode_snippet(&text, term, 48, 224) else {
             continue;
         };
-        let start = lower[..pos].chars().count().saturating_sub(48);
-        let part = text.chars().skip(start).take(224).collect::<String>();
-        ranked.push((lower.matches(&needle).count(), i, part));
+        ranked.push((occurrences, i, part));
     }
     ranked.sort_by_key(|(n, i, _)| std::cmp::Reverse((*n, *i)));
     let mut seen = std::collections::HashSet::new();

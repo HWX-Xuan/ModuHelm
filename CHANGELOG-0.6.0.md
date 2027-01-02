@@ -1,6 +1,6 @@
 # ModuHelm v0.6.0 变更日志
 
-从 v0.5.1 升级。本文对应 Windows x64 正式发布版 v0.6.0。应用、CLI 和 MCP 报告 0.6.0。插件清单 v1/v2、Agent Schema 1.0 和 capabilities v3 沿用原编号。
+从 v0.5.1 升级。本文对应 Windows x64 发版准备分支，实际可下载版本以发布列表为准。应用、CLI 和 MCP 报告 0.6.0。插件清单 v1/v2、Agent Schema 1.0 和 capabilities v3 沿用原编号。
 
 ## 升级前
 

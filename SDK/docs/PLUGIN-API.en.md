@@ -1,4 +1,4 @@
-# Plugin developer guide · ModuHelm v0.6.0
+# Plugin developer guide · ModuHelm v0.6.1
 
 [中文](PLUGIN-API.md) · [External agents](../../AGENT-API.en.md) · [SDK entry](../START-HERE.md) · [Manifest](../schema/plugin.v2.json) · [Contributions](../schema/contributions.v2.json)
 

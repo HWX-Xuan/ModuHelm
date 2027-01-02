@@ -4,7 +4,29 @@ use serde_json::Value;
 use windows::Win32::{Graphics::Imaging::*, System::Com::*};
 
 pub const MAX_FILE: usize = 10 * 1024 * 1024;
-const MAX_PIXELS: u64 = 32_000_000;
+pub const MAX_DECODED: usize = 64 * 1024 * 1024;
+pub fn check_dimensions(w: u32, h: u32) -> Result<()> {
+    ensure!(
+        (1..=16384).contains(&w)
+            && (1..=16384).contains(&h)
+            && u64::from(w) * u64::from(h) <= (MAX_DECODED / 4) as u64,
+        "图片尺寸无效或超出限制（单边 16384，RGBA 64 MiB）"
+    );
+    Ok(())
+}
+
+pub fn check_png_header(b: &[u8]) -> Result<()> {
+    ensure!(
+        b.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+        "无效 PNG 文件头"
+    );
+    let dims = b.get(16..24).context("PNG 尺寸缺失")?;
+    check_dimensions(
+        u32::from_be_bytes(dims[..4].try_into()?),
+        u32::from_be_bytes(dims[4..].try_into()?),
+    )
+}
+
 pub struct Pixels {
     pub w: u32,
     pub h: u32,
@@ -106,6 +128,9 @@ fn with_frame<T>(
             || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP")),
         "仅支持 PNG、JPEG、WebP"
     );
+    if b.starts_with(b"\x89PNG") {
+        check_png_header(b)?;
+    }
     unsafe {
         let _guard = CoInitializeEx(None, COINIT_MULTITHREADED)
             .ok()
@@ -121,10 +146,7 @@ fn with_frame<T>(
         let frame = decoder.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
-        ensure!(
-            w > 0 && h > 0 && w <= 32768 && h <= 32768 && w as u64 * h as u64 <= MAX_PIXELS,
-            "图片尺寸过大或无效，最多 3200 万像素"
-        );
+        check_dimensions(w, h)?;
         f(&frame, w, h)
     }
 }

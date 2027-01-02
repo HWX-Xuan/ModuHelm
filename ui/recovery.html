@@ -3,34 +3,99 @@ section{border:1px solid var(--line);background:var(--panel);border-radius:10px;
 h1{font-size:22px}h2{font-size:16px}output{overflow-wrap:anywhere}
 .spread{flex-wrap:wrap}
 #bindings{display:grid;gap:8px}
-.binding{display:grid;grid-template-columns:148px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.binding{display:grid;grid-template-columns:160px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .binding small{display:block;color:var(--muted);font:13px/20px var(--mono)}
 .binding a{color:var(--accent)}
-.nativeNotice{color:var(--warn);border-left:3px solid;padding:8px 12px;background:var(--raised)}
+.bindingVal{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.contrastLine{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px;font-size:13px;color:var(--muted)}
+.nativeNotice{color:var(--warn);border-left:3px solid;padding:8px 12px;background:var(--raised);border-radius:0 6px 6px 0}
+.idBadge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:5px;font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap;border:1px solid transparent}
+.idBadge svg{width:13px;height:13px;flex:none}
+.idBadge.tier-builtin{color:var(--ok);background:color-mix(in srgb,var(--ok) 13%,transparent);border-color:color-mix(in srgb,var(--ok) 38%,transparent)}
+.idBadge.tier-signed{color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.idBadge.tier-thirdparty{color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent);border-color:color-mix(in srgb,var(--warn) 38%,transparent)}
+.idFp{font-family:var(--mono);font-size:11px;opacity:.9}
+.pluginItem{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)}
+.pluginItem:first-child{border-top:0}
+.pluginMeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 @media(max-width:680px){.binding{grid-template-columns:minmax(0,1fr)}main{margin:0;padding:12px}}
 body.still *{transition:none!important;animation:none!important}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 <body class="mh still">
 <main class="col">
-<header class="spread"><div><p class="accent">ModuHelm</p><h1>宿主恢复</h1></div><div class="row"><button class="btn" id="refresh">刷新状态</button><button class="btn" id="back">返回工作台</button></div></header>
+<header class="spread"><div><p class="accent">ModuHelm</p><h1>宿主恢复</h1></div><div class="row"><button class="btn" id="recall">召回全部独立窗口</button><button class="btn" id="refresh">刷新状态</button><button class="btn" id="back">返回工作台</button></div></header>
 <p class="muted" id="mode">正在连接本机管理通道…</p>
 <section class="col" id="overview"><h2>当前生效绑定总览</h2>
 <div class="nativeNotice" id="risk"></div>
 <div id="bindings"></div>
-<small class="muted">只读快照 · 按会话列出非默认选择。停用原生程序会影响使用它的任务，失效的执行器需手动切回官方。</small></section>
+<small class="muted">只读快照 · 身份徽章由宿主基于二进制内置身份与 Ed25519 公钥加密签发，不可被插件伪造。停用原生程序会影响使用它的任务，失效的执行器需手动切回官方。</small></section>
 <section class="col"><h2>受管任务</h2><div id="tasks" class="col"></div></section>
 <section class="col"><h2>插件授权</h2><p class="muted">撤销会清除插件信任、普通权限和工作区授权，并使当前实例失效。</p><div id="plugins" class="col"></div></section>
 <section class="col"><div class="spread"><h2>保留本机数据</h2><button id="export" class="btn">导出会话与产物</button></div>
 <p class="muted">导出包含所有分支的明文会话全文与产物副本，不含凭据库、数据库与授权。仅供数据保全，不是完整可执行环境备份。内容可能含敏感信息，请妥善保管。</p><output id="saved" class="ok"></output></section>
-<section class="spread" id="shell"><div><h2>默认工作台</h2><p id="selection" class="muted"></p></div><button class="btn primary" id="restore" disabled>禁用外壳并恢复官方工作台</button></section>
+<section class="spread" id="shell"><div><h2>默认工作台</h2><div id="selection" class="contrastLine"></div></div><button class="btn primary" id="restore" disabled>禁用外壳并恢复官方工作台</button></section>
 <output role="status" id="status"></output>
 </main>
 <script>
+(function(){try{const s=JSON.parse(localStorage.getItem('ModuHelm-theme-surface')||'null');let t=s?.themeId||'';if(!t){const d=JSON.parse(localStorage.getItem('ModuHelm-desktop-02')||'null');t=d?.ui?.theme||'';if(t==='跟随系统')t=matchMedia('(prefers-color-scheme:dark)').matches?'深灰':'云白'}if(t)document.body.dataset.theme=t}catch{}})()
 const el=id=>document.getElementById(id)
 const token=location.hash.slice(1)||sessionStorage.getItem('token')
 if(token)sessionStorage.setItem('token',token)
 history.replaceState(null,'',location.pathname)
+const SVG_NS='http://www.w3.org/2000/svg'
+function makeIcon(kind){
+ const svg=document.createElementNS(SVG_NS,'svg')
+ svg.setAttribute('viewBox','0 0 24 24')
+ svg.setAttribute('fill','none')
+ svg.setAttribute('stroke','currentColor')
+ svg.setAttribute('stroke-width','2')
+ svg.setAttribute('stroke-linecap','round')
+ svg.setAttribute('stroke-linejoin','round')
+ const add=(tag,attrs)=>{const n=document.createElementNS(SVG_NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);svg.append(n)}
+ if(kind==='builtin'){
+  add('path',{d:'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10'})
+  add('path',{d:'m9 12 2 2 4-4'})
+ }else if(kind==='signed'){
+  add('rect',{width:'18',height:'11',x:'3',y:'11',rx:'2',ry:'2'})
+  add('path',{d:'M7 11V7a5 5 0 0 1 10 0v4'})
+ }else{
+  add('path',{d:'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10'})
+  add('path',{d:'M12 8v4'})
+  add('path',{d:'M12 16h.01'})
+ }
+ return svg
+}
+function identityBadge(identity){
+ const id=identity&&typeof identity==='object'?identity:null
+ const span=document.createElement('span')
+ const origin=id?.trustOrigin
+ const verified=id?.officialVerified===true
+ const fp=typeof id?.publisherFingerprint==='string'?id.publisherFingerprint:''
+ if(origin==='builtin'&&verified){
+  span.className='idBadge tier-builtin'
+  span.title='官方内置受保护实现（由宿主直接认证，不可伪造）'
+  span.append(makeIcon('builtin'),document.createTextNode('官方内置'))
+  return span
+ }
+ if(origin==='official-signed'&&verified){
+  span.className='idBadge tier-signed'
+  span.title='已通过内置官方 Ed25519 公钥验签'+(fp?' · 公钥指纹 '+fp:'')
+  span.append(makeIcon('signed'),document.createTextNode('官方签名'))
+  if(fp){
+   const code=document.createElement('span')
+   code.className='idFp'
+   code.textContent=fp.slice(0,8)+'…'
+   span.append(code)
+  }
+  return span
+ }
+ span.className='idBadge tier-thirdparty'
+ const extra=id?.development?' · 本地开发':id?.signatureStatus==='invalid'?' · 验签失败':''
+ span.title='第三方来源（未通过宿主官方内置或官方公钥验签）'+(fp?' · 指纹 '+fp:'')
+ span.append(makeIcon('thirdparty'),document.createTextNode('第三方'+extra))
+ return span
+}
 async function request(action,params={},route="recovery"){
  const admin=await Promise.race([window.__mhAdmin,new Promise(ok=>setTimeout(ok,4000))])
  if(!admin||!token)throw Error('请从桌面托盘选择宿主恢复，或使用 --recovery 启动。')
@@ -46,45 +111,76 @@ function wire(btn,fn){
   try{await fn()}catch(e){el('status').textContent=e.message}finally{btn.disabled=false}
  }
 }
-function list(id,rows,label,verb,action){
- const box=el(id)
- box.textContent=rows.length?'':'当前无待处理项'
+function listTasks(rows){
+ const box=el('tasks')
+ box.replaceChildren()
+ if(!rows.length){box.textContent='当前无待处理项';return}
  for(const item of rows){
-  const row=document.createElement('div'),btn=document.createElement('button')
+  const row=document.createElement('div'),btn=document.createElement('button'),txt=document.createElement('span')
   row.className='spread'
-  row.textContent=label(item)
+  txt.textContent=(item.kind==='run'?'Agent 运行':'作业')+' · '+item.id+' · '+item.state
   btn.className='btn'
-  btn.textContent=verb
+  btn.textContent='停止'
   btn.dataset.id=item.id
   wire(btn,async()=>{
-   await request(action,item)
-   el('status').textContent=action==='stop'?'已请求停止，请刷新确认最终状态。':'已撤销授权 · '+item.id
+   await request('stop',item)
+   el('status').textContent='已请求停止，请刷新确认最终状态。'
    await refresh()
   })
-  row.append(btn)
+  row.append(txt,btn)
   box.append(row)
  }
 }
-function showBindings({nativeWarning,capabilities,harness,context,scheduler,shell}){
+function listPlugins(rows){
+ const box=el('plugins')
+ box.replaceChildren()
+ if(!rows.length){box.textContent='当前无待处理项';return}
+ for(const item of rows){
+  const row=document.createElement('div'),meta=document.createElement('div'),name=document.createElement('span'),btn=document.createElement('button')
+  row.className='pluginItem'
+  meta.className='pluginMeta'
+  name.textContent=item.id+' · '+String(item.digest||'').slice(0,12)
+  meta.append(name,identityBadge(item.identity))
+  btn.className='btn'
+  btn.textContent='撤销授权'
+  btn.dataset.id=item.id
+  wire(btn,async()=>{
+   await request('revoke',item)
+   el('status').textContent='已撤销授权 · '+item.id
+   await refresh()
+  })
+  row.append(meta,btn)
+  box.append(row)
+ }
+}
+function showBindings({nativeWarning,capabilities,harness,context,scheduler,shell},topState){
  const box=el('bindings')
  box.replaceChildren()
  el('risk').textContent='原生程序需单独确认 trustNative。'+nativeWarning
- function row(label,level,id,detail,control){
-  const line=document.createElement('div'),title=document.createElement('div'),value=document.createElement('div')
+ function addRow(label,level,mainNodes,detailNodes,control){
+  const line=document.createElement('div'),title=document.createElement('div'),value=document.createElement('div'),valRow=document.createElement('div')
   line.className='binding'
   title.textContent=label
-  value.textContent=id
-  for(const [parent,text] of [[title,level],[value,detail]]){
+  if(level){
    const small=document.createElement('small')
-   small.textContent=text
-   if(level==='原生同用户权限'&&parent===title)small.style.color='var(--warn)'
-   parent.append(small)
+   small.textContent=level
+   if(level==='原生同用户权限')small.style.color='var(--warn)'
+   title.append(small)
+  }
+  valRow.className='bindingVal'
+  for(const n of mainNodes)valRow.append(typeof n==='string'?document.createTextNode(n):n)
+  value.append(valRow)
+  if(detailNodes&&detailNodes.length){
+   const detail=document.createElement('div')
+   detail.className='contrastLine'
+   for(const n of detailNodes)detail.append(typeof n==='string'?document.createTextNode(n):n)
+   value.append(detail)
   }
   line.append(title,value)
   if(control)line.append(control)
   box.append(line)
  }
- function action(text,route,body){
+ function makeAction(text,route,body){
   const btn=document.createElement('button')
   btn.className='btn'
   btn.textContent=text
@@ -97,32 +193,73 @@ function showBindings({nativeWarning,capabilities,harness,context,scheduler,shel
  }
  const note=p=>p.active?'':'不可用 · '
  const native='原生同用户权限'
- if(!capabilities.length)row('能力提供者','原生程序','无已启用项','')
- for(const p of capabilities)row('能力提供者',native,note(p)+p.provider+' · '+p.id,'代次 '+p.generation,action('停用','capability/disable',{id:p.id,generation:p.generation}))
- row('Agent 执行器','宿主内置','official-harness','未单独绑定的会话')
- for(const p of harness){
-  row('外部 Harness',native,note(p)+p.id,'代次 '+p.generation+(p.sessions.length?'':' · 未绑定'),p.enabled&&action('停用','harness/providers',{action:'disable',id:p.id,generation:p.generation}))
-  for(const session of p.sessions)row('会话执行器',native,note(p)+p.id,'会话 '+session,action('恢复官方','harness/providers',{action:'bind',session,id:'official-harness',expectedGeneration:p.generation}))
+ const hostIdentity=(topState?.effective?.official?topState.effective.identity:null)||(shell?.effective?.official?shell.effective.identity:null)||(scheduler?.effective?.official?scheduler.effective.identity:null)
+ if(!capabilities.length)addRow('能力提供者','原生程序',['无已启用项'],[])
+ for(const p of capabilities){
+  addRow('能力提供者',native,[note(p)+p.provider+' · '+p.id,identityBadge(p.identity)],['代次 '+p.generation],makeAction('停用','capability/disable',{id:p.id,generation:p.generation}))
  }
- row('上下文引擎','宿主内置','official-default','未单独绑定的会话')
- for(const p of context)row('上下文引擎',p.engine.subject?'声明式配置':'宿主内置',note(p)+p.engine.id,'会话 '+p.session+' · '+(p.engine.subject?.digest||'v1'),action('恢复默认','context/engine',{action:'bind',session:p.session,engine:'official-default',expected:p.engine}))
+ addRow('Agent 执行器','默认回退',['official-harness',...(hostIdentity?[identityBadge(hostIdentity)]:[])],['未单独绑定的会话使用此默认实现'])
+ for(const p of harness){
+  addRow('外部 Harness',native,[note(p)+p.id,identityBadge(p.identity)],['代次 '+p.generation+(p.sessions.length?'':' · 未绑定')],p.enabled&&makeAction('停用','harness/providers',{action:'disable',id:p.id,generation:p.generation}))
+  for(const session of p.sessions){
+   addRow('会话执行器',native,[note(p)+p.id,identityBadge(p.identity)],['会话 '+session],makeAction('恢复官方','harness/providers',{action:'bind',session,id:'official-harness',expectedGeneration:p.generation}))
+  }
+ }
+ addRow('上下文引擎','默认回退',['official-default',...(hostIdentity?[identityBadge(hostIdentity)]:[])],['未单独绑定的会话使用此默认实现'])
+ for(const p of context){
+  addRow('上下文引擎',p.engine.subject?'声明式配置':'策略绑定',[note(p)+p.engine.id,identityBadge(p.identity)],['会话 '+p.session+' · '+(p.engine.subject?.digest||'v1')],makeAction('恢复默认','context/engine',{action:'bind',session:p.session,engine:'official-default',expected:p.engine}))
+ }
  const policy=scheduler.selected
- row('调度策略',policy&&!scheduler.fallback?'声明式配置':'宿主内置',scheduler.id,(scheduler.fallback?'已回退 · '+policy.id+' · ':'')+(policy?.digest||''),policy&&action('恢复默认','scheduler',{action:'default',expected:policy}))
+ const schedEffId=scheduler.effective?.id||scheduler.id
+ const schedEffIdentity=scheduler.effective?.identity||scheduler.identity
+ const schedMain=['当前运行：'+schedEffId,identityBadge(schedEffIdentity)]
+ const schedDetail=[]
+ if(policy&&scheduler.fallback){
+  schedDetail.push('原绑定：'+policy.id,identityBadge(scheduler.selectedIdentity),'已回退（'+scheduler.fallback+'）')
+ }else if(policy){
+  schedDetail.push('摘要：'+String(policy.digest||'').slice(0,16))
+ }
+ addRow('调度策略',policy&&!scheduler.fallback?'声明式配置':'宿主认证',schedMain,schedDetail,policy&&makeAction('恢复默认','scheduler',{action:'default',expected:policy}))
+
+ const shellEffId=shell.effective?.id||(shell.active?shell.selected?.id:'official-workbench')
+ const shellEffIdentity=shell.effective?.identity||shell.identity
+ const shellMain=['当前运行：'+(shellEffId==='official-workbench'?'官方工作台 (official-workbench)':shellEffId),identityBadge(shellEffIdentity)]
+ const shellDetail=[]
+ if(shell.selected&&!shell.active){
+  shellDetail.push('原绑定：'+shell.selected.id,identityBadge(shell.selectedIdentity),'已停用'+(topState?.safeMode?'（安全模式回退）':''))
+ }else if(shell.selected){
+  shellDetail.push('摘要：'+String(shell.selected.digest||'').slice(0,16))
+ }
  const link=document.createElement('a')
  link.href='#shell'
  link.textContent='恢复入口'
- row('日常工作台外壳',shell.active?'隔离插件':'宿主内置',shell.active?shell.selected.id:'官方工作台',(shell.selected&&!shell.active?'未加载 · '+shell.selected.id+' · ':'')+(shell.selected?.digest||''),shell.selected&&link)
+ addRow('日常工作台外壳',shell.active?'隔离插件':'宿主认证',shellMain,shellDetail,shell.selected&&link)
+}
+function renderShellSummary(v){
+ const box=el('selection')
+ box.replaceChildren()
+ const effId=v.effective?.id||(v.active?v.selected?.id:'official-workbench')
+ const effIdentity=v.effective?.identity||v.identity
+ box.append(document.createTextNode('当前运行：'+(effId==='official-workbench'?'官方工作台 (official-workbench)':effId)),identityBadge(effIdentity))
+ if(v.selected&&!v.active){
+  box.append(document.createTextNode(' / 原绑定：'+v.selected.id),identityBadge(v.selectedIdentity),document.createTextNode(' 已停用'))
+ }
 }
 async function refresh(){
  const v=await request('state')
  el('mode').textContent=(v.safeMode?'安全模式':'本机管理')+' · 本页独立运行，未加载第三方外壳'
- showBindings(v.bindings)
- list('tasks',v.tasks,t=>(t.kind==='run'?'Agent 运行':'作业')+' · '+t.id+' · '+t.state,'停止','stop')
- list('plugins',v.plugins,p=>p.id+' · '+p.digest.slice(0,12),'撤销授权','revoke')
- el('selection').textContent=v.selected?v.selected.id+(v.active?' · 已启用':' · 未加载'):'官方工作台'
+ showBindings(v.bindings,v)
+ listTasks(v.tasks||[])
+ listPlugins(v.plugins||[])
+ renderShellSummary(v)
  el('restore').disabled=!v.selected
  if(v.selected)wire(el('restore'),async()=>{await request('restore',{selected:v.selected});location.replace('/')})
 }
+wire(el('recall'),async()=>{
+ const r=await request('recallAll',{},'window')
+ const n=Array.isArray(r?.recalled)?r.recalled.length:0
+ el('status').textContent=n?('已将 '+n+' 个独立窗口召回当前屏幕'):'当前没有已打开的独立窗口'
+})
 wire(el('export'),async()=>{
  const v=await request('export')
  el('saved').textContent='已导出 '+v.sessions+' 个会话和 '+v.artifacts+' 份产物 · '+v.path

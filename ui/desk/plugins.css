@@ -1,7 +1,38 @@
-/* ModuHelm v0.5.0 Plugin Host v2: Extensions Center, Settings, README, Diagnostics & Floating Widgets */
-.extCenter{display:flex;flex-direction:column;gap:12px;height:100%;min-height:0;padding:12px 14px}
-.extTop{gap:10px}
-.extSearch{min-width:210px;max-width:280px}
+/* ModuHelm v0.6.1 Plugin Host v2: Extensions Center, Market, Three-Tier Trust Badges, Universal Color Swatch & Widgets */
+.extCenter{display:flex;flex-direction:column;gap:12px;height:100%;min-height:0;padding:12px 16px}
+.extTop{gap:10px;align-items:center}
+.extViewSwitch{height:36px;padding:3px;align-items:center;border-radius:8px;flex:none}
+.extViewSwitch button{height:28px;padding:0 13px;font-size:13px;display:inline-flex;align-items:center;gap:6px;line-height:1}
+.extSegCount{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums;background:color-mix(in srgb,currentColor 14%,transparent)}
+.extTopActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.extSearch{height:36px;min-width:220px;max-width:280px;margin:0!important;padding:0 10px!important;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--edge);border-radius:7px;background:var(--bg)}
+.extSearch input{height:100%;padding:0!important;border:0!important;background:transparent!important;font-size:13px;line-height:1}
+.extTopBtn{height:36px!important;min-height:36px!important;padding:0 13px!important;font-size:13px!important;line-height:1;display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+
+/* Three-tier host trust & status badges */
+.extBadge{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border-radius:5px;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0;border:1px solid transparent}
+.extBadge svg{width:12.5px;height:12.5px}
+.extBadge.tier-builtin{color:var(--green,#67d7b0);background:color-mix(in srgb,var(--green,#67d7b0) 13%,transparent);border-color:color-mix(in srgb,var(--green,#67d7b0) 38%,transparent);font-weight:600}
+.extBadge.tier-signed{color:var(--accent,#83b0ff);background:color-mix(in srgb,var(--accent,#83b0ff) 14%,transparent);border-color:color-mix(in srgb,var(--accent,#83b0ff) 40%,transparent);font-weight:600}
+.extBadge.tier-catalog-official{color:var(--accent,#83b0ff);background:color-mix(in srgb,var(--accent,#83b0ff) 8%,transparent);border-color:color-mix(in srgb,var(--accent,#83b0ff) 32%,transparent);border-style:dashed}
+.extBadge.tier-thirdparty{color:var(--amber,#f3b071);background:color-mix(in srgb,var(--amber,#f3b071) 12%,transparent);border-color:color-mix(in srgb,var(--amber,#f3b071) 36%,transparent)}
+.extBadge.tier-dev{color:var(--muted);background:color-mix(in srgb,var(--ink) 6%,transparent);border-color:var(--edge);border-style:dashed}
+.extBadge.status-on,.extBadge.crypto-ok{color:var(--green,#67d7b0);background:color-mix(in srgb,var(--green,#67d7b0) 10%,transparent);border-color:color-mix(in srgb,var(--green,#67d7b0) 28%,transparent)}
+.extBadge.status-off{color:var(--muted);background:color-mix(in srgb,var(--ink) 6%,transparent);border-color:var(--line)}
+.extBadge.crypto-warn{color:var(--amber,#f3b071);background:color-mix(in srgb,var(--amber,#f3b071) 10%,transparent);border-color:color-mix(in srgb,var(--amber,#f3b071) 32%,transparent)}
+
+/* Universal type:"color" declarative setting control */
+.extColorWidget{display:flex;align-items:center}
+.extColorMain{display:inline-flex;align-items:center;gap:8px;padding:3px 10px 3px 3px;border-radius:8px;background:var(--lighter);border:1px solid var(--edge);transition:border-color 140ms ease,box-shadow 140ms ease}
+.extColorMain:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
+.extColorSwatch{position:relative;display:block;width:32px;height:32px;border-radius:6px;border:1px solid color-mix(in srgb,var(--ink) 24%,transparent);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);overflow:hidden;flex:none;cursor:pointer}
+.extColorSwatch input[type=color]{position:absolute;inset:0;width:100%;height:100%;padding:0;margin:0;border:0;opacity:0;cursor:pointer}
+.extColorHex{width:82px!important;height:28px!important;padding:0!important;border:0!important;background:transparent!important;color:var(--ink);font:600 13px/1 var(--mono)!important;text-transform:uppercase;outline:none!important;letter-spacing:.03em;box-shadow:none!important}
+
+/* Inline button spinner (download verify / install progress) */
+button.is-busy:disabled{opacity:.88;cursor:wait}
+.extBtnSpinner{width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,currentColor 28%,transparent);border-top-color:currentColor;animation:extSpin .78s linear infinite;flex:none;display:inline-block}
+@keyframes extSpin{to{transform:rotate(360deg)}}
 .extSafeBanner{padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--amber,#f4b740) 14%,transparent);border:1px solid color-mix(in srgb,var(--amber,#f4b740) 38%,transparent);color:var(--ink);font-size:12px}
 .extSplit{display:grid;grid-template-columns:308px minmax(0,1fr);gap:14px;flex:1;min-height:0;overflow:hidden}
 .extList{display:flex;flex-direction:column;gap:6px;overflow:auto;padding-right:4px}
@@ -79,23 +110,49 @@
 
 /* Extensions Center: View Switch, Market & Unified Network Install */
 .extSubFilters{gap:8px}
-.extMarketBar{padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--surface) 60%,transparent);border:1px solid var(--line);gap:8px}
-.extSourcePick{gap:6px;font-size:12.5px;flex-wrap:nowrap;align-items:center}
+.extMarketBar{padding:9px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);gap:8px;flex:none}
+.extSourcePick{gap:7px;font-size:12.5px;flex-wrap:nowrap;align-items:center}
 .extSourcePick span{white-space:nowrap;flex-shrink:0}
-.extSourcePick select{max-width:240px}
-.extMarketBody{flex:1;min-height:0;overflow:auto;padding-right:2px}
-.extMarketGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
-.extMarketCard{background:color-mix(in srgb,var(--surface) 74%,transparent);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
-.extMarketCard b{display:block;font-size:13.5px}
-.extMarketCard .between{align-items:flex-start;gap:8px}
+.extSourcePick select{max-width:250px;height:30px;padding:0 10px}
+.extRegistryMeta{display:inline-flex;align-items:center;gap:6px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.extMirrorNote{flex:none;display:flex;align-items:center;gap:8px;padding:7px 11px;border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--bg));border:1px solid color-mix(in srgb,var(--accent) 26%,var(--line));font-size:12px;color:var(--muted)}
+.extMirrorNote svg{width:14px;height:14px;color:var(--accent);flex:none}
+.extMirrorNote strong{color:var(--ink)}
+
+/* Market stage with gentle dim + desaturate + floating spinner overlay */
+.extMarketStage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;border-radius:10px;overflow:hidden}
+.extMarketScroll{flex:1;min-height:0;overflow:auto;padding:2px 4px 10px 2px;transition:opacity 160ms ease,filter 160ms ease}
+.extMarketStage.is-loading .extMarketScroll{opacity:.36;filter:saturate(.28) grayscale(.25);pointer-events:none;user-select:none}
+.extMarketLoadingOverlay{position:absolute;inset:0;z-index:12;display:flex;align-items:flex-start;justify-content:center;padding-top:64px;background:color-mix(in srgb,var(--panel) 18%,transparent);pointer-events:all;opacity:0;visibility:hidden;transition:opacity 150ms ease,visibility 150ms ease}
+.extMarketStage.is-loading .extMarketLoadingOverlay{opacity:1;visibility:visible}
+.extLoadingPillCard{display:flex;align-items:center;gap:12px;padding:13px 18px;border-radius:12px;background:var(--panel);border:1px solid color-mix(in srgb,var(--accent) 44%,var(--edge));box-shadow:0 10px 28px rgba(0,0,0,.28);max-width:min(440px,calc(100% - 24px))}
+.extSpinner{width:22px;height:22px;border-radius:50%;border:2.5px solid color-mix(in srgb,var(--accent) 24%,var(--line));border-top-color:var(--accent);animation:extSpin .85s linear infinite;flex:none}
+.extLoadingCopy b{display:block;font-size:13.5px;color:var(--ink);line-height:1.35}
+.extLoadingCopy small{display:block;font-size:11.5px;color:var(--muted);margin-top:2px}
+
+/* Equal-height clean market card grid */
+.extMarketGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px;align-items:stretch}
+.extMarketCard{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:14px 15px 12px;display:flex;flex-direction:column;gap:10px;min-width:0;transition:border-color 140ms ease,background 140ms ease}
+.extMarketCard:hover{border-color:var(--edge);background:color-mix(in srgb,var(--lighter) 48%,var(--bg))}
+.extMarketCardHead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.extMarketIdBlock{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.extMarketTitles{min-width:0;flex:1}
+.extMarketTitles b{display:block;font-size:14px;line-height:1.3;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.extMarketTitles small{display:flex;align-items:center;gap:5px;margin-top:2px;font-size:12px;color:var(--muted)}
+.extMarketDesc{flex:1;margin:0;font-size:12.5px;line-height:1.55;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .extMarketCard button{flex-shrink:0}
 .extMarketMeta{gap:6px;align-items:center}
+.extMarketFoot{margin-top:auto;padding-top:9px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.extSourcePill{display:inline-flex;align-items:center;gap:5px;max-width:68%;height:24px;padding:0 8px;border-radius:5px;border:1px solid var(--line);background:var(--lighter);color:var(--muted);font-size:11.5px;overflow:hidden}
+.extSourcePill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.extSourcePill svg{width:12px;height:12px;flex:none}
+.extMarketPublisher{font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none}
 .extAddUnified{width:100%;min-width:0;box-sizing:border-box}
 .extGuideDetails{flex:1;min-width:220px}
 .extGuideDetails summary{cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none}
 .extGuideCard{margin-top:8px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--panel) 80%,transparent);border:1px solid var(--line);gap:6px}
 
-/* Floating In-App Widget Slot */
+/* Floating In-App Widget Slot (H-13: explicit color-scheme prevents Chromium white iframe backdrop in dark themes) */
 .mhAppWidget{
  box-sizing:border-box;max-width:calc(100vw - 12px);max-height:calc(100vh - 76px);
  position:fixed;right:22px;bottom:52px;width:296px;height:276px;z-index:9400;
@@ -103,7 +160,10 @@
  box-shadow:0 16px 38px rgba(0,0,0,.42);display:flex;flex-direction:column;overflow:hidden;
 }
 .mhAppWidget.isMascot{
- right:6px;bottom:42px;width:252px;height:234px;background:transparent;border:0;box-shadow:none;overflow:visible;
+ right:6px;bottom:42px;width:252px;height:234px;background:transparent!important;border:0;box-shadow:none;overflow:visible;color-scheme:light!important;
+}
+.mhAppWidget.isMascot .mhWidgetStage,.mhAppWidget.isMascot .mhPluginFrame{
+ background:transparent!important;color-scheme:light!important;
 }
 .mhWidgetBar{
  display:flex;align-items:center;gap:6px;padding:5px 8px;font-size:11.5px;color:var(--muted);

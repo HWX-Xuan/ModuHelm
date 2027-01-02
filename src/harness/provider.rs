@@ -22,13 +22,14 @@ fn validate(d: &Value) -> Result<()> {
     ensure!(
         package::id_ok(s(d, "id"))
             && d["id"] != OFFICIAL
+            && publisher::check_reserved_id(s(d, "id")).is_ok()
             && d["major"] == 1
             && d["approvals"] == true
             && d["cancel"] == true
             && d["trace"] == true
             && d["pauseResume"] == "checkpoint"
             && d["toolProtocols"] == json!(["host-model-v1"]),
-        "不兼容的 Harness 声明"
+        "不兼容或冒用保留标识的 Harness 声明"
     );
     Ok(())
 }
@@ -53,6 +54,9 @@ pub fn binding(a: &App, sid: &str) -> Result<Value> {
     Ok(d.clone())
 }
 pub fn recovery(a: &App, r: &Value) -> &'static str {
+    if !r["acknowledgedAt"].is_null() {
+        return "unavailable";
+    }
     match s(r, "state") {
         "paused" if external(r) => {
             if r["checkpoint"].is_string()
@@ -75,17 +79,28 @@ pub async fn manage(a: &App, q: &Value) -> Result<Value> {
     let sid = s(q, "session");
     match s(q, "action") {
         "list" => {
-            let mut list = vec![official()];
+            let mut off = official();
+            off["identity"] = publisher::builtin_identity();
+            let mut list = vec![off];
             if !a.plugins.safe {
                 list.extend(
                     a.list("harness_providers")?
                         .into_iter()
                         .filter(|p| p["enabled"] == true)
-                        .map(|p| p["provider"].clone()),
+                        .map(|p| {
+                            let mut d = p["provider"].clone();
+                            d["identity"] = publisher::native_identity(false);
+                            d
+                        }),
                 )
             }
+            let bound = a.get("harness_bindings", sid)?["provider"]["id"]
+                .as_str()
+                .unwrap_or(OFFICIAL)
+                .to_owned();
+            let bound_identity = publisher::native_identity(bound == OFFICIAL);
             Ok(
-                json!({"nativeWarning":capabilities::NATIVE_WARNING,"providers":list,"bound":a.get("harness_bindings",sid)?["provider"]["id"].as_str().unwrap_or(OFFICIAL)}),
+                json!({"nativeWarning":capabilities::NATIVE_WARNING,"providers":list,"bound":bound,"boundIdentity":bound_identity}),
             )
         }
         "register" => {
@@ -184,7 +199,7 @@ pub(super) fn overview(a: &App) -> Result<Vec<Value>> {
         if p["enabled"] == true || !sessions.is_empty() {
             rows.push(
                 json!({"id":d["id"],"generation":d["generation"],"enabled":p["enabled"],
-                "sessions":sessions,"active":checked(a,&p).is_ok()}),
+                "sessions":sessions,"active":checked(a,&p).is_ok(),"identity":publisher::native_identity(s(d,"id")==OFFICIAL)}),
             )
         }
     }
@@ -196,7 +211,7 @@ pub(super) fn overview(a: &App) -> Result<Vec<Value>> {
                 .filter(|v| v["provider"] == *d)
                 .map(|v| &v["id"])
                 .collect::<Vec<_>>();
-            rows.push(json!({"id":d["id"],"generation":d["generation"],"enabled":false,"active":false,"sessions":sessions}))
+            rows.push(json!({"id":d["id"],"generation":d["generation"],"enabled":false,"active":false,"sessions":sessions,"identity":publisher::native_identity(s(d,"id")==OFFICIAL)}))
         }
     }
     Ok(rows)
@@ -308,6 +323,9 @@ async fn drive(a: &App, id: &str, initial: &Value) -> Result<()> {
                     if matches!(s(&j, "state"), "queued" | "running" | "waiting") {
                         continue;
                     }
+                    if j["state"] == "cancelled" {
+                        bail!("CANCELLED")
+                    }
                     mutate(a, id, |r| {
                         update_step(r, s(&job, "activeJob"), |x| {
                             x["status"] = j["state"].clone();
@@ -366,18 +384,6 @@ pub async fn execute(a: &App, initial: &Value) -> Result<()> {
     result=drive(a,id,initial)=>result,
     _=async{loop{tokio::time::sleep(Duration::from_millis(75)).await;if a.get("harness_runs",id).is_ok_and(|r|r["cancelRequested"]==true){break}}}=>Ok(())
     };
-    let r = a.get("harness_runs", id)?;
-    if r["cancelRequested"] == true {
-        if let Some(key) = r["pendingApproval"].as_str() {
-            let mut ap = a.get("harness_approvals", key)?;
-            if ap["state"] == "pending" {
-                ap["state"] = json!("cancelled");
-                a.save("harness_approvals", &ap)?
-            }
-        }
-        finish_cancelled(a, id).await?;
-        return Ok(());
-    }
     result
 }
 #[test]

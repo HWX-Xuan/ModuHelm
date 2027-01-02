@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 // ModuHelm concept. A single async mutex serialises read-modify-write cycles so a
 // UI inbox edit can never be overwritten by the background worker's next save.
 static RUN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-fn run_lock() -> &'static tokio::sync::Mutex<()> {
+pub(super) fn run_lock() -> &'static tokio::sync::Mutex<()> {
     RUN_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -33,14 +33,19 @@ pub(super) fn active_state(s: &str) -> bool {
     )
 }
 pub fn model_active(a: &App, mid: &str) -> Result<bool> {
-    Ok(a.list("harness_runs")?
-        .iter()
-        .any(|r| s(r, "model") == mid && active_state(s(r, "state"))))
+    let active: bool = a.db.lock().unwrap().query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE bucket='harness_runs' AND json_extract(value,'$.model')=?1 AND json_extract(value,'$.state') IN ('queued','running','waiting_resource','waiting_approval','cancelling'))",
+        [mid],
+        |row| row.get(0),
+    )?;
+    Ok(active)
 }
 pub fn active(a: &App) -> bool {
-    a.list("harness_runs")
-        .ok()
-        .is_some_and(|runs| runs.iter().any(|r| active_state(s(r, "state"))))
+    // Do not deserialize the full conversation archive on tray exit.
+    a.db.lock().unwrap().query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE bucket='harness_runs' AND json_extract(value,'$.state') IN ('queued','running','waiting_resource','waiting_approval','cancelling'))",
+        [],|row| row.get(0)
+    ).unwrap_or(true)
 }
 fn terminal_state(s: &str) -> bool {
     matches!(
@@ -112,14 +117,30 @@ where
     let _guard = run_lock().lock().await;
     let mut run = a.get("harness_runs", id)?;
     ensure!(run.is_object(), "运行不存在");
+    ensure!(run["acknowledgedAt"].is_null(), "已归档的运行不可修改");
+    let cancelling = active_state(s(&run, "state"))
+        && (run["state"] == "cancelling" || run["cancelRequested"] == true);
     f(&mut run)?;
+    ensure!(
+        !cancelling || matches!(s(&run, "state"), "cancelled" | "cancelling"),
+        "CANCELLED"
+    );
     run["updated"] = json!(now());
     a.save("harness_runs", &run)?;
     Ok(run)
 }
 
 pub fn recover(a: &App) -> Result<()> {
-    for mut run in a.list("harness_runs")? {
+    let active_runs: Vec<String> = {
+        let db = a.db.lock().unwrap();
+        let mut q = db.prepare(
+            "SELECT value FROM records WHERE bucket='harness_runs' AND json_extract(value,'$.state') IN ('queued','running','waiting_resource','waiting_approval','cancelling')",
+        )?;
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for raw in active_runs {
+        let mut run: Value = serde_json::from_str(&raw)?;
         if active_state(s(&run, "state")) {
             for step in run["steps"].as_array_mut().into_iter().flatten() {
                 if step["status"] == "running" {
@@ -144,7 +165,16 @@ pub fn recover(a: &App) -> Result<()> {
             a.save("harness_runs", &run)?;
         }
     }
-    for mut ap in a.list("harness_approvals")? {
+    let pending_aps: Vec<String> = {
+        let db = a.db.lock().unwrap();
+        let mut q = db.prepare(
+            "SELECT value FROM records WHERE bucket='harness_approvals' AND json_extract(value,'$.state')='pending'",
+        )?;
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for raw in pending_aps {
+        let mut ap: Value = serde_json::from_str(&raw)?;
         if s(&ap, "state") == "pending" {
             ap["state"] = json!("cancelled");
             ap["decided"] = json!(now());
@@ -284,38 +314,7 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
     let home = clean_path(a.root.canonicalize()?);
     let mut permission = effective_permission(&req, &home)?;
     if let Some(p) = preset.as_ref() {
-        // A preset is a permission ceiling. Intersect its custom flags and never let
-        // an imported preset silently grant more than the chosen run permission.
-        let cap_mode = s(&p["permission"], "mode");
-        let cur_mode = s(&permission, "mode");
-        let rank = |m: &str| match m {
-            "read" => 0,
-            "directory" => 1,
-            "custom" => 2,
-            "full" => 3,
-            _ => 0,
-        };
-        if cur_mode != "full"
-            && !(cur_mode == "custom" && cap_mode == "directory")
-            && rank(cap_mode) < rank(cur_mode)
-        {
-            permission["mode"] = p["permission"]["mode"].clone();
-        }
-        let cap_custom = &p["permission"]["custom"];
-        let mut custom = permission["custom"].clone();
-        for key in ["read", "write", "terminal", "models", "external"] {
-            let cap_default = match key {
-                "read" => true,
-                "write" => matches!(cap_mode, "directory" | "full" | "custom"),
-                "terminal" | "models" | "external" => cap_mode == "full",
-                _ => false,
-            };
-            custom[key] = json!(
-                custom[key].as_bool().unwrap_or(false)
-                    && cap_custom[key].as_bool().unwrap_or(cap_default)
-            );
-        }
-        permission["custom"] = custom;
+        cap_permission(&mut permission, &p["permission"]);
     }
     let model_id = if req["model"].is_string() && !s(&req, "model").is_empty() {
         s(&req, "model").to_string()
@@ -492,6 +491,8 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
     }
     push_event(&mut run, "permission_snapshot", permission.clone());
     push_event(&mut run, "run_queued", json!({"mode": run_mode}));
+    let _op = a.operations.lock().await;
+    ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
     let _guard = run_lock().lock().await;
     let p = provider::binding(&a, &session)?;
     run["provider"] = p;
@@ -502,23 +503,7 @@ pub async fn start(a: App, mut req: Value) -> Result<Value> {
     push_event(&mut run, "provider_bound", json!({}));
     a.create_run(&run)?;
     drop(_guard);
-    let worker_a = a.clone();
-    let worker_id = id.clone();
-    tokio::spawn(async move {
-        if let Err(e) = worker(worker_a.clone(), worker_id.clone(), epoch).await {
-            let msg = format!("{e:#}");
-            let _ = mutate(&worker_a, &worker_id, |r| {
-                if active_state(s(r, "state")) {
-                    r["state"] = json!("failed");
-                    r["error"] = json!({"code":"HARNESS_WORKER","message": msg});
-                    r["ended"] = json!(now());
-                    push_event(r, "run_failed", json!({"message": msg}));
-                }
-                Ok(())
-            })
-            .await;
-        }
-    });
+    tokio::spawn(worker(a.clone(), id, epoch));
     Ok(run)
 }
 
@@ -535,43 +520,167 @@ fn data_json(v: &Value) -> String {
     text
 }
 
-async fn finish_cancelled(a: &App, run_id: &str) -> Result<Value> {
-    let mut active = Value::Null;
-    let run = mutate(a, run_id, |r| {
-        active=r["activeJob"].take();
-        close_batch(r,"CANCELLED");
-        r["state"] = json!("cancelled");
-        r["ended"] = json!(now());
-        r["pendingApproval"] = Value::Null;
-        r["activeJob"] = Value::Null;
-        r["partial"] = Value::Null;
-        r["error"] = json!({"code":"CANCELLED","message":"运行已停止；已生成的步骤和输出已保留，剩余队列暂停。","retryable":true});
-        let ended = now();
-        for step in r["steps"].as_array_mut().into_iter().flatten() {
-            if matches!(
-                s(step, "status"),
-                "running" | "waiting_approval" | "validating" | "queued"
-            ) {
-                step["status"] = json!("cancelled");
-                step["ended"] = json!(ended);
-            }
+pub(super) fn archive(run: &mut Value) {
+    close_batch(run, "UNKNOWN_AFTER_RESTART");
+    run["workerEpoch"] = Value::Null;
+    run["activeJob"] = Value::Null;
+    run["pendingApproval"] = Value::Null;
+    run["checkpoint"] = Value::Null;
+    for step in run["steps"].as_array_mut().into_iter().flatten() {
+        match s(step, "status") {
+            "running" | "validating" => step["status"] = json!("unknown"),
+            "waiting_approval" | "queued" => step["status"] = json!("cancelled"),
+            _ => continue,
         }
-        for item in r["inbox"].as_array_mut().into_iter().flatten() {
-            if item["state"] == "pending" {
-                item["state"] = json!("paused");
-            }
-        }
-        push_event(r, "run_cancelled", json!({}));
-        Ok(())
-    })
-    .await?;
-    if let Some(job) = active.as_str().filter(|x| !x.is_empty()) {
-        let _ = a.save("cancel", &json!({"id": job}));
+        step["ended"] = json!(now());
     }
-    Ok(run)
+    for item in run["inbox"].as_array_mut().into_iter().flatten() {
+        if matches!(s(item, "state"), "pending" | "paused") {
+            item["state"] = json!("cancelled");
+        }
+    }
+    push_event(run, "run_acknowledged", json!({}));
+}
+fn finish_cancelled(r: &mut Value) {
+    if !active_state(s(r, "state")) {
+        return;
+    }
+    r["cancelRequested"] = json!(true);
+    close_batch(r, "CANCELLED");
+    r["state"] = json!("cancelled");
+    r["ended"] = json!(now());
+    r["pendingApproval"] = Value::Null;
+    r["activeJob"] = Value::Null;
+    r["partial"] = Value::Null;
+    r["error"] = json!({"code":"CANCELLED","message":"运行已停止；已生成的步骤和输出已保留，剩余队列暂停。","retryable":true});
+    let ended = now();
+    for step in r["steps"].as_array_mut().into_iter().flatten() {
+        if matches!(
+            s(step, "status"),
+            "running" | "waiting_approval" | "validating" | "queued"
+        ) {
+            step["status"] = json!("cancelled");
+            step["ended"] = json!(ended);
+        }
+    }
+    for item in r["inbox"].as_array_mut().into_iter().flatten() {
+        if item["state"] == "pending" {
+            item["state"] = json!("paused");
+        }
+    }
+    push_event(r, "run_cancelled", json!({}));
 }
 
+pub async fn cancel_approvals(a: &App, model: &str) -> Result<usize> {
+    let _guard = run_lock().lock().await;
+    let waiting = {
+        let db = a.db.lock().unwrap();
+        let mut q=db.prepare("SELECT value FROM records WHERE bucket='harness_runs'
+            AND json_extract(value,'$.state')='waiting_approval' AND json_extract(value,'$.model')=?")?;
+        let rows = q.query_map([model], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for raw in &waiting {
+        let mut run: Value = serde_json::from_str(raw)?;
+        run["cancelRequested"] = json!(true);
+        run["state"] = json!("cancelling");
+        let approval = run["pendingApproval"].clone();
+        push_event(&mut run, "cancel_requested", json!({"approval":approval}));
+        a.save("harness_runs", &run)?;
+    }
+    Ok(waiting.len())
+}
+// Serialize external cancellation against result consumption. Never trust a
+// caller-supplied agentRun alone as authority to cancel another run.
+pub async fn cancel_job(a: &App, id: &str) -> Result<()> {
+    let _guard = run_lock().lock().await;
+    let j = a.get("jobs", id)?;
+    if !matches!(s(&j, "state"), "running" | "waiting" | "queued") {
+        return Ok(());
+    }
+    let marker = json!({"id":id,"at":now()});
+    let owner = s(&j["input"], "agentRun");
+    if !owner.is_empty() {
+        let mut run = a.get("harness_runs", owner)?;
+        if run["activeJob"] == id
+            && active_state(s(&run, "state"))
+            && run["cancelRequested"] != true
+        {
+            run["cancelRequested"] = json!(true);
+            run["state"] = json!("cancelling");
+            push_event(&mut run, "cancel_requested", json!({"job":id}));
+            a.save("harness_runs", &run)?;
+        }
+    }
+    a.save("cancel", &marker)
+}
+
+const STALE_WORKER: &str = "STALE_HARNESS_WORKER";
+fn check_job(r: &Value, epoch: &str, job: &str) -> Result<()> {
+    ensure!(
+        r["workerEpoch"] == epoch && r["activeJob"] == job,
+        STALE_WORKER
+    );
+    ensure!(
+        r["cancelRequested"] != true && r["state"] != "cancelling",
+        "CANCELLED"
+    );
+    ensure!(
+        matches!(s(r, "state"), "running" | "waiting_resource"),
+        STALE_WORKER
+    );
+    Ok(())
+}
+
+fn accept_model(r: &mut Value, epoch: &str, job: &str) -> Result<()> {
+    check_job(r, epoch, job)?;
+    if r["state"] == "waiting_resource" {
+        r["state"] = json!("running");
+        push_event(r, "run_running", json!({"job":job}));
+    }
+    Ok(())
+}
 async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
+    let result = drive_worker(a.clone(), run_id.clone(), epoch.clone()).await;
+    if result
+        .as_ref()
+        .is_err_and(|e| e.to_string() == STALE_WORKER)
+    {
+        return Ok(());
+    }
+    // Resolve cancellation vs worker failure once under the same lock as
+    // resume, acknowledgement, approval and tool/result commits.
+    let _guard = run_lock().lock().await;
+    let mut run = a.get("harness_runs", &run_id)?;
+    if run["workerEpoch"] != epoch || !active_state(s(&run, "state")) {
+        if !active_state(s(&run, "state")) {
+            a.live.remove_run(&run_id);
+        }
+        return Ok(());
+    }
+    let job = run["activeJob"].clone();
+    if run["cancelRequested"] == true
+        || run["state"] == "cancelling"
+        || result.as_ref().is_err_and(|e| e.to_string() == "CANCELLED")
+    {
+        finish_cancelled(&mut run);
+    } else if let Err(e) = result {
+        let msg = format!("{e:#}");
+        run["state"] = json!("failed");
+        run["error"] = json!({"code":"HARNESS_WORKER","message":msg});
+        run["ended"] = json!(now());
+        run["activeJob"] = Value::Null;
+        push_event(&mut run, "run_failed", json!({"message":msg}));
+    } else {
+        return Ok(());
+    }
+    if let Some(id) = job.as_str().filter(|id| !id.is_empty()) {
+        a.save("cancel", &json!({"id":id}))?;
+    }
+    run["updated"] = json!(now());
+    a.save("harness_runs", &run)
+}
+async fn drive_worker(a: App, run_id: String, epoch: String) -> Result<()> {
     let initial = a.get("harness_runs", &run_id)?;
     if provider::external(&initial) {
         return provider::execute(&a, &initial).await;
@@ -583,8 +692,7 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
             return Ok(());
         }
         if run["cancelRequested"].as_bool() == Some(true) || s(&run, "state") == "cancelling" {
-            finish_cancelled(&a, &run_id).await?;
-            return Ok(());
+            bail!("CANCELLED")
         }
         if terminal_state(s(&run, "state")) {
             return Ok(());
@@ -610,8 +718,7 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
             )
             .await?
             {
-                finish_cancelled(&a, &run_id).await?;
-                return Ok(());
+                bail!("CANCELLED")
             }
             continue;
         }
@@ -670,6 +777,10 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
         // This keeps model loading, VRAM admission, cancellation and errors unified.
         let model = a.model(s(&run, "model"))?;
         let run = mutate(&a, &run_id, |r| {
+            ensure!(
+                r["workerEpoch"] == epoch && r["cancelRequested"] != true,
+                "CANCELLED"
+            );
             r["turn"] = json!(turns + 1);
             r["state"] = json!("running");
             r["partial"] = Value::Null;
@@ -718,7 +829,11 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
         let job_id = s(&job, "id").to_string();
         let job_context = job["context"].clone();
         let job_failed = job["state"] == "failed";
-        mutate(&a, &run_id, |r| {
+        let attached = mutate(&a, &run_id, |r| {
+            ensure!(
+                r["workerEpoch"] == epoch && r["cancelRequested"] != true,
+                "CANCELLED"
+            );
             r["activeJob"] = json!(job_id);
             if job_context.is_object() {
                 r["context"] = job_context;
@@ -729,6 +844,7 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
                 json!("running")
             };
             if job_failed {
+                r["activeJob"] = Value::Null;
                 r["error"] = job["error"].clone();
                 r["ended"] = json!(now());
                 push_event(
@@ -739,20 +855,84 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
             }
             Ok(())
         })
-        .await?;
+        .await;
+        if let Err(e) = attached {
+            a.save("cancel", &json!({"id":job_id}))?;
+            return Err(e);
+        }
         if job_failed {
             return Ok(());
         }
-        let mut last_save = Instant::now();
+        let job_notify = a.live.job_state_notify(&job_id);
+        let run_cancel = a.live.run_cancel_handles(&run_id);
         let finished = loop {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            let current = a.get("harness_runs", &run_id)?;
-            if current["cancelRequested"].as_bool() == Some(true)
-                || s(&current, "state") == "cancelling"
-            {
-                let _ = a.save("cancel", &json!({"id": job_id, "at": now()}));
-                finish_cancelled(&a, &run_id).await?;
-                return Ok(());
+            let run_waiting = if let Some(snap) = a.live.run_snapshot(&run_id) {
+                if snap.worker_epoch != epoch || snap.active_job != job_id {
+                    return Ok(());
+                }
+                if snap.cancel_requested || snap.state == "cancelling" {
+                    let _ = a.save("cancel", &json!({"id": job_id, "at": now()}));
+                    bail!("CANCELLED")
+                }
+                snap.state == "waiting_resource"
+            } else {
+                let current = a.get("harness_runs", &run_id)?;
+                if current["workerEpoch"] != epoch || current["activeJob"] != job_id {
+                    return Ok(());
+                }
+                if current["cancelRequested"].as_bool() == Some(true)
+                    || s(&current, "state") == "cancelling"
+                {
+                    let _ = a.save("cancel", &json!({"id": job_id, "at": now()}));
+                    bail!("CANCELLED")
+                }
+                s(&current, "state") == "waiting_resource"
+            };
+            if let Some(jsnap) = a.live.job_snapshot(&job_id) {
+                let jstate = jsnap.state.as_str();
+                if jstate == "waiting" || jstate == "queued" {
+                    if !run_waiting {
+                        mutate(&a, &run_id, |r| {
+                            check_job(r, &epoch, &job_id)?;
+                            r["state"] = json!("waiting_resource");
+                            push_event(
+                                r,
+                                "run_waiting_resource",
+                                json!({"job": job_id, "state": jstate}),
+                            );
+                            Ok(())
+                        })
+                        .await?;
+                    }
+                } else if jstate == "running" && run_waiting {
+                    mutate(&a, &run_id, |r| {
+                        check_job(r, &epoch, &job_id)?;
+                        r["state"] = json!("running");
+                        push_event(r, "run_running", json!({"job": job_id}));
+                        Ok(())
+                    })
+                    .await?;
+                }
+                tokio::select! {
+                    _ = async {
+                        if let Some(ref n) = job_notify {
+                            n.notified().await;
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                        }
+                    } => {}
+                    _ = async {
+                        if let Some((ref flag, ref n)) = run_cancel {
+                            if !flag.load(Ordering::Acquire) {
+                                n.notified().await;
+                            }
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+                continue;
             }
             let j = a.get("jobs", &job_id)?;
             if !j.is_object() {
@@ -760,8 +940,9 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
             }
             let jstate = s(&j, "state").to_string();
             if jstate == "waiting" || jstate == "queued" {
-                if s(&current, "state") != "waiting_resource" {
+                if !run_waiting {
                     mutate(&a, &run_id, |r| {
+                        check_job(r, &epoch, &job_id)?;
                         r["state"] = json!("waiting_resource");
                         push_event(
                             r,
@@ -772,21 +953,11 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
                     })
                     .await?;
                 }
-            } else if jstate == "running" && s(&current, "state") == "waiting_resource" {
+            } else if jstate == "running" && run_waiting {
                 mutate(&a, &run_id, |r| {
+                    check_job(r, &epoch, &job_id)?;
                     r["state"] = json!("running");
                     push_event(r, "run_running", json!({"job": job_id}));
-                    Ok(())
-                })
-                .await?;
-            }
-            if j["partial"].is_object()
-                && j["partial"] != current["partial"]
-                && last_save.elapsed().as_millis() > 100
-            {
-                last_save = Instant::now();
-                mutate(&a, &run_id, |r| {
-                    r["partial"] = j["partial"].clone();
                     Ok(())
                 })
                 .await?;
@@ -794,20 +965,21 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
             if terminal_state(&jstate) {
                 break j;
             }
+            tokio::time::sleep(Duration::from_millis(120)).await;
         };
         let jstate = s(&finished, "state").to_string();
+        if jstate == "cancelled" {
+            return Err(anyhow::anyhow!("CANCELLED"));
+        }
         if jstate != "done" {
             let err = if finished["error"].is_object() {
                 finished["error"].clone()
             } else {
-                json!({"code": if jstate == "cancelled" {"CANCELLED"} else {"ENGINE_ERROR"}, "message": "模型调用未完成"})
+                json!({"code":"ENGINE_ERROR", "message":"模型调用未完成"})
             };
             mutate(&a, &run_id, |r| {
-                r["state"] = json!(if jstate == "cancelled" {
-                    "cancelled"
-                } else {
-                    "failed"
-                });
+                check_job(r,&epoch,&job_id)?;
+                r["state"]=json!("failed");
                 r["error"] = err;
                 r["ended"] = json!(now());
                 r["activeJob"] = Value::Null;
@@ -832,6 +1004,7 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
         let model_started = finished["started"].as_u64().unwrap_or(model_ended);
         let model_duration = model_ended.saturating_sub(model_started);
         mutate(&a, &run_id, |r| {
+            accept_model(r,&epoch,&job_id)?;
             let round=r["dialogRound"].as_u64().unwrap_or(1);
             let sid = add_step(r, json!({
                 "type": "model","jobId":job_id,"round":round,"diagnosis":result["diagnosis"], "turn": current_turn, "model": s(&model, "id"),
@@ -921,17 +1094,19 @@ async fn worker(a: App, run_id: String, epoch: String) -> Result<()> {
     }
 }
 
-fn read_text_limited(path: &Path, max: usize) -> Result<(String, bool)> {
+fn read_file_limited(file: fs::File, max: usize) -> Result<(String, bool)> {
     use std::io::Read;
     let mut text = Vec::new();
-    fs::File::open(path)?
-        .take(max as u64 + 1)
-        .read_to_end(&mut text)?;
+    file.take(max as u64 + 1).read_to_end(&mut text)?;
     let truncated = text.len() > max;
     if truncated {
         text.truncate(max);
     }
     Ok((String::from_utf8_lossy(&text).to_string(), truncated))
+}
+
+fn read_text_limited(path: &Path, max: usize) -> Result<(String, bool)> {
+    read_file_limited(fs::File::open(path)?, max)
 }
 
 fn simple_diff(old: &str, new: &str, path: &str) -> (String, u64, u64) {
@@ -1198,8 +1373,19 @@ fn tool_search_files(run: &Value, args: &Value) -> Result<Value> {
 
 fn tool_read_file(run: &Value, args: &Value) -> Result<Value> {
     let path = resolve_read_target(run, &require_str(args, "path")?)?;
-    ensure!(path.is_file(), "不是文件：{}", path.to_string_lossy());
-    let (text, byte_truncated) = read_text_limited(&path, 512 * 1024)?;
+    #[cfg(windows)]
+    let (final_path, (text, byte_truncated)) = {
+        let (file, final_path) = security::open_pinned_file(&path)?;
+        verify_read_path(run, &final_path)?;
+        let content = read_file_limited(file, 512 * 1024)?;
+        (final_path, content)
+    };
+    #[cfg(not(windows))]
+    let (final_path, (text, byte_truncated)) = {
+        ensure!(path.is_file(), "不是文件：{}", path.to_string_lossy());
+        let content = read_text_limited(&path, 512 * 1024)?;
+        (path, content)
+    };
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     let offset = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
@@ -1208,7 +1394,7 @@ fn tool_read_file(run: &Value, args: &Value) -> Result<Value> {
     let end = (start + limit).min(total);
     let selected = lines[start..end].join("\n");
     Ok(json!({
-        "ok":true,"path":path.to_string_lossy(),"content":selected,
+        "ok":true,"path":final_path.to_string_lossy(),"content":selected,
         "totalLines":total,"offset":offset,"lines":end - start,
         "truncated": byte_truncated || end < total || offset > 1
     }))
@@ -1409,20 +1595,29 @@ async fn tool_run_terminal(
     let started = Instant::now();
     let mut timed_out = false;
     let mut cancelled = false;
+    let cancel_handles = a.live.run_cancel_handles(run_id);
     while child.poll_exit().is_none() {
         if started.elapsed().as_millis() > timeout_ms as u128 {
             timed_out = true;
             child.terminate();
             break;
         }
-        if a.get("harness_runs", run_id)?["cancelRequested"] == true {
+        let is_cancelled = match &cancel_handles {
+            Some((flag, _)) => flag.load(Ordering::Acquire),
+            None => a.get("harness_runs", run_id)?["cancelRequested"] == true,
+        };
+        if is_cancelled {
             if child.poll_exit().is_none() {
                 cancelled = true;
                 child.terminate();
             }
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Some((_, ref notify)) = cancel_handles {
+            let _ = tokio::time::timeout(Duration::from_millis(50), notify.notified()).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
     if cancelled {
         let stopped = child.collect(false, true);
@@ -1482,43 +1677,95 @@ async fn tool_transcribe(a: &App, run_id: &str, args: &Value) -> Result<Value> {
     };
     let mut req = json!({
         "kind":"asr","model":model["id"],"file":path.to_string_lossy(),
-        "session":format!("harness-{}", run_id),"title":format!("Harness 转写 · {}", path.file_name().map(|x| x.to_string_lossy()).unwrap_or_default()),
+        "session":format!("harness-{}", run_id),"ownerSession":run["session"],"agentRun":run_id,"internal":true,"title":format!("Harness 转写 · {}", path.file_name().map(|x| x.to_string_lossy()).unwrap_or_default()),
         "contextPreview":true
     });
     // Keep the engine's existing resource/voice admission path; do not duplicate it.
     let job = engines::submit(a.clone(), req.take(), None)?;
     let job_id = s(&job, "id").to_string();
+    let run_cancel = a.live.run_cancel_handles(run_id);
+    let job_notify = a.live.job_state_notify(&job_id);
     loop {
-        tokio::time::sleep(Duration::from_millis(180)).await;
-        if a.get("harness_runs", run_id)?.get("cancelRequested") == Some(&json!(true)) {
+        let is_cancelled = match &run_cancel {
+            Some((flag, _)) => flag.load(Ordering::Acquire),
+            None => a.get("harness_runs", run_id)?.get("cancelRequested") == Some(&json!(true)),
+        };
+        if is_cancelled {
             let _ = a.save("cancel", &json!({"id": job_id, "at": now()}));
             return Err(anyhow::anyhow!("CANCELLED"));
+        }
+        if a.live.job_snapshot(&job_id).is_some() {
+            tokio::select! {
+                _ = async {
+                    if let Some(ref n) = job_notify {
+                        n.notified().await;
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                    }
+                } => {}
+                _ = async {
+                    if let Some((ref flag, ref n)) = run_cancel {
+                        if !flag.load(Ordering::Acquire) {
+                            n.notified().await;
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+            continue;
         }
         let j = a.get("jobs", &job_id)?;
         match s(&j, "state") {
             "done" => {
                 return Ok(json!({"ok":true,"jobId":job_id,"state":"done","result":j["result"]}))
             }
-            "failed" | "cancelled" | "interrupted" => {
+            "cancelled" => bail!("CANCELLED"),
+            "failed" | "interrupted" => {
                 return Ok(
                     json!({"ok":false,"jobId":job_id,"state":j["state"],"error":j["error"]}),
                 );
             }
-            _ => {}
+            _ => tokio::time::sleep(Duration::from_millis(180)).await,
         }
     }
 }
 
 async fn read_body(a: &App, id: &str) -> Result<Value> {
-    let run = a.get("harness_runs", id)?;
+    let mut run = a.get("harness_runs", id)?;
     ensure!(run.is_object(), "运行不存在");
+    if active_state(s(&run, "state")) {
+        let job_id = s(&run, "activeJob").to_owned();
+        if !job_id.is_empty() {
+            if let Some(snap) = a.live.job_snapshot(&job_id) {
+                if !snap.partial.is_null() {
+                    run["partial"] = snap.partial;
+                }
+            }
+        }
+    }
     Ok(run)
+}
+
+fn format_live_delta<'a>(part: &Value, param: impl Fn(&str) -> &'a str) -> Value {
+    let mut delta = json!({"reasoningStarted":part["reasoningStarted"],"reasoningEnded":part["reasoningEnded"],"reasoningMs":part["reasoningMs"]});
+    for key in ["reasoning", "text"] {
+        let value = s(part, key);
+        let offset = param(key).parse::<usize>().unwrap_or(0);
+        let (start, suffix) = value
+            .get(offset..)
+            .map(|s| (offset, s))
+            .unwrap_or((0, value));
+        delta[key] = json!({"from":start,"end":value.len(),"add":suffix});
+    }
+    json!({"delta":delta})
 }
 
 // Full snapshot only at a state/step boundary. Within one model call the
 // browser sends UTF-8 byte offsets, never the prompt or response contents.
-fn live_delta(a: &App, run: Value, query: &str) -> Result<Value> {
-    let param = |key: &str| {
+async fn live_delta(a: &App, id: &str, query: &str) -> Result<Value> {
+    let param = |key: &str| -> &str {
         query
             .split('&')
             .filter_map(|x| x.split_once('='))
@@ -1526,6 +1773,25 @@ fn live_delta(a: &App, run: Value, query: &str) -> Result<Value> {
             .map(|(_, v)| v)
             .unwrap_or("")
     };
+    if let Some(snap) = a.live.run_snapshot(id) {
+        if param("seq").parse::<u64>().ok() == Some(snap.event_seq)
+            && param("state") == snap.state
+            && param("call") == snap.current_model_call
+            && param("job") == snap.active_job
+            && active_state(&snap.state)
+        {
+            if snap.active_job.is_empty() {
+                return Ok(json!({}));
+            }
+            if let Some(jsnap) = a.live.job_snapshot(&snap.active_job) {
+                if jsnap.partial.is_object() {
+                    return Ok(format_live_delta(&jsnap.partial, param));
+                }
+                return Ok(json!({}));
+            }
+        }
+    }
+    let run = read_body(a, id).await?;
     if param("seq").parse::<u64>().ok() != run["eventSeq"].as_u64()
         || param("state") != s(&run, "state")
         || param("call") != s(&run, "currentModelCall")
@@ -1538,22 +1804,18 @@ fn live_delta(a: &App, run: Value, query: &str) -> Result<Value> {
     if job_id.is_empty() {
         return Ok(json!({}));
     }
+    if let Some(jsnap) = a.live.job_snapshot(job_id) {
+        if jsnap.partial.is_object() {
+            return Ok(format_live_delta(&jsnap.partial, param));
+        }
+        return Ok(json!({}));
+    }
     let job = a.get("jobs", job_id)?;
     let part = &job["partial"];
     if !part.is_object() {
         return Ok(json!({}));
     }
-    let mut delta = json!({"reasoningStarted":part["reasoningStarted"],"reasoningEnded":part["reasoningEnded"],"reasoningMs":part["reasoningMs"]});
-    for key in ["reasoning", "text"] {
-        let value = s(part, key);
-        let offset = param(key).parse::<usize>().unwrap_or(0);
-        let (start, suffix) = value
-            .get(offset..)
-            .map(|s| (offset, s))
-            .unwrap_or((0, value));
-        delta[key] = json!({"from":start,"end":value.len(),"add":suffix});
-    }
-    Ok(json!({"delta":delta}))
+    Ok(format_live_delta(part, param))
 }
 
 pub async fn handle(
@@ -1563,31 +1825,38 @@ pub async fn handle(
     req: &Value,
     query: Option<&str>,
 ) -> Result<Value> {
+    let q = routes::parse_query(query);
     match (rest, post) {
         (["providers"], true) => provider::manage(a, req).await,
         (["runs"], false) => {
-            let session = query
-                .and_then(|q| {
-                    q.split('&').find_map(|kv| {
-                        kv.strip_prefix("session=")
-                            .or_else(|| kv.strip_prefix("session%3D"))
-                    })
-                })
-                .unwrap_or("");
-            let mut runs = a.list("harness_runs")?;
-            if !session.is_empty() {
-                runs.retain(|r| s(r, "session") == session);
-            }
-            Ok(json!({"runs": runs}))
+            let session = q.get("session").map(String::as_str);
+            let limit = match q.get("limit") {
+                Some(raw) if !raw.is_empty() => raw
+                    .parse::<usize>()
+                    .context("limit 必须是正整数")?
+                    .clamp(1, 500),
+                _ => 200,
+            };
+            let before = match q.get("before").or_else(|| q.get("cursor")) {
+                Some(raw) if !raw.is_empty() => {
+                    Some(raw.parse::<i64>().context("无效分页游标 before")?)
+                }
+                _ => None,
+            };
+            let (runs, next_cursor, has_more) =
+                a.list_harness_runs_cursor(session, limit, before)?;
+            Ok(json!({
+                "runs": runs,
+                "nextCursor": next_cursor,
+                "hasMore": has_more
+            }))
         }
         (["runs"], true) => start(a.clone(), req.clone()).await,
         (["runs", id], false) => {
             let run = read_body(a, id).await?;
             Ok(json!({"run":run,"recovery":provider::recovery(a,&run)}))
         }
-        (["runs", id, "live"], false) => {
-            live_delta(a, read_body(a, id).await?, query.unwrap_or(""))
-        }
+        (["runs", id, "live"], false) => live_delta(a, id, query.unwrap_or("")).await,
         (["runs", id, "events"], false) => {
             let run = read_body(a, id).await?;
             let after = query
@@ -1607,7 +1876,7 @@ pub async fn handle(
         }
         (["runs", id, "cancel"], true) => {
             let run = mutate(a, id, |r| {
-                ensure!(!terminal_state(s(r, "state")), "运行已结束");
+                ensure!(active_state(s(r, "state")), "运行已结束");
                 r["cancelRequested"] = json!(true);
                 r["state"] = json!("cancelling");
                 push_event(r, "cancel_requested", json!({}));
@@ -1627,12 +1896,8 @@ pub async fn handle(
             Ok(json!({"ok":true, "run":read_body(a, id).await?}))
         }
         (["approvals"], false) => {
-            let mut list = a.list("harness_approvals")?;
-            if let Some(state) =
-                query.and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("state=")))
-            {
-                list.retain(|x| s(x, "state") == state);
-            }
+            let state = q.get("state").map(String::as_str);
+            let list = a.list_harness_approvals_page(state, 200)?;
             Ok(json!({"approvals": list}))
         }
         (["approvals", id], false) => {
@@ -1813,10 +2078,20 @@ async fn inbox_add(a: &App, id: &str, req: &Value) -> Result<Value> {
             active_state(s(r, "state")) || s(r, "state") == "paused",
             "运行已结束，请直接发送新消息"
         );
-        ensure!(
-            r["inbox"].as_array().map(|x| x.len()).unwrap_or(0) < 50,
-            "待处理队列已满"
-        );
+        let items = r["inbox"].as_array_mut().context("缺少队列")?;
+        let pending_count = items.iter().filter(|x| x["state"] == "pending").count();
+        ensure!(pending_count < 50, "待处理队列已满");
+        if items.len() >= 200 {
+            let mut drop_n = items.len() - 199;
+            items.retain(|x| {
+                if drop_n > 0 && x["state"] != "pending" {
+                    drop_n -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         let seq = r["inboxSeq"].as_u64().unwrap_or(0) + 1;
         r["inboxSeq"] = json!(seq);
         r["inbox"].as_array_mut().unwrap().push(json!({
@@ -1906,9 +2181,20 @@ async fn inbox_edit(a: &App, id: &str, req: &Value) -> Result<Value> {
 }
 
 async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
+    let _op = a.operations.lock().await;
+    ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
     let run = a.get("harness_runs", &id)?;
     ensure!(run.is_object(), "运行不存在");
     let epoch = uid();
+    ensure!(run["acknowledgedAt"].is_null(), "已归档的运行不可恢复");
+    // Upgrade pre-0.6.1 snapshots once. Later preset edits must not broaden a saved run.
+    let mut permission = run["permission"].clone();
+    if let Some(pid) = run["preset"]
+        .as_str()
+        .filter(|id| !id.is_empty() && permission["presetCapped"] != true)
+    {
+        cap_permission(&mut permission, &preset_by_id(&a, pid)?["permission"]);
+    }
     let state = s(&run, "state");
     if provider::external(&run) {
         ensure!(
@@ -1926,6 +2212,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
         );
         mutate(&a, &id, |r| {
             ensure!(r["state"] == "interrupted", "运行已恢复");
+            r["permission"] = permission.clone();
             r["dataRoot"] = json!(home);
             r["workerEpoch"] = json!(epoch);
             r["activeJob"] = Value::Null;
@@ -1956,6 +2243,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
     } else if state == "paused" {
         mutate(&a, &id, |r| {
             ensure!(r["state"]=="paused","运行已恢复");
+            r["permission"]=permission.clone();
             r["dataRoot"]=json!(home);
             r["workerEpoch"]=json!(epoch);
             if r["pendingTools"].is_null(){close_batch(r,"SKIPPED_AFTER_PAUSE");}
@@ -1996,22 +2284,7 @@ async fn resume_run(a: App, id: String, req: Value) -> Result<Value> {
     } else {
         bail!("当前状态不需要恢复");
     }
-    let a2 = a.clone();
-    let id2 = id.clone();
-    tokio::spawn(async move {
-        if let Err(e) = worker(a2.clone(), id2.clone(), epoch).await {
-            let msg = format!("{e:#}");
-            let _ = mutate(&a2, &id2, |r| {
-                if active_state(s(r, "state")) {
-                    r["state"] = json!("failed");
-                    r["error"] = json!({"code":"HARNESS_WORKER","message": msg});
-                    r["ended"] = json!(now());
-                }
-                Ok(())
-            })
-            .await;
-        }
-    });
+    tokio::spawn(worker(a.clone(), id.clone(), epoch));
     Ok(json!({"ok":true,"run":a.get("harness_runs", &id)?}))
 }
 
@@ -2238,4 +2511,54 @@ async fn memory_action(a: &App, req: &Value) -> Result<Value> {
     });
     a.save("harness_memory", &m)?;
     Ok(json!({"ok":true,"memory":m}))
+}
+
+#[test]
+fn cp2_done_without_running_poll() {
+    let waiting = json!({"id":"r","workerEpoch":"e","activeJob":"j","state":"waiting_resource"});
+    for (key, value) in [
+        ("workerEpoch", json!("old")),
+        ("activeJob", json!("other")),
+        ("cancelRequested", json!(true)),
+        ("state", json!("cancelling")),
+    ] {
+        let mut run = waiting.clone();
+        run[key] = value;
+        let original = run.clone();
+        assert!(accept_model(&mut run, "e", "j").is_err());
+        assert_eq!(run, original);
+    }
+    let mut run = waiting;
+    accept_model(&mut run, "e", "j").unwrap();
+    assert_eq!(run["state"], "running");
+    finish_cancelled(&mut run);
+    let closed = run.clone();
+    finish_cancelled(&mut run);
+    assert_eq!(run, closed);
+    assert_eq!(run["events"][1]["type"], "run_cancelled");
+}
+
+#[test]
+fn closure_pinned_read_file_and_anti_escape_prompt() -> Result<()> {
+    assert!(PERMISSIONS.contains("Win32_Process.Create"));
+    let root = std::env::temp_dir().join(format!("mh-pinread-{}", uid()));
+    let home = root.join("home");
+    let ws = root.join("ws");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&ws)?;
+    let ok_file = ws.join("hello.txt");
+    fs::write(&ok_file, "line1\nline2\n")?;
+    let secret = home.join("token");
+    fs::write(&secret, "super-secret")?;
+    let run = json!({
+        "dataRoot": home.to_string_lossy(),
+        "permission": {"mode": "directory", "directories": [ws.to_string_lossy()]},
+        "workspaceScope": {}
+    });
+    let res = tool_read_file(&run, &json!({"path": ok_file.to_string_lossy()}))?;
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["content"], "line1\nline2");
+    assert!(tool_read_file(&run, &json!({"path": secret.to_string_lossy()})).is_err());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

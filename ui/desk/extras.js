@@ -21,7 +21,7 @@ function editModel7(i){
  const engines=(hw.engines||[]).filter(e=>e.kind===m.kind)
  const ids=new Set([...(m.engineIds||[]),...(m.engineId?[m.engineId]:[])])
  const enginePart=m.source==='http'?'<small>此模型是外部 HTTP 服务，由外部程序启动和管理，不需要选择引擎。</small>':`<label>默认引擎<select data-engineDefault><option value="">未选择（稍后设置）</option>${engines.map(e=>`<option value="${esc(e.id)}" ${m.engineId===e.id?'selected':''}>${esc(e.name)}${e.available?'':'（不可用）'}</option>`).join('')}</select></label><div>兼容引擎（可多选）<small>同一权重可选用多个兼容引擎；默认引擎决定下一次加载用什么程序。</small></div><div class="stack">${engines.map(e=>`<label class="row"><input type="checkbox" data-engine7="${esc(e.id)}" ${ids.has(e.id)?'checked':''}>${esc(e.name)}${e.available?'':'（不可用）'}</label>`).join('')||'<p class="muted">没有适用于此用途的引擎。请到 设置 → 引擎与路径 添加，或为模型选择兼容引擎。</p>'}</div><small>修改引擎只影响之后启动的加载实例；已加载的实例需要先卸载，已有会话仍绑定原模型 ID。</small>`
- window7('editInfo','编辑模型信息 · '+name(i),`<small>${esc(row[0])}　·　${row[4]?row[4].toFixed(2)+' GiB':'大小未知'}　·　${recent7(i)}</small>
+ window7('editInfo','编辑模型信息 · '+rawName(i),`<small>${esc(row[0])}　·　${row[4]?row[4].toFixed(2)+' GiB':'大小未知'}　·　${recent7(i)}</small>
  ${field('alias','显示名称',S.alias[i]||models[i][0])}
  <div>模型用途 <small>可多选</small></div>
  <div class="tog7">${types.map((t,n)=>`<label><input type="checkbox" data-kind7="${n}" ${models[i][2].includes(n)?'checked':''}>${t}</label>`).join('')}</div>

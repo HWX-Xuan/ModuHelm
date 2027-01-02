@@ -6,12 +6,12 @@
 
 <p align="center">
   模型、工具与 Agent，皆由你掌舵<br>
-  <strong>Windows x64 · v0.6.0 · MIT</strong>
+  <strong>Windows x64 · v0.6.1 · MIT</strong>
 </p>
 
 <p align="center">
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.6.0">下载</a> ·
+  <a href="https://github.com/HWX-Xuan/ModuHelm/releases">已发布版本</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="AGENT-API.md">外部 Agent</a> ·
   <a href="SDK/START-HERE.md">SDK</a> ·
@@ -30,18 +30,18 @@
 
 **长期目标是个人 AI 万象坞。** 从远古模型、研究组的专用模型到未来的新模态，都能找到合适的运行方式和界面。电脑、服务器、手机与平板可以各自部署、相互操控。当前发布版在 Windows 本机运行，尚未提供多设备管理和手机远控。
 
-## v0.6.0 使用提示
+## v0.6.1 重点更新与使用提示
 
-- **先核对来源，再授予权限。** 扩展中心分开展示下载摘要、包摘要、Ed25519 公钥指纹与执行授权。第一次固定公钥前，请通过其他可信渠道核对完整指纹。签名和更新见[离线发布指南](SDK/docs/PUBLISHING.md)。
-- **查看谁在执行。** 设置或 `Ctrl+P` →「打开宿主恢复」列出能力提供者、执行器、上下文引擎、调度策略和外壳。原生能力和外部 Harness 无沙箱，与本机用户同权限。外壳失效时可从托盘或 `--safe-mode --recovery` 进入独立页面。
-- **保留任务，按需附着桌面。** 先以 `--serve` 启动，再用相同目录与端口正常打开。独立桌面可断开，受管任务继续运行。上下文折叠与召回需按会话授权。能力工作台可检查参数来源、校对建议及模型产物。
+- **更稳的退出、强杀恢复与并发安全。** 修复驻留语音模型退出挂死与快照重入死锁；托盘或应用退出前若存在已加载模型、运行中任务或未落盘结果，会弹出全屏 T0 级退出确认弹窗并保障安全落盘；意外强杀重启后通过 `reviewRequired` 统一引导「已核实，归档并解锁」，支持失败聊天原地重试与分支冲突保护。
+- **三层加密官方认证与全栈加固。** 内置官方 Ed25519 公钥，在扩展中心与安全模式 `/recovery` 救生舱中以加密方式区分「宿主内置」「官方签名认证」「第三方」并拦截同形字仿冒；收紧默认 POST 管理授权矩阵、模型删除一次性票据、PNG 尺寸炸弹校验、`Host` 校验、`read_file` 句柄固定与 `pendingActivation` 进程内超时自动回滚。签名与发布见[离线发布指南](SDK/docs/PUBLISHING.md)。
+- **千条任务秒开与多显示器体验精修。** 作业与会话分页索引大幅降低长对话空闲内存与轮询流量；支持将会话、模型坞、扩展中心与设置移出为独立窗口并自动释放主屏空间、消除启动与开窗深灰闪屏；新增桌面 `Ctrl+V` 粘贴资源管理器文件、已送达插话固化为正式用户气泡、模型胶囊 Win11 加载/卸载细条，以及六套主题全链路视觉精修。详情见 [v0.6.1 更新日志](CHANGELOG-0.6.1.md)。
 
 ## 快速开始
 
-1. 从 [v0.6.0 发布页](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.6.0) 下载 Windows x64 ZIP 和配套 SHA-256 清单。用 PowerShell 计算文件摘要，与清单中的 ZIP 条目核对。
+1. 从 [已发布版本](https://github.com/HWX-Xuan/ModuHelm/releases) 选择实际可用的 Windows x64 ZIP 和配套 SHA-256 清单。本文对应 v0.6.1 源码，尚未提供该版本的包时可按下文从源码构建。用 PowerShell 计算文件摘要，与清单中的 ZIP 条目核对。
 
    ```powershell
-   Get-FileHash .\ModuHelm-0.6.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\ModuHelm-0.6.1-Windows-x64.zip -Algorithm SHA256
    ```
 
 2. 完整解压并打开 **ModuHelm.exe**。需要 WebView2 Runtime。日常桌面使用无需 Node.js。便携包未代码签名，不含模型权重、推理引擎或 FFmpeg。
@@ -75,7 +75,7 @@
 
 ## 为什么这样设计
 
-| 用户需要 | v0.6.0 的实现与边界 |
+| 用户需要 | v0.6.1 的实现与边界 |
 | --- | --- |
 | 让已有设备和模型继续发挥作用 | 模型、引擎、运行实例分开登记。可以直连已有服务，也可以按任务启动自研适配器。新类型的原生工作台仍需专门支持。 |
 | 在界面和自动化之间切换 | Rust Core 持有模型、作业、会话和运行记录。桌面结合事件与轮询显示变化。CLI 能提交作业，完整窗口布局仍由桌面管理。 |
@@ -84,7 +84,7 @@
 
 ### 界面一览
 
-| 扩展中心与多源添加插件 | 上下文洞察 v2.1.0 与应用挂件 |
+| 扩展中心与多源添加插件 | 上下文洞察 v2.1.1 与应用挂件 |
 | :---: | :---: |
 | ![添加插件](docs/screenshots/v0.5.0/plugin-market-and-add.png) | ![上下文洞察与挂件](docs/screenshots/v0.5.0/context-insights-and-widget.png) |
 
@@ -144,6 +144,8 @@ cargo build --release --locked --offline
 
 代码采用 [MIT 许可证](LICENSE)，便携包中的 `THIRD_PARTY.txt` 列出第三方依赖声明；另行安装的引擎、模型权重、插件与音频工具适用其各自许可。
 
-[v0.6.0 变更日志](CHANGELOG-0.6.0.md) · [v0.5.1 更新日志](CHANGELOG-0.5.1.md) · [v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
+[v0.6.1 更新日志](CHANGELOG-0.6.1.md) · [v0.6.0 变更日志](CHANGELOG-0.6.0.md) · [v0.5.1 更新日志](CHANGELOG-0.5.1.md) · [v0.5.0 更新日志](CHANGELOG-0.5.0.md) · [完整产品愿景](docs/VISION.md)
 
 <sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，3-4个GPT Plus周额度，60% Google AI Pro周额度。希望你能喜欢！长期目标是跨平台！</sub>
+
+<sub>由极其猫🐱Gemini Neon、龙娘🐲GPT 6.3 Astra、大肥鱼🐳Deepseek v4.1 flash 1214和能工智人强强联手（人除外），目前花费了10亿鲸元token，4-5个GPT Plus周额度，1.5个 Google AI Pro周额度。希望你能喜欢！</sub>

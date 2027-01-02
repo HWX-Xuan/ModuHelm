@@ -14,22 +14,49 @@ function scheduleFtsSearch(k){
  },180)
 }
 async function jumpToFtsHit(raw,k){
- const [sid,branchId,nodeId]=String(raw||'').split('|')
+ const [sid,branchId,nodeId,role]=String(raw||'').split('|')
  if(!sid)return
- go(sid,k,'auto')
  try{
-  const t=treeMap.get(sid)
-  const target=branchId||nodeId
+  if(!entry(sid)||!treeMap.has(sid))await refreshTrees()
+  if(entry(sid))go(sid,k,'auto')
+  const target=nodeId||branchId
+  let t=treeMap.get(sid)
   if(target&&(!t?.path?.some(n=>n.id===target||n.id===nodeId))){
    const r=entry(sid),model=r?services[r.model]:null
-   const out=await api('conversations',{action:'switch',session:sid,node:target,expected:t?.tip||'',title:r?.title||'',options:r?{...conversationOptions(r),model:model?.id}:undefined})
+   const switchOnce=async exp=>api('conversations',{action:'switch',session:sid,node:target,expected:exp,title:r?.title||'',options:r?{...conversationOptions(r),model:model?.id}:undefined})
+   let out
+   try{
+    out=await switchOnce(t?.tip??'')
+   }catch(e){
+    if(e?.status===409&&e?.code==='CONVERSATION_CHANGED'){
+     await refreshTrees()
+     t=treeMap.get(sid)
+     out=await switchOnce(t?.tip??'')
+    }else throw e
+   }
    invalidateTrees();applyTree(out);reconcile(jobs);render()
   }
   setTimeout(()=>{
    const host=refs[sid]
-   const el=nodeId&&host?.querySelector(`[data-node="${CSS.escape(nodeId)}"]`)
-   el?.scrollIntoView({block:'center',behavior:'smooth'})
-  },60)
+   if(!host||!target)return
+   const selNode=CSS.escape(nodeId||target)
+   const bar=host.querySelector(`.turnBar[data-node="${selNode}"]`)||host.querySelector(`[data-node="${selNode}"]`)
+   const replyBar=host.querySelector(`.replyBar[data-node="${selNode}"]`)
+   let focusEl=bar
+   if(role==='assistant'){
+    focusEl=replyBar?.closest?.('article.response')||bar?.nextElementSibling?.closest?.('article.response')||replyBar||bar
+   }else if(role==='user'){
+    focusEl=(bar?.previousElementSibling?.classList?.contains('user')?bar.previousElementSibling:null)||bar
+   }else{
+    focusEl=(bar?.previousElementSibling?.classList?.contains('user')?bar.previousElementSibling:null)||bar
+   }
+   if(!focusEl)return
+   const sc=host.querySelector('.scroll')
+   if(sc)sc.followLatest=false
+   focusEl.scrollIntoView({block:'center',behavior:'smooth'})
+   focusEl.classList.remove('ftsLocate');void focusEl.offsetWidth;focusEl.classList.add('ftsLocate')
+   setTimeout(()=>focusEl.classList.remove('ftsLocate'),2000)
+  },80)
  }catch(e){reportError(e)}
 }
 function binding(k,hist=false){
@@ -56,8 +83,8 @@ function sidebar(){
 function records(k){
 const all=sortedRows(k,S.history.flat()).filter(r=>(!S.filters[k]||S.filters[k]===modeOf(r)+1)&&(r.title+name(r.model)).toLowerCase().includes((queries[k]||'').toLowerCase()))
 const show=r=>{let open=dock.getPanel(r.id),run=tasks.some(t=>t.row===r.id),queued=wait.some(d=>d.source?.id===r.id)
-const meta=treeMap.get(r.id)||{}
-return `<div class="record ${meta.pinnedAt?"pinned":""} ${isUnread(meta)?"unread":""} ${open?'opened':''} ${r.id===focusId?'current':''}" draggable="true" data-id="${r.id}"><button data-a="record:${r.id}" title="${types[modeOf(r)]} · ${name(r.model)} · ${open?'定位到已打开的会话':'打开会话'}"><span class="${live[r.model]?'lit':''}">${I(mi[modeOf(r)])}</span><span class="ellipsis">${esc(r.title)}<small class="recDetail">${types[modeOf(r)]} · ${name(r.model)}${r.draft?" · 草稿":""}</small></span>${run||queued?'<i class="run" title="'+(run?'任务运行中':'等待资源')+'"></i>':''}</button>${ico('rowmenu:'+r.id,'Ellipsis','更多')}${ico('meta:'+(meta.archivedAt?'restore':'archive')+'|'+r.id,meta.archivedAt?'ArchiveRestore':'Archive',meta.archivedAt?'恢复':'归档')}${ico('meta:'+(meta.pinnedAt?'unpin':'pin')+'|'+r.id,'Pin',meta.pinnedAt?'取消置顶':'置顶')}</div>`}
+const meta=treeMap.get(r.id)||{},reviewCount=Array.isArray(meta.reviewRequired)?meta.reviewRequired.length:0
+return `<div class="record ${meta.pinnedAt?"pinned":""} ${isUnread(meta)?"unread":""} ${reviewCount?"reviewLock":""} ${open?'opened':''} ${r.id===focusId?'current':''}" draggable="true" data-id="${r.id}"><button data-a="record:${r.id}" title="${types[modeOf(r)]} · ${name(r.model)} · ${reviewCount?'存在 '+reviewCount+' 项待核实记录 · ':''}${open?'定位到已打开的会话':'打开会话'}"><span class="${live[r.model]?'lit':''}">${I(mi[modeOf(r)])}</span><span class="ellipsis">${esc(r.title)}<small class="recDetail">${types[modeOf(r)]} · ${name(r.model)}${reviewCount?' · 待核实('+reviewCount+')':''}${r.draft?" · 草稿":""}</small></span>${run||queued?'<i class="run" title="'+(run?'任务运行中':'等待资源')+'"></i>':''}</button>${ico('rowmenu:'+r.id,'Ellipsis','更多')}${ico('meta:'+(meta.archivedAt?'restore':'archive')+'|'+r.id,meta.archivedAt?'ArchiveRestore':'Archive',meta.archivedAt?'恢复':'归档')}${ico('meta:'+(meta.pinnedAt?'unpin':'pin')+'|'+r.id,'Pin',meta.pinnedAt?'取消置顶':'置顶')}</div>`}
 const part=(label,rows)=>rows.length?`<div class="eyebrow">${label}　${rows.length}</div>${rows.map(show).join('')}`:''
 const qTrim=String(queries[k]||'').trim()
 const fts=qTrim&&ftsCache[k]?.q===qTrim?ftsCache[k].results:[]
@@ -65,12 +92,17 @@ const ftsHTML=fts.length?`<div class="eyebrow">全文命中 (FTS5)　${fts.lengt
  const row=entry(h.sessionId)
  const title=row?.title||'历史会话'
  const roleLabel=h.role==='user'?'提问':'回复'
- return `<button type="button" class="ftsHit" data-a="ftsJump:${esc(h.sessionId)}|${esc(h.branchId||'')}|${esc(h.nodeId||'')}" title="定位到此会话分支"><div class="ftsHitHead"><b>${esc(title)}</b><span class="chip">${roleLabel}</span></div><div class="ftsHitSnip">${esc(h.snippet||'')}</div></button>`
+ return `<button type="button" class="ftsHit" data-a="ftsJump:${esc(h.sessionId)}|${esc(h.branchId||'')}|${esc(h.nodeId||'')}|${esc(h.role||'')}" title="定位到此会话分支"><div class="ftsHitHead"><b>${esc(title)}</b><span class="chip">${roleLabel}</span></div><div class="ftsHitSnip">${esc(h.snippet||'')}</div></button>`
 }).join('')}</div>`:''
 refs[k].querySelector('.records').innerHTML=(part('已置顶',all.filter(r=>treeMap.get(r.id)?.pinnedAt))+part('已打开',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&dock.getPanel(r.id)))+part('会话记录',all.filter(r=>!treeMap.get(r.id)?.pinnedAt&&!dock.getPanel(r.id)))+ftsHTML)||'<p class="muted">未找到会话</p>'
 }
 function go(id,k,how='auto',target){
 markOpened(id)
+if(nativeOut.has(id)){
+ close()
+ api('window',{action:'focusChild',label:nativeOut.get(id).label}).catch(()=>{})
+ return
+}
 const r=entry(id),p=dock.getPanel(id),old=target||dock.getPanel(S.bindings[k])||dock.getPanel(focusId)
 close()
 if(p){p.api.setActive();focusPanel(id);detached.get(id)?.w.focus();return}

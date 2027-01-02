@@ -24,6 +24,7 @@ pub struct Instance {
 #[derive(Default)]
 pub struct Registry {
     pub instances: Mutex<HashMap<String, Instance>>,
+    plugin_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub safe: bool,
     pub stats_cache: Mutex<(u64, HashMap<String, Value>)>,
     pub downloads: Mutex<HashMap<String, remote::Preview>>,
@@ -32,6 +33,7 @@ pub struct Registry {
     pub appearance: Mutex<Value>,
     watching: Mutex<HashMap<String, (String, String)>>,
     wake: tokio::sync::Notify,
+    pub activation_wake: tokio::sync::Notify,
     pub proposals: Mutex<HashMap<String, Value>>,
     pub logs: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
 }
@@ -41,6 +43,14 @@ impl Registry {
             safe: std::env::args().any(|x| x == "--safe-mode"),
             ..Default::default()
         }
+    }
+
+    pub(crate) fn lock_plugin(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.plugin_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks
+            .entry(id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 }
 pub(super) fn track(a: &App, p: &Value) {
@@ -64,18 +74,21 @@ pub fn init(a: &App) -> Result<()> {
             let b = package::template(id, title);
             let mut p = record(b, source, None)?;
             p["enabled"] = json!(source == "builtin");
-            a.save("plugins", &p)?;
+            persist(a, &mut p)?;
         }
     }
     for mut p in a.list("plugins")? {
+        if !p["epoch"].is_string() || !p["revision"].is_string() {
+            persist(a, &mut p)?;
+        }
         if migrate_digest(&mut p)? {
-            a.save("plugins", &p)?
+            persist(a, &mut p)?;
         }
         // A single SQLite row contains both versions. Never run an unacknowledged candidate on restart.
         if p["pendingActivation"] == true {
             p = updates::rollback(&p)?;
             p["updateState"] = json!("recovered");
-            a.save("plugins", &p)?;
+            persist(a, &mut p)?;
         }
         if publisher::check_record(&p).is_err() {
             p["enabled"] = json!(false);
@@ -85,7 +98,7 @@ pub fn init(a: &App) -> Result<()> {
             p["grants"] = json!([]);
             p["workspaceGrants"] = Value::Null;
             p["updateState"] = json!("invalidSignature");
-            a.save("plugins", &p)?;
+            persist(a, &mut p)?;
         }
         track(a, &p);
     }
@@ -114,7 +127,7 @@ pub fn available(a: &App, p: &Value) -> bool {
     !a.plugins.safe && p["enabled"] == true && p["publisher"]["status"] != "invalid"
 }
 pub fn public(a: &App, p: &Value, instances: &HashMap<String, Instance>) -> Value {
-    json!({"publisher":p["publisher"],"publisherTrusted":publisher::pinned(p),"updateState":p["updateState"],"delivery":p["delivery"],"origin":updates::origin(p),"pendingActivation":p["pendingActivation"]==true,"id":p["id"],"manifest":p["manifest"],"source":p["source"],"digest":p["digest"],"trusted":access::trusted(p),"enabled":p["enabled"],"available":available(a,p),"active":instances.values().any(|i|i.plugin==p["id"]),"grants":p["grants"],"canRollback":p["previous"].is_object(),"failures":p["failures"]})
+    json!({"epoch":p["epoch"],"revision":p["revision"],"publisher":p["publisher"],"publisherTrusted":publisher::pinned(p),"identity":publisher::plugin_identity(p),"updateState":p["updateState"],"delivery":p["delivery"],"origin":updates::origin(p),"pendingActivation":p["pendingActivation"]==true,"id":p["id"],"manifest":p["manifest"],"source":p["source"],"digest":p["digest"],"trusted":access::trusted(p),"enabled":p["enabled"],"available":available(a,p),"active":instances.values().any(|i|i.plugin==p["id"]),"grants":p["grants"],"canRollback":p["previous"].is_object(),"failures":p["failures"]})
 }
 pub fn invalidate(a: &App, id: &str, map: &mut HashMap<String, Instance>) {
     a.plugins.stats_cache.lock().unwrap().1.clear();
@@ -134,6 +147,45 @@ pub fn invalidate(a: &App, id: &str, map: &mut HashMap<String, Instance>) {
     }
     viewer::surfaces::close(id);
 }
+// Security snapshots are stable across metadata saves. A revoked authority
+// cannot become valid again by re-enabling the same digest.
+fn rotate_epoch(old: &Value, next: &Value) -> bool {
+    !old["epoch"].is_string()
+        || ["digest", "store", "source", "enabled", "trust", "publisher"]
+            .iter()
+            .any(|key| old[*key] != next[*key])
+        || (old["publisherPin"].is_string() && old["publisherPin"] != next["publisherPin"])
+        || old["grants"].as_array().into_iter().flatten().any(|g| {
+            !next["grants"]
+                .as_array()
+                .is_some_and(|list| list.contains(g))
+        })
+        || old["workspaceGrants"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(dir, grants)| {
+                grants
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(scope, grant)| {
+                        grant.is_string() && !next["workspaceGrants"][dir][scope].is_string()
+                    })
+            })
+}
+pub(super) fn persist(a: &App, row: &mut Value) -> Result<bool> {
+    let old = a.get("plugins", s(row, "id"))?;
+    let rotate = rotate_epoch(&old, row);
+    row["epoch"] = if rotate {
+        json!(uid())
+    } else {
+        old["epoch"].clone()
+    };
+    row["revision"] = json!(uid());
+    a.save("plugins", row)?;
+    Ok(rotate)
+}
 pub(super) fn save(
     a: &App,
     p: &Value,
@@ -141,14 +193,18 @@ pub(super) fn save(
     map: &mut HashMap<String, Instance>,
 ) -> Result<Value> {
     let mut row = p.clone();
-    row["epoch"] = json!(uid());
-    a.save("plugins", &row)?;
+    let rotated = persist(a, &mut row)?;
     track(a, &row);
     let id = s(p, "id");
-    invalidate(a, id, map);
+    if rotated || matches!(action, "grant" | "workspace.grant") {
+        invalidate(a, id, map);
+    }
+    if row["pendingActivation"] == true {
+        a.plugins.activation_wake.notify_one();
+    }
     log(a, id, "info", action);
     a.events.plugin(id, action);
-    Ok(public(a, p, map))
+    Ok(public(a, &row, map))
 }
 pub fn manage(a: &App, r: &Value) -> Result<Value> {
     if matches!(
@@ -171,7 +227,6 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         drop(q);
         return manage(a, &request);
     }
-    let mut map = a.plugins.instances.lock().unwrap();
     let action = s(r, "action");
     let id = s(r, "id");
     if action == "appearance.set" {
@@ -194,6 +249,18 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             }
         }
         *a.plugins.appearance.lock().unwrap() = x.clone();
+        let bg = r["bg"].as_array().and_then(|arr| {
+            if arr.len() == 3 {
+                Some([
+                    arr[0].as_u64()? as u8,
+                    arr[1].as_u64()? as u8,
+                    arr[2].as_u64()? as u8,
+                ])
+            } else {
+                None
+            }
+        });
+        let _ = viewer::save_theme_surface(&a.root, theme, bg);
         a.events.emit(
             "host.appearance.changed",
             "core",
@@ -207,12 +274,16 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         return slots::manage(a, r);
     }
     if action == "list" {
-        let rows = a
-            .list("plugins")?
-            .iter()
-            .map(|p| public(a, p, &map))
-            .collect::<Vec<_>>();
-        let legacy=runtime::adapters(a)?.iter().map(|v|json!({"id":v["id"],"name":v["name"],"version":v["version"],"resource":platform::reference("adapter",s(v,"id"))})).collect::<Vec<_>>();
+        let plugin_rows = a.list("plugins")?;
+        let adapters_list = runtime::adapters(a)?;
+        let rows = {
+            let map = a.plugins.instances.lock().unwrap();
+            plugin_rows
+                .iter()
+                .map(|p| public(a, p, &map))
+                .collect::<Vec<_>>()
+        };
+        let legacy=adapters_list.iter().map(|v|json!({"id":v["id"],"name":v["name"],"version":v["version"],"resource":platform::reference("adapter",s(v,"id"))})).collect::<Vec<_>>();
         return Ok(json!({"plugins":rows,"safeMode":a.plugins.safe,"adapters":legacy}));
     }
     if matches!(action, "preview" | "install" | "update" | "develop") {
@@ -234,19 +305,25 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         };
         let mut preview = package::preview(a, &b)?;
         if dev {
-            preview["origin"] = json!({"kind":"local-dev","url":r["directory"]})
+            preview["origin"] = json!({"kind":"local-dev","url":r["directory"]});
+            preview["identity"] = publisher::preview_identity(&preview["publisher"], true);
         }
         if !dev {
             preview["origin"] = json!({"kind":"local"})
         }
+        let official_signed = preview["identity"]["officialVerified"] == true;
         if action == "preview" {
             return Ok(preview);
         }
         ensure!(r["digest"] == preview["digest"], "请确认预览摘要");
-        let target = s(&b["manifest"], "id");
-        let prev = a.get("plugins", target)?;
+        publisher::check_reserved_plugin(&b["manifest"], official_signed)?;
+        let target = s(&b["manifest"], "id").to_owned();
+        let plock = a.plugins.lock_plugin(&target);
+        let _pguard = plock.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = a.get("plugins", &target)?;
         ensure!(
             !target.starts_with("mh-")
+                && !target.starts_with("official-")
                 && (if action == "update" {
                     prev["source"] == "thirdParty" && target == id && prev["digest"] != r["digest"]
                 } else {
@@ -269,43 +346,75 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             p["pin"] = json!(pin);
         }
         security::private_dir(&a.root.join("plugin-data").join(s(&p, "store")))?;
+        let mut map = a.plugins.instances.lock().unwrap();
         return save(a, &p, action, &mut map);
     }
     ensure!(package::id_ok(id), "无效插件 id");
+    let mutates_plugin_row = matches!(
+        action,
+        "publisher.trust"
+            | "source.set"
+            | "activation.result"
+            | "enable"
+            | "disable"
+            | "workspace.grant"
+            | "workspace.revoke"
+            | "trust"
+            | "grant"
+            | "revoke"
+            | "rollback"
+            | "uninstall"
+    );
+    let _plock_arc;
+    let _pguard = if mutates_plugin_row {
+        _plock_arc = a.plugins.lock_plugin(id);
+        Some(_plock_arc.lock().unwrap_or_else(|e| e.into_inner()))
+    } else {
+        None
+    };
     let mut p = a.get("plugins", id)?;
     ensure!(p.is_object(), "未安装");
     if matches!(action, "enable" | "activate") && r.get("digest").is_some() {
         ensure!(p["digest"] == r["digest"], "插件摘要已变化，请重新审核");
     }
     if action.starts_with("panel.") {
+        let mut map = a.plugins.instances.lock().unwrap();
         return viewer::surfaces::panel(a, &p, r, &mut map);
     }
     match action {
         "env.get" => {
-            let i = map
-                .get(s(r, "instance"))
-                .filter(|i| i.plugin == id)
-                .context("失效实例")?;
-            let context = if i.session.is_empty() {
+            let inst = {
+                let map = a.plugins.instances.lock().unwrap();
+                map.get(s(r, "instance"))
+                    .filter(|i| i.plugin == id)
+                    .cloned()
+                    .context("失效实例")?
+            };
+            let context = if inst.session.is_empty() {
                 Value::Null
             } else {
-                statistics::get(a, i, &json!({"view":"session"}))?["data"].take()
+                statistics::get(a, &inst, &json!({"view":"session"}))?["data"].take()
             };
             return Ok(
                 json!({"type":"mh:host-env","appearance":*a.plugins.appearance.lock().unwrap(),"context":context}),
             );
         }
         "binding.set" => {
-            let i = if let Some(label) = r["label"].as_str() {
-                map.values_mut()
-                    .find(|i| i.label == label && i.surface == Surface::DetachedPanel)
-            } else {
-                map.get_mut(s(r, "instance"))
-            }
-            .context("失效实例")?;
-            ensure!(i.plugin == id && !i.fixed, "不能修改固定会话");
-            i.session = bridge::session(a, r, false)?;
-            if !i.window.is_empty() {
+            let session = bridge::session(a, r, false)?;
+            let emit_changed = {
+                let mut map = a.plugins.instances.lock().unwrap();
+                let i = if let Some(label) = r["label"].as_str() {
+                    map.values_mut()
+                        .find(|i| i.label == label && i.surface == Surface::DetachedPanel)
+                } else {
+                    map.get_mut(s(r, "instance"))
+                }
+                .context("失效实例")?;
+                ensure!(i.plugin == id && !i.fixed, "不能修改固定会话");
+                i.session = session;
+                !i.window.is_empty()
+            };
+            if emit_changed {
                 a.events.emit(
                     "plugin.binding.changed",
                     &platform::reference("plugin", id),
@@ -317,8 +426,11 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             return Ok(json!({"ok":true}));
         }
         "report" => {
-            let i = map.get(s(r, "instance")).context("失效实例")?;
-            ensure!(i.plugin == id && p["digest"] == i.digest, "实例不匹配");
+            {
+                let map = a.plugins.instances.lock().unwrap();
+                let i = map.get(s(r, "instance")).context("失效实例")?;
+                ensure!(i.plugin == id && p["digest"] == i.digest, "实例不匹配");
+            }
             log(a, id, s(r, "level"), s(r, "message"));
             return Ok(json!({"ok":true}));
         }
@@ -337,11 +449,17 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
         }
         "publisher.trust" => publisher::change(&mut p, r)?,
         "source.set" => updates::configure(&mut p, r)?,
-        "activation.result" => return updates::activation(a, &mut p, r, &mut map),
+        "activation.result" => {
+            let mut map = a.plugins.instances.lock().unwrap();
+            return updates::activation(a, &mut p, r, &mut map);
+        }
         "settings.get" | "settings.set" | "settings.reset" => {
             return settings::apply(a, &p, action, settings::slot(r)?, r)
         }
-        "get" => return Ok(public(a, &p, &map)),
+        "get" => {
+            let map = a.plugins.instances.lock().unwrap();
+            return Ok(public(a, &p, &map));
+        }
         "detail" => return package::detail(&p, s(r, "lang")),
         "enable" => {
             ensure!(!a.plugins.safe, "安全模式");
@@ -364,25 +482,114 @@ pub fn manage(a: &App, r: &Value) -> Result<Value> {
             a.remove("plugins", id)?;
             a.plugins.watching.lock().unwrap().remove(id);
             a.plugins.logs.lock().unwrap().remove(id);
-            invalidate(a, id, &mut map);
+            {
+                let mut map = a.plugins.instances.lock().unwrap();
+                invalidate(a, id, &mut map);
+            }
             a.events.plugin(id, action);
             return Ok(json!({"ok":true,"dataRetained":true}));
         }
         "activate" | "widget.open" | "widget.close" => {
-            let result = viewer::surfaces::activate(a, &p, r, &mut map);
-            if result.is_err()
-                && action == "activate"
-                && p["pendingActivation"] == true
-                && available(a, &p)
-            {
-                save(a, &updates::rollback(&p)?, "autoRollback", &mut map)?;
+            let result = {
+                let mut map = a.plugins.instances.lock().unwrap();
+                viewer::surfaces::activate(a, &p, r, &mut map)
+            };
+            if result.is_err() && action == "activate" {
+                let plock = a.plugins.lock_plugin(id);
+                let _pguard = plock.lock().unwrap_or_else(|e| e.into_inner());
+                let fresh = a.get("plugins", id)?;
+                if fresh["pendingActivation"] == true && available(a, &fresh) {
+                    let mut map = a.plugins.instances.lock().unwrap();
+                    save(a, &updates::rollback(&fresh)?, "autoRollback", &mut map)?;
+                }
             }
             return result;
         }
         _ => bail!("未知插件操作"),
     }
+    let mut map = a.plugins.instances.lock().unwrap();
     save(a, &p, action, &mut map)
 }
+pub async fn watch_pending_activations(a: App) {
+    let mut first_seen: HashMap<(String, String), u64> = HashMap::new();
+    loop {
+        if a.scheduler.closing.load(Ordering::Acquire) {
+            break;
+        }
+        let timeout_ms = updates::activation_timeout_ms();
+        let poll_ms = (timeout_ms / 4).clamp(50, 2000);
+        let app = a.clone();
+        first_seen = tokio::task::spawn_blocking(move || {
+            let Ok(rows) = app.list("plugins") else {
+                return first_seen;
+            };
+            let now_ms = now();
+            let mut live_keys = std::collections::HashSet::new();
+            for row in rows {
+                if row["pendingActivation"] != true {
+                    continue;
+                }
+                let id = s(&row, "id").to_owned();
+                let digest = s(&row, "digest").to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let key = (id.clone(), digest.clone());
+                live_keys.insert(key.clone());
+                let deadline = row["pendingActivationDeadline"]
+                    .as_u64()
+                    .unwrap_or_else(|| {
+                        let seen = *first_seen.entry(key.clone()).or_insert(now_ms);
+                        seen.saturating_add(timeout_ms)
+                    });
+                if now_ms < deadline {
+                    continue;
+                }
+                let plock = app.plugins.lock_plugin(&id);
+                let _pguard = plock.lock().unwrap_or_else(|e| e.into_inner());
+                let Ok(mut fresh) = app.get("plugins", &id) else {
+                    continue;
+                };
+                if fresh["pendingActivation"] != true || s(&fresh, "digest") != digest {
+                    continue;
+                }
+                let mut map = app.plugins.instances.lock().unwrap();
+                let rolled = if fresh["previous"].is_object() {
+                    updates::rollback(&fresh).ok()
+                } else {
+                    None
+                };
+                let next = match rolled {
+                    Some(prev) => prev,
+                    None => {
+                        fresh["enabled"] = json!(false);
+                        fresh["pendingActivation"] = json!(false);
+                        fresh["pendingActivationAt"] = Value::Null;
+                        fresh["pendingActivationDeadline"] = Value::Null;
+                        fresh["updateState"] = json!("activationTimeout");
+                        fresh["trust"] = Value::Null;
+                        fresh["grants"] = json!([]);
+                        fresh["workspaceGrants"] = Value::Null;
+                        fresh["epoch"] = json!(uid());
+                        fresh
+                    }
+                };
+                if save(&app, &next, "autoRollback", &mut map).is_ok() {
+                    log(&app, &id, "error", "插件激活超时，已自动回滚并清除授权");
+                }
+            }
+            first_seen.retain(|k, _| live_keys.contains(k));
+            first_seen
+        })
+        .await
+        .unwrap_or_default();
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(poll_ms)) => {}
+            _ = a.plugins.activation_wake.notified() => {}
+        }
+    }
+}
+
 pub async fn watch(a: App) {
     if a.plugins.safe {
         return;
@@ -604,4 +811,70 @@ fn legacy_digest() {
     assert!(migrate_digest(&mut p).unwrap() && access::trusted(&p) && p["digest"] == new);
     assert!(!migrate_digest(&mut p).unwrap());
     assert!(migrate_digest(&mut bad).unwrap() && !access::trusted(&bad) && bad["enabled"] == false);
+}
+
+#[test]
+fn n01_concurrent_revoke_and_trust_never_resurrects_grant() -> Result<()> {
+    struct TemporaryHome(PathBuf);
+    impl Drop for TemporaryHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TemporaryHome(std::env::temp_dir().join(format!("mh-n01-{}", uid())));
+    let app = Core::open(root.0.join("home"), "http://127.0.0.1:17846".into())?;
+    init(&app)?;
+    let mut bundle = package::template("race-plugin", "Race Plugin");
+    bundle["manifest"]["permissions"] = json!(["tools.execute", "data.read"]);
+    let preview = manage(&app, &json!({"action": "preview", "bundle": bundle}))?;
+    let digest = s(&preview, "digest").to_owned();
+    manage(
+        &app,
+        &json!({"action": "install", "bundle": bundle, "digest": digest}),
+    )?;
+
+    for _ in 0..40 {
+        manage(
+            &app,
+            &json!({"action": "trust", "id": "race-plugin", "trusted": true, "digest": digest}),
+        )?;
+        manage(
+            &app,
+            &json!({"action": "grant", "id": "race-plugin", "digest": digest, "permissions": ["tools.execute", "data.read"]}),
+        )?;
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let a1 = app.clone();
+        let b1 = barrier.clone();
+        let d1 = digest.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            manage(
+                &a1,
+                &json!({"action": "revoke", "id": "race-plugin", "digest": d1, "permissions": ["tools.execute"]}),
+            )
+            .unwrap();
+        });
+        let a2 = app.clone();
+        let b2 = barrier.clone();
+        let d2 = digest.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            manage(
+                &a2,
+                &json!({"action": "trust", "id": "race-plugin", "trusted": true, "digest": d2}),
+            )
+            .unwrap();
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let row = app.get("plugins", "race-plugin")?;
+        let grants = row["grants"].as_array().unwrap();
+        assert!(
+            !grants.contains(&json!("tools.execute")),
+            "revoked tools.execute was resurrected by concurrent trust: {row}"
+        );
+    }
+    Ok(())
 }

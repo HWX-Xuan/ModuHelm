@@ -29,9 +29,9 @@
 
 首次启动新版 Core 会迁移应用专用数据目录的 Windows 权限并轮换旧 Bearer。请只把独立应用数据目录传给 MODUHELM_HOME。切勿指定其他程序目录或项目根目录。受限终端以 Low IL 运行，外部工作区保留原有 Windows 权限，写入受阻后只能通过单次人工审批升级。普通文件读取及网络仍未全面隔离。
 
-创建或继续 Harness 运行、编辑队列、加载工具包、审批、保存权限和预设等写操作需要 Bearer 和 X-ModuHelm-Management 两个请求头。缺少管理授权返回 403 MANAGEMENT_REQUIRED。本机同用户可信客户端通过 Windows 命名管道 `\\.\pipe\ModuHelm-admin-<端口>` 读取 64 字节 ASCII 管理凭据，限本机 Medium 及以上的当前用户和 SYSTEM。它随 Core 重启失效，只能保存在内存中。可信桌面与部分 CLI 请求自动获取，独立浏览器通过带 Bearer 的链接访问时没有这项权限。不得将任何凭据放进模型上下文、命令行、日志或配置文件。该能力区分本机可信调用者和受限终端，不能证明操作必定由人发起。
+除数据面 POST 白名单（`/api/jobs`、`/api/jobs/{id}/cancel`、`/api/jobs/{id}/retry`、`/api/show`、`/api/params/resolve`、`/api/params/validate`、`/api/context/plan`、`/v1/chat/completions`）外，其余所有 `POST /api/*` 管理与配置写操作（包括 `exit`、`unload`、模型、引擎、适配器、实例、设置、提供者、插件、恢复、创建或继续 Harness 运行、编辑队列、加载工具包、审批、保存权限和预设等）均需要 Bearer 和 X-ModuHelm-Management 两个请求头。缺少管理授权返回 403 MANAGEMENT_REQUIRED。本机同用户可信客户端通过 Windows 命名管道 `\\.\pipe\ModuHelm-admin-<端口>` 读取 64 字节 ASCII 管理凭据，限本机 Medium 及以上的当前用户和 SYSTEM。它随 Core 重启失效，只能保存在内存中。可信桌面与具名 CLI/SDK 管理命令自动获取，独立浏览器通过带 Bearer 的链接访问时没有这项权限。不得将任何凭据放进模型上下文、命令行、日志或配置文件。该能力区分本机可信调用者和受限终端，不能证明操作必定由人发起。
 
-通用 `agent.cjs request` 只发送 Bearer。只有限定的具名动作从本机管道取管理头。管理身份不足返回 403。插件网页、模型不得接收任何凭据。
+通用 `agent.cjs request` 只发送 Bearer，严禁自动提权或在收到 `403 MANAGEMENT_REQUIRED` 后自动补头重放。只有限定的具名管理命令（如 `exit`、`unload`、`models`、`engines`、`settings`、`plugins`、`recovery`、`plugin_*`、`capability_*`、`workbench`、Harness 写操作及 `SDK/moduhelm.mjs` 管理子命令）从本机管道取管理头。管理身份不足返回 403。插件网页、模型不得接收任何凭据。
 
 ## 快速使用
 
@@ -80,6 +80,7 @@ node agent.cjs exit
 
 - `400 INVALID_REQUEST`：字段缺失、类型/取值错误、路径不存在、引擎与模型用途不匹配、引擎当前不可用等。`message` 就是可操作提示。
 - `401`：缺少或错误的 Bearer 令牌。
+- `403 MANAGEMENT_REQUIRED`：调用了需要本机管理授权的 POST 路由但未提供有效的 `X-ModuHelm-Management` 请求头（请使用桌面端或具名 CLI/SDK 管理命令）。
 - `404 NOT_FOUND`：不存在的路径。
 - `405 METHOD_NOT_ALLOWED`：路径存在但不支持该 HTTP 方法，`error.code` 为 `METHOD_NOT_ALLOWED`，例如 `GET /api/models`。不再是误导性的 `NOT_FOUND`。
 
@@ -158,7 +159,7 @@ node agent.cjs exit
 |---|---|---|---|
 | `GET /api/engines` | — | — | `{engines:[...],candidates:[{key,name,adapter,kind,exe?,path?,python?,available,source,registered}]}`。候选只读固定已知目录（LM Studio 的 llama.cpp 后端、旧语音环境的三个标准目录），不执行未知程序、不联网、不扫描整盘。候选从不自动登记为引擎或模型。移除引擎登记后，对应自动发现候选进入忽略台账并不再出现在 `candidates`；显式 `POST /api/engines` 保存该程序会清除忽略记录。 |
 | `POST /api/engines` | `name`（string，非空）、`adapter`（string） | `id`（更新已有引擎）、`exe`、`path`、`python`（string） | 新建/更新引擎；返回 `{engine,available,supported}`。`kind` 由适配器推导。未知适配器返回 `kind:"unknown"`、`supported:false`、`available:false`（仍返回 200 并保存基础信息）。常见错误：`name` 为空；`id` 不存在。显式保存/更新与已忽略自动候选匹配的引擎会清除该忽略记录（主动重新登记）。 |
-| `POST /api/engines/forget` | `id`（string） | — | 移除引擎登记：仍被模型引用时拒绝（400，提示数量/先改默认引擎）；被引用为默认 `engineId` 的模型会清空默认并从 `engineIds` 移除，引擎删除；返回 `{ok:true,modelsCleared}`。不删除任何程序或文件。若匹配自动发现的候选，同时写入引擎忽略台账（`POST /api/engines/discover` / `GET /api/engines` 不再列出该候选），直到用户显式重新登记。 |
+| `POST /api/engines/forget` | `id`（string） | — | 移除引擎登记：若有模型正以该引擎运行活跃任务、常驻进程或加载中的实例时拒绝（400，提示先停止任务并卸载模型）；否则将引用它为默认 `engineId` 的模型清空默认并从 `engineIds` 移除，删除引擎登记；返回 `{ok:true,modelsCleared}`。不删除任何程序或文件。若匹配自动发现的候选，同时写入引擎忽略台账（`POST /api/engines/discover` / `GET /api/engines` 不再列出该候选），直到用户显式重新登记。 |
 | `POST /api/engines/discover` | 无 | — | 重新扫描已知候选，返回 `{candidates:[...]}`（同 GET `candidates`）。 |
 
 创建/更新引擎示例：
@@ -403,7 +404,7 @@ Run states: `queued`, `running`, `waiting_resource`, `waiting_approval`, `cancel
 
 ### Presets, tools, config, memory
 
-- `GET /api/harness/tools` returns OpenAI-style tool definitions plus `builtins`. `GET /api/harness/presets` lists built-ins (`builtin-general`, `builtin-subtitle`, `builtin-survey`) and local presets. `POST /api/harness/presets` saves `{action:"save", id?, name, description, role, system, model, tools, permission}`, or deletes with `{action:"delete", id}` (built-in presets cannot be deleted). A preset's `tools` array is an upper bound; empty means no extra restriction beyond the run permission.
+- `GET /api/harness/tools` returns OpenAI-style tool definitions plus `builtins`. `GET /api/harness/presets` lists built-ins (`builtin-plugin-creator`, `builtin-general`, `builtin-subtitle`, `builtin-survey`) and local presets. `POST /api/harness/presets` saves `{action:"save", id?, name, description, role, system, model, tools, permission}`, or deletes with `{action:"delete", id}` (built-in presets cannot be deleted). A preset's `tools` array is an upper bound; empty means no extra restriction beyond the run permission.
 - `GET /api/harness/config?session=<id>` / `POST /api/harness/config` persists selected session mode/permission/grants used by the desktop UI. Grants are scoped and do not turn into global grants.
 - Memory: `GET /api/harness/memory` (optional `scope`/`owner` filters) lists `{id, scope, owner, text, enabled, source, updated}`; `POST /api/harness/memory` accepts `{action:"save", id?, scope:"session"|"directory"|"global", owner, text, enabled, source}` or `{action:"delete", id}`. `session` owner is the session id; `directory` owner must be an existing directory and is canonicalized; `global` ignores owner.
 - At run creation, only enabled memories matching the session (session scope), explicitly authorized canonical roots (directory scope), or global scope are injected once into that run's system messages with a non-instruction warning and bounded budget. Automatic memory capture is disabled; tool outputs are never written as memory implicitly. Deleted/disabled memories stop injecting in future runs; historical run messages remain historical evidence.

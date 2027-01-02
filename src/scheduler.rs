@@ -80,6 +80,17 @@ impl Scheduler {
     pub fn streaming(&self) -> bool {
         !self.streams.lock().unwrap().is_empty()
     }
+    pub fn stream_rows(&self) -> Vec<(String, usize)> {
+        let mut rows: Vec<(String, usize)> = self
+            .streams
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
     pub fn gate(&self, id: &str) -> Arc<AsyncMutex<()>> {
         self.gates
             .lock()
@@ -226,48 +237,114 @@ pub fn overview(a: &App) -> Result<Value> {
     let _registry = a.plugins.instances.lock().unwrap();
     let active = *a.scheduler.active.lock().unwrap();
     let current = decide(a, active);
-    Ok(
-        json!({"id":current["provider"],"fallback":current["fallbackReason"],"selected":a.get("settings","scheduler-policy")?["subject"]}),
-    )
+    let selected = a.get("settings", "scheduler-policy")?["subject"].clone();
+    let effective_id = s(&current, "provider");
+    let effective_identity = if effective_id == "official-scheduler" {
+        publisher::builtin_identity()
+    } else {
+        a.get("plugins", effective_id)
+            .ok()
+            .filter(Value::is_object)
+            .map(|p| publisher::plugin_identity(&p))
+            .unwrap_or_else(|| publisher::native_identity(false))
+    };
+    let selected_identity = if selected.is_object() {
+        a.get("plugins", s(&selected, "id"))
+            .ok()
+            .filter(Value::is_object)
+            .map(|p| publisher::plugin_identity(&p))
+            .unwrap_or_else(|| publisher::native_identity(false))
+    } else {
+        publisher::builtin_identity()
+    };
+    Ok(json!({
+        "id": current["provider"],
+        "fallback": current["fallbackReason"],
+        "selected": selected,
+        "selectedIdentity": selected_identity,
+        "effective": {
+            "id": effective_id,
+            "official": effective_id == "official-scheduler",
+            "identity": effective_identity
+        },
+        "identity": effective_identity
+    }))
 }
-fn decide(a: &App, active: usize) -> Value {
+struct PolicySnapshot {
+    ram: Option<u64>,
+    requested: Option<Value>,
+    spec: Option<Value>,
+    fallback: Option<String>,
+}
+fn snapshot_policy(a: &App) -> PolicySnapshot {
     let ram = free_ram(a);
-    let view = json!({"active":active,"freeRamMiB":ram});
-    let mut d = json!({"view":view,"provider":"official-scheduler","limit":HOST_LIMIT});
-    let policy = (|| -> Result<()> {
+    let mut requested = None;
+    let mut spec = None;
+    let mut fallback = None;
+    let res = (|| -> Result<()> {
         let row = a.get("settings", "scheduler-policy")?;
         if row.is_null() {
             return Ok(());
         }
         let snap = &row["subject"];
-        d["requested"] = snap["id"].clone();
+        requested = Some(snap["id"].clone());
         let p = a.get("plugins", s(snap, "id"))?;
         ensure!(
             services::matches(&p, snap) && plugins::available(a, &p) && access::trusted(&p),
             "provider_unavailable"
         );
-        let plan = propose(&row["spec"], &view)?;
-        let low = plan["parallelRamMiB"]
-            .as_u64()
-            .is_some_and(|floor| floor > 0 && ram.is_none_or(|n| n < floor));
-        d["limit"] = if low {
-            json!(1)
-        } else {
-            plan["concurrency"].clone()
-        };
-        d["plan"] = plan;
-        d["provider"] = snap["id"].clone();
+        spec = Some(row["spec"].clone());
         Ok(())
     })();
-    if let Err(e) = policy {
-        d["fallbackReason"] = json!(e.to_string())
+    if let Err(e) = res {
+        fallback = Some(e.to_string());
+    }
+    PolicySnapshot {
+        ram,
+        requested,
+        spec,
+        fallback,
+    }
+}
+fn evaluate(snap: &PolicySnapshot, active: usize) -> Value {
+    let view = json!({"active":active,"freeRamMiB":snap.ram});
+    let mut d = json!({"view":view,"provider":"official-scheduler","limit":HOST_LIMIT});
+    if let Some(ref req) = snap.requested {
+        d["requested"] = req.clone();
+    }
+    if let Some(ref reason) = snap.fallback {
+        d["fallbackReason"] = json!(reason);
+    } else if let Some(ref spec) = snap.spec {
+        match propose(spec, &view) {
+            Ok(plan) => {
+                let low = plan["parallelRamMiB"]
+                    .as_u64()
+                    .is_some_and(|floor| floor > 0 && snap.ram.is_none_or(|n| n < floor));
+                d["limit"] = if low {
+                    json!(1)
+                } else {
+                    plan["concurrency"].clone()
+                };
+                d["plan"] = plan;
+                if let Some(ref req) = snap.requested {
+                    d["provider"] = req.clone();
+                }
+            }
+            Err(e) => {
+                d["fallbackReason"] = json!(e.to_string());
+            }
+        }
     }
     // Unknown or critically low host memory cannot enable parallel execution.
-    if ram.is_none_or(|n| n < 512) {
+    if snap.ram.is_none_or(|n| n < 512) {
         d["limit"] = json!(1);
-        d["memoryGuard"] = json!(true)
+        d["memoryGuard"] = json!(true);
     }
     d
+}
+fn decide(a: &App, active: usize) -> Value {
+    let snap = snapshot_policy(a);
+    evaluate(&snap, active)
 }
 
 pub struct Permit(App);
@@ -277,11 +354,18 @@ impl Drop for Permit {
     }
 }
 pub async fn admit(a: &App, j: &mut Value) -> Result<Permit> {
+    let job_id = s(j, "id").to_owned();
+    let cancel_handles = a.live.job_cancel_handles(&job_id);
     let mut waiting = false;
     loop {
+        if a.live.is_job_cancelled(&job_id) || a.get("cancel", &job_id)?.is_object() {
+            bail!("CANCELLED");
+        }
+        // Snapshot policy and memory outside the active-count critical section.
+        let snap = snapshot_policy(a);
         let (decision, permit) = {
             let mut n = a.scheduler.active.lock().unwrap();
-            let d = decide(a, *n);
+            let d = evaluate(&snap, *n);
             let permit = if *n < d["limit"].as_u64().unwrap_or(1) as usize {
                 *n += 1;
                 Some(Permit(a.clone()))
@@ -291,9 +375,13 @@ pub async fn admit(a: &App, j: &mut Value) -> Result<Permit> {
             (d, permit)
         };
         if let Some(permit) = permit {
-            ensure!(!a.get("cancel", s(j, "id"))?.is_object(), "CANCELLED");
+            ensure!(
+                !a.live.is_job_cancelled(&job_id) && !a.get("cancel", &job_id)?.is_object(),
+                "CANCELLED"
+            );
             j["scheduling"] = decision;
             j["state"] = json!("queued");
+            a.live.update_job_state(&job_id, "queued");
             return Ok(permit);
         }
         if !waiting {
@@ -302,7 +390,14 @@ pub async fn admit(a: &App, j: &mut Value) -> Result<Permit> {
             a.save("jobs", j)?;
             waiting = true;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some((ref flag, ref notify)) = cancel_handles {
+            if flag.load(Ordering::Acquire) {
+                bail!("CANCELLED");
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(100), notify.notified()).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 

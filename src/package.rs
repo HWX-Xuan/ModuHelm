@@ -443,7 +443,9 @@ pub fn preview(a: &App, b: &Value) -> Result<Value> {
     let digest = validate(b)?;
     let m = &b["manifest"];
     let old = a.get("plugins", s(m, "id"))?;
-    updates::prepare(b, &old, digest)
+    let mut out = updates::prepare(b, &old, digest)?;
+    out["identity"] = publisher::preview_identity(&out["publisher"], false);
+    Ok(out)
 }
 #[test]
 fn strict_envelope() {
@@ -483,7 +485,7 @@ pub fn detail(p: &Value, lang: &str) -> Result<Value> {
         }
     }
     if files[&file].is_null() {
-        return Ok(json!({"markdown":"","path":null}));
+        return Ok(json!({"markdown":"","path":null,"identity":publisher::plugin_identity(p)}));
     }
     let md = String::from_utf8(decode(&files[&file])?)?.replace("\r\n", "\n");
     let md = md.trim_start_matches('\u{feff}');
@@ -492,7 +494,9 @@ pub fn detail(p: &Value, lang: &str) -> Result<Value> {
         .and_then(|s| s.split_once("\n---\n"))
         .map(|x| x.1)
         .unwrap_or(md);
-    Ok(json!({"path":file,"markdown":body,"digest":p["digest"]}))
+    Ok(
+        json!({"path":file,"markdown":body,"digest":p["digest"],"identity":publisher::plugin_identity(p)}),
+    )
 }
 pub fn asset(p: &Value, raw: &str, image: bool) -> Result<Response> {
     let mut bytes = vec![];

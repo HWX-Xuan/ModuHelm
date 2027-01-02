@@ -17,7 +17,9 @@ async function bootDailyShell(){
   const {dispose}=attachSandboxedFrame(node('dock'),activation,'dock',selected)
   const check=async()=>{
    const next=await status().catch(()=>null)
-   if(next&&(!next.active||next.selected.epoch!==selected.epoch)){
+   const nextSel=next?.selected
+   const identityChanged=!nextSel||nextSel.id!==selected.id||(selected.digest&&nextSel.digest&&nextSel.digest!==selected.digest)||nextSel.epoch!==selected.epoch
+   if(next&&(!next.active||identityChanged)){
     dispose()
     location.reload()
    }else setTimeout(check,1800)

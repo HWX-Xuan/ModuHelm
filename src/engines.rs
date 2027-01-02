@@ -39,7 +39,7 @@ pub fn engine_ok(e: &Value) -> bool {
         "openai-http" => true,
         "declarative" => e["manifest"]["command"]
             .as_array()
-            .is_some_and(|c| !c.is_empty() && c[0].is_string()),
+            .is_some_and(|c| !c.is_empty() && c.iter().all(Value::is_string)),
         _ => false,
     }
 }
@@ -167,6 +167,7 @@ pub async fn remote_probe(a: &App, m: &Value) -> Value {
 pub fn remote_status_label(status: &str) -> &'static str {
     match status {
         "match" => "外部服务 · 已列出模型（加载状态由外部程序管理）",
+        "probing" => "外部服务 · 探测中",
         "unreachable" => "外部服务不可达",
         "http-error" => "外部服务可达但返回错误",
         "invalid-response" => "外部服务响应无效",
@@ -246,9 +247,10 @@ fn load_options(req: &Value) -> Value {
     out
 }
 fn log_tail(p: &Path) -> String {
-    fs::read_to_string(p)
+    routes::read_log_tail(p, 4000)
         .ok()
-        .map(|s| {
+        .filter(|(exists, _, _)| *exists)
+        .map(|(_, _, s)| {
             let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
             let start = lines.len().saturating_sub(3);
             lines[start..].join(" | ").chars().take(260).collect()
@@ -697,6 +699,7 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
         "contextPreview",
         "internal",
         "agentRun",
+        "ownerSession",
         "policy",
         "session",
         "ctx",
@@ -930,8 +933,11 @@ async fn chat(a: &App, m: &Value, j: &mut Value) -> Result<Value> {
                 .or(count);
             final_reason = combined_reason;
             let initial = !j["partial"].is_object();
-            j["partial"] = json!({"text":text,"reasoning":final_reason,"reasoningStarted":started,"reasoningEnded":ended,"reasoningMs":started.zip(ended).map(|(a,b)|b-a)});
-            if initial || freeze || last.elapsed().as_millis() >= 45 {
+            let part = json!({"text":text,"reasoning":final_reason,"reasoningStarted":started,"reasoningEnded":ended,"reasoningMs":started.zip(ended).map(|(a,b)|b-a)});
+            a.live
+                .update_job_partial(s(j, "id"), conversations::attempt(j), part.clone());
+            j["partial"] = part;
+            if initial || freeze || last.elapsed() >= Duration::from_millis(1000) {
                 a.save("jobs", j)?;
                 last = Instant::now()
             }
@@ -1120,11 +1126,7 @@ async fn media(a: &App, j: &mut Value) -> Result<Value> {
     fs::write(dir.join("progress.json"), b"null")?;
     if matches!(kind_name.as_str(), "synth" | "design" | "asr") {
         if let (Some(m), true) = (&voice_model, voice::supported(&voice_adapter)) {
-            let timeout_s = input["timeout_s"]
-                .as_f64()
-                .or_else(|| c["voiceTimeoutSeconds"].as_f64())
-                .unwrap_or(120.0)
-                .max(0.05);
+            let timeout_s = voice::timeout_seconds(&input, &c);
             j["progress"] = json!({"stage":"载入语音模型","ready":false});
             a.save("jobs", j)?;
             let mut rx = voice::spawn_request(
@@ -1140,6 +1142,7 @@ async fn media(a: &App, j: &mut Value) -> Result<Value> {
                 false,
                 None,
             )?;
+            let mut last_progress_save = Instant::now();
             loop {
                 tokio::select! {
                     r = &mut rx => {
@@ -1156,8 +1159,13 @@ async fn media(a: &App, j: &mut Value) -> Result<Value> {
                     _ = sleep(Duration::from_millis(250)) => {
                         let p = read(dir.join("progress.json"));
                         if !p.is_null() && p != j["progress"] {
+                            let stage_changed = p["stage"] != j["progress"]["stage"] || p["ready"] != j["progress"]["ready"];
+                            a.live.update_job_progress(&id, conversations::attempt(j), p.clone());
                             j["progress"] = p;
-                            a.save("jobs", j)?;
+                            if stage_changed || last_progress_save.elapsed() >= Duration::from_millis(1000) {
+                                a.save("jobs", j)?;
+                                last_progress_save = Instant::now();
+                            }
                         }
                     }
                 }
@@ -1299,6 +1307,14 @@ fn voice_engine_context(
     Ok((adapter, kind.to_string(), root, py))
 }
 
+pub(super) fn check_voice_gpu(req: &Value) -> Result<()> {
+    ensure!(
+        req["gpu"].is_null() || req["gpu"].as_u64() == Some(0),
+        "当前内置语音引擎仅支持 GPU 0（cuda:0），请更换设备"
+    );
+    Ok(())
+}
+
 async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Result<Value> {
     let vk = if s(m0, "kind") == "asr" {
         "asr"
@@ -1307,13 +1323,10 @@ async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Resu
     } else {
         "synth"
     };
+    check_voice_gpu(req)?;
     let (adapter, _, root, py_path) = voice_engine_context(a, m0, vk)?;
     let c = a.config();
-    let timeout_s = req["timeout_s"]
-        .as_f64()
-        .or_else(|| c["voiceTimeoutSeconds"].as_f64())
-        .unwrap_or(120.0)
-        .max(0.05);
+    let timeout_s = voice::timeout_seconds(req, &c);
     let id = s(m0, "id").to_string();
     let gate = a.scheduler.gate(&id);
     loop {
@@ -1323,8 +1336,7 @@ async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Resu
         let gpu = req["gpu"].as_u64().unwrap_or(0);
         let full = m0["need"].as_u64().unwrap_or(0);
         let full_ram = m0["needRam"].as_u64().unwrap_or(0);
-        let mut claim = None;
-        let diag = if reusable {
+        if reusable {
             let d = voice_diag(
                 a,
                 "reuse",
@@ -1360,10 +1372,8 @@ async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Resu
                 }
                 Err(e) => return Err(e),
             }
-        } else {
-            Value::Null
-        };
-        let _ = diag;
+        }
+        let claim;
         let admission = a.scheduler.admission.lock().await;
         if full > 0 {
             refresh_gpu(a).await;
@@ -1423,7 +1433,7 @@ async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Resu
                 continue;
             }
             Ok(Some(c)) => {
-                claim = Some(c);
+                claim = c;
             }
         }
         let d = voice_diag(
@@ -1448,7 +1458,7 @@ async fn run_voice_load(a: &App, j: &mut Value, m0: &Value, req: &Value) -> Resu
         drop(admission);
         let out = voice::ensure_ready(a, m0, vk, &adapter, &root, &py_path, timeout_s, true, true)
             .await?;
-        drop(claim.take());
+        drop(claim);
         j["load_ms"] = json!(j["started"]
             .as_u64()
             .map(|t0| now().saturating_sub(t0))
@@ -1466,6 +1476,7 @@ async fn run_voice_task(
     req: &Value,
     kind: &str,
 ) -> Result<Value> {
+    check_voice_gpu(req)?;
     let (adapter, _, root, py_path) = voice_engine_context(a, m, kind)?;
     let c = a.config();
     let id = s(m, "id").to_string();
@@ -1484,8 +1495,8 @@ async fn run_voice_task(
             refresh_gpu(a).await;
         }
         let g = a.gpu.lock().unwrap().clone();
-        let mut claim = None;
-        let mut diag;
+        let mut claim;
+        let diag;
         if reusable {
             let mut mi = m.clone();
             mi["need"] = json!(inc);
@@ -1628,11 +1639,7 @@ async fn run_voice_task(
         a.save("recent", &json!({"id":id,"at":now()}))?;
         a.save("jobs", j)?;
         drop(admission);
-        let timeout_s = req["timeout_s"]
-            .as_f64()
-            .or_else(|| c["voiceTimeoutSeconds"].as_f64())
-            .unwrap_or(120.0)
-            .max(0.05);
+        let timeout_s = voice::timeout_seconds(req, &c);
         match voice::ensure_ready(
             a, m, kind, &adapter, &root, &py_path, timeout_s, false, !reusable,
         )
@@ -1662,8 +1669,57 @@ async fn run_voice_task(
     }
 }
 
+async fn pipe_bytes(
+    pipe: impl tokio::io::AsyncRead + Unpin,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    pipe.take(limit as u64 + 1).read_to_end(&mut buf).await?;
+    if buf.len() > limit {
+        return Err(std::io::Error::other("外部适配器输出超过上限"));
+    }
+    Ok(buf)
+}
+
+pub(super) async fn exec_io(
+    cmd: &mut tokio::process::Command,
+    payload: &[u8],
+    budget: Duration,
+) -> Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    let mut managed = Managed::start(cmd, Value::Null)?;
+    let child = &mut managed.child;
+    let mut input = child.stdin.take().context("stdin")?;
+    let stdout = child.stdout.take().context("stdout")?;
+    let stderr = child.stderr.take().context("stderr")?;
+    // Move stdin into the writer so readers waiting for EOF cannot deadlock it.
+    let write = async move {
+        input.write_all(payload).await?;
+        input.shutdown().await
+    };
+    let (_, stdout, stderr, status) = timeout(budget, async {
+        tokio::try_join!(
+            write,
+            pipe_bytes(stdout, 16 * 1024 * 1024),
+            pipe_bytes(stderr, 1024 * 1024),
+            child.wait()
+        )
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("外部适配器超过 {} 秒未返回", budget.as_secs()))??;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<Value> {
     let mut req = j["input"].clone();
+    if let Some(fields) = req.as_object_mut() {
+        fields.remove("ownerSession");
+    }
     let kind = s(&req, "kind").to_string();
     if kind == "chat" && req["context"]["messages"].is_array() {
         context_engine::verify(a, j)?;
@@ -1678,10 +1734,11 @@ async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<
     }
     let mf = &eng["manifest"];
     let cmdv = mf["command"].as_array().context("外部适配器缺少 command")?;
-    let exe = cmdv
-        .first()
-        .and_then(Value::as_str)
-        .context("command[0] 必须是可执行程序")?;
+    ensure!(
+        !cmdv.is_empty() && cmdv.iter().all(Value::is_string),
+        "外部适配器 command 必须是非空字符串数组"
+    );
+    let exe = cmdv[0].as_str().context("command[0] 必须是可执行程序")?;
     let id = s(m, "id");
     let sub = |x: &str| {
         x.replace("{model}", s(m, "path"))
@@ -1690,8 +1747,8 @@ async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<
             .replace("{port}", "0")
     };
     let mut cmd = command(&sub(exe));
-    for arg in cmdv.iter().skip(1).filter_map(Value::as_str) {
-        cmd.arg(sub(arg));
+    for arg in cmdv.iter().skip(1) {
+        cmd.arg(sub(arg.as_str().unwrap()));
     }
     if let Some(dir) = mf["cwd"].as_str().filter(|x| !x.is_empty()) {
         cmd.current_dir(dir);
@@ -1711,18 +1768,13 @@ async fn exec_adapter(a: &App, j: &mut Value, m: &Value, eng: &Value) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let payload = json!({"request":req,"kind":kind,"model":m,"engine":{"id":s(eng,"id"),"name":s(eng,"name")},"modelId":id,"engineId":s(eng,"id")});
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("无法启动外部适配器：{}", sub(exe)))?;
-    use tokio::io::AsyncWriteExt;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(payload.to_string().as_bytes()).await?;
-        input.shutdown().await.ok();
-    }
-    let secs = mf["timeout_s"].as_u64().unwrap_or(600);
-    let out = timeout(Duration::from_secs(secs), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow::anyhow!("外部适配器超过 {secs} 秒未返回"))??;
+    let secs = mf["timeout_s"].as_u64().unwrap_or(600).clamp(1, 3600);
+    let out = exec_io(
+        &mut cmd,
+        &serde_json::to_vec(&payload)?,
+        Duration::from_secs(secs),
+    )
+    .await?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
@@ -2086,7 +2138,7 @@ pub fn submit(a: App, req: Value, retry: Option<String>) -> Result<Value> {
 pub(crate) fn submit_summary(a: App, req: Value, retry: Option<String>) -> Result<Value> {
     submit_for(a, req, retry, context::Purpose::Summary)
 }
-fn configure(a: &App, req: &mut Value) -> Result<Value> {
+pub(crate) fn configure(a: &App, req: &mut Value) -> Result<Value> {
     let Some(mut layers) = req
         .as_object_mut()
         .and_then(|m| m.remove("parameterLayers"))
@@ -2109,6 +2161,7 @@ fn configure(a: &App, req: &mut Value) -> Result<Value> {
                     | "internal"
                     | "session"
                     | "agentRun"
+                    | "ownerSession"
                     | "messages"
                     | "text"
                     | "voice"
@@ -2152,6 +2205,7 @@ fn configure(a: &App, req: &mut Value) -> Result<Value> {
                         | "session"
                         | "internal"
                         | "agentRun"
+                        | "ownerSession"
                         | "file"
                         | "messages"
                         | "context"
@@ -2168,10 +2222,9 @@ fn configure(a: &App, req: &mut Value) -> Result<Value> {
             );
         }
         match k.as_str() {
-            "context_limit" | "context_policy" | "reserve_output" => {
+            "context_limit" | "context_policy" | "reserve_output" | "image_max_side" => {
                 req["scopedContext"][&k] = v.clone()
             }
-            "image_max_side" => continue,
             "stop" if v.is_string() => {
                 req["stop"] = json!(s(d, "effective").lines().collect::<Vec<_>>())
             }
@@ -2193,19 +2246,39 @@ fn submit_for(
     purpose: context::Purpose,
 ) -> Result<Value> {
     ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
-    let id = retry.unwrap_or_else(uid);
+    let id = retry.clone().unwrap_or_else(uid);
+    ensure!(
+        !a.pending_jobs.lock().unwrap().contains_key(&id),
+        "作业终态待写入，请先恢复存储后重启"
+    );
     if let Some(obj) = req.as_object_mut() {
         obj.remove("contextPreview");
     }
-    if req["kind"] == "chat" && req["internal"] != true {
+    let old = if retry.is_some() {
+        Some(a.get("jobs", &id)?)
+    } else {
+        None
+    };
+    if let Some(j) = &old {
+        conversations::rebuild_retry(&a, j, &mut req)?;
+    } else if req["kind"] == "chat" && req["internal"] != true {
         conversations::rebuild(&a, &mut req, "chat")?;
     }
     let resolution = configure(&a, &mut req)?;
-    let plan = context::prepare_for(&a, &mut req, purpose);
+    // Commit generated summaries with the job. A lost tip/attempt race
+    // must leave neither an orphaned summary nor a cancelled marker change.
+    let mut staged = None;
+    let plan = context::prepare_for(&a, &mut req, purpose, &mut staged);
     if let Some(obj) = req.as_object_mut() {
         obj.remove("scopedContext");
     }
     let mut j = json!({"id":id,"input":req,"state":"queued","created":now()});
+    j["attempt"] = json!(match &old {
+        Some(row) => conversations::attempt(row)
+            .checked_add(1)
+            .context("尝试次数超限")?,
+        None => 1,
+    });
     if !resolution.is_null() {
         j["parameters"] = resolution;
     }
@@ -2215,18 +2288,25 @@ fn submit_for(
             j["state"] = json!("failed");
             j["error"] = json!({"code":plan["error"]["code"],"message":plan["error"]["message"],"retryable":false,"details":plan["error"]["details"],"hint":"保留草稿；可降低输出预留、管理历史或新建会话"});
             j["ended"] = json!(now());
-            a.remove("cancel", &id)?;
-            a.save("jobs", &j)?;
+            a.admit_job(&j, old.as_ref(), None)?;
             return Ok(j);
         }
     }
-    schedule(a, j)
+    schedule_attempt(a, j, old.as_ref(), staged.as_ref())
 }
 pub(crate) fn schedule(a: App, j: Value) -> Result<Value> {
+    schedule_attempt(a, j, None, None)
+}
+fn schedule_attempt(
+    a: App,
+    j: Value,
+    old: Option<&Value>,
+    staged: Option<&Value>,
+) -> Result<Value> {
     ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
     let id = s(&j, "id").to_owned();
-    a.remove("cancel", &id)?;
-    a.save("jobs", &j)?;
+    a.admit_job(&j, old, staged)?;
+    let cancel_handles = a.live.job_cancel_handles(&id);
     let mut copy = j.clone();
     tokio::spawn(async move {
         let result = tokio::select! {
@@ -2236,11 +2316,29 @@ pub(crate) fn schedule(a: App, j: Value) -> Result<Value> {
             } => r,
             _ = async {
                 loop {
-                    sleep(Duration::from_millis(150)).await;
+                    if let Some((ref flag, ref notify)) = cancel_handles {
+                        if flag.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let _ = timeout(Duration::from_millis(1000), notify.notified()).await;
+                        if flag.load(Ordering::Acquire) {
+                            break;
+                        }
+                    } else {
+                        sleep(Duration::from_millis(500)).await;
+                    }
                     if a.get("cancel", &id).is_ok_and(|v| v.is_object()) { break }
                 }
             } => Err(anyhow::anyhow!("CANCELLED"))
         };
+        if let Some(snap) = a.live.job_snapshot(&id) {
+            if !snap.partial.is_null() {
+                copy["partial"] = snap.partial;
+            }
+            if !snap.progress.is_null() {
+                copy["progress"] = snap.progress;
+            }
+        }
         match result {
             Ok(mut out) => {
                 if out["truncated"] == true {
@@ -2319,7 +2417,7 @@ pub(crate) fn schedule(a: App, j: Value) -> Result<Value> {
         }
         copy["ended"] = json!(now());
         context::record_anchor(&a, &mut copy);
-        let _ = a.save("jobs", &copy);
+        a.finish_job(copy).await;
     });
     Ok(j)
 }

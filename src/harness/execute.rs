@@ -333,11 +333,8 @@ pub(super) async fn execute_tool(
             let filter = args["state"].as_str().unwrap_or("");
             let limit = args["limit"].as_u64().unwrap_or(30).min(100) as usize;
             let tasks: Vec<Value> = a
-                .list("jobs")?
+                .list_tasks_page(filter, limit)?
                 .into_iter()
-                .filter(|j| j["binding"].is_null())
-                .filter(|j| filter.is_empty() || s(j, "state") == filter)
-                .take(limit)
                 .map(|j| {
                     json!({
                         "id": j["id"], "kind": j["input"]["kind"], "model": j["input"]["model"],

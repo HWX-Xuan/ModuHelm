@@ -66,6 +66,7 @@ pub const NATIVE_WARNING: &str = "无沙箱 · 等同本机用户权限（摘要
 fn register(a: &App, r: &Value) -> Result<Value> {
     let d = &r["declaration"];
     validate(d)?;
+    publisher::check_reserved_component(s(d, "provider"), s(d, "provider"))?;
     let engine = &r["engine"];
     ensure!(
         r["trustNative"] == true && !a.plugins.safe,
@@ -127,6 +128,7 @@ fn view(a: &App, p: &Value) -> Result<Value> {
         }
     }
     let mut allowed = p["enabled"] == true && !a.plugins.safe;
+    let mut identity = publisher::native_identity(false);
     if let Some(id) = p["pluginId"].as_str() {
         let row = a.get("plugins", id)?;
         allowed &= plugins::available(a, &row)
@@ -135,12 +137,15 @@ fn view(a: &App, p: &Value) -> Result<Value> {
                 &row,
                 &json!({"id":id,"digest":p["pluginDigest"],"epoch":p["epoch"]}),
             );
+        if row.is_object() {
+            identity = publisher::plugin_identity(&row);
+        }
     }
     let verified = a.get("cap_verified", s(p, "generation"))?.is_object();
     Ok(
         json!({"id":p["id"],"revision":p["revision"],"generation":p["generation"],"model":p["model"],"engineId":p["engine"]["id"],
         "engineRevision":p["engine"]["revision"],"instance":null,"declaration":p["declaration"],"declared":true,"runnable":missing.is_empty(),"missing":missing,
-        "nativeWarning":NATIVE_WARNING,"enabled":p["enabled"],"authorized":allowed,"verified":verified,"view":if allowed {"declared"} else {"default"}}),
+        "nativeWarning":NATIVE_WARNING,"enabled":p["enabled"],"authorized":allowed,"verified":verified,"identity":identity,"view":if allowed {"declared"} else {"default"}}),
     )
 }
 fn checked(a: &App, r: &Value) -> Result<Value> {
@@ -207,6 +212,7 @@ pub(crate) async fn dispatch(a: &App, op: &str, r: &Value, chain: Option<&Value>
         "resolve" => resolve(&checked(a, r)?, r),
         "invoke" => {
             let _guard = a.operations.lock().await;
+            ensure!(!a.scheduler.closing.load(Ordering::Acquire), "正在退出");
             if r["legacy"] == true {
                 let m = a.model(s(r, "id"))?;
                 let t = runtime::parameter_target(&m);
@@ -215,6 +221,10 @@ pub(crate) async fn dispatch(a: &App, op: &str, r: &Value, chain: Option<&Value>
                     "旧模型绑定已变化"
                 );
                 let mut req = r["request"].clone();
+                ensure!(
+                    req.get("ownerSession").is_none(),
+                    "ownerSession 仅限内部任务"
+                );
                 req["kind"] = t["operation"].clone();
                 req["model"] = m["id"].clone();
                 return submit(a.clone(), req, None);

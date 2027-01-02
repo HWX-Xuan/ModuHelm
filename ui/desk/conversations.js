@@ -1,13 +1,22 @@
 // Paths are immutable execution projections. Drafts live only in the owning pane.
 const treeMap=new Map(),branchEdits=new Map()
 const awaitingProjection=new Map()
+const ackBusy=new Set()
 let treeSeq=0,appliedTreeSeq=0
 function invalidateTrees(){appliedTreeSeq=++treeSeq}
+function reviewRequiredOf(id){
+ const list=treeMap.get(id)?.reviewRequired
+ return Array.isArray(list)?list:[]
+}
+function reviewSig(t){
+ const list=Array.isArray(t?.reviewRequired)?t.reviewRequired:[]
+ return JSON.stringify(list.map(x=>[x?.node||'',x?.source||'',x?.state||'']))
+}
 function applyTree(t){
  const prior=treeMap.get(t.id)
  treeMap.set(t.id,t)
  let r=entry(t.id)
- if(!r&&t.path.length&&/^[a-zA-Z0-9-]{1,100}$/.test(t.id)&&!(t.id in Object.prototype)&&!Object.hasOwn(utilities,t.id)){
+ if(!r&&(t.path.length||t.reviewRequired?.length)&&/^[a-zA-Z0-9-]{1,100}$/.test(t.id)&&!(t.id in Object.prototype)&&!Object.hasOwn(utilities,t.id)){
   r=newRow(t.title||'对话',0,1);r.id=t.id;r.model=slotOf(t.model);r.workspace=t.workspace||''
   if(t.system!=null)S.opts[t.id+'_系统提示词']=t.system
   if(t.reasoningLevel)r.efforts={[t.model]:t.reasoningLevel}
@@ -23,7 +32,7 @@ function applyTree(t){
   else active.push(runId)
  }
  if(active.length||S.harnessRuns[r.id])S.harnessRuns[r.id]=active
- if(prior?.tip!==t.tip)contextVersionCache=null
+ if(prior?.tip!==t.tip){if(typeof invalidateContextVersions==='function')invalidateContextVersions();else contextVersionCache=null}
  if(prior&&t.lastActivityAt>prior.lastActivityAt&&t.path.at(-1)?.state==='done'){
   if(focusId===t.id&&document.hasFocus())markOpened(t.id)
   else{
@@ -32,7 +41,7 @@ function applyTree(t){
    maybeNotify('done',t.id,'已完成 · '+r.title,preview||'回复已完成','done:'+t.id+':'+t.tip)
   }
  }
- return prior?.tip!==t.tip||prior?.manualUnread!==t.manualUnread||prior?.pinnedAt!==t.pinnedAt||prior?.archivedAt!==t.archivedAt||prior?.lastReadAt!==t.lastReadAt
+ return prior?.tip!==t.tip||prior?.manualUnread!==t.manualUnread||prior?.pinnedAt!==t.pinnedAt||prior?.archivedAt!==t.archivedAt||prior?.lastReadAt!==t.lastReadAt||reviewSig(prior)!==reviewSig(t)
 }
 async function refreshTrees(){
  const seq=++treeSeq,result=await api('conversations')
@@ -58,7 +67,77 @@ function branchBtn(action,label,icon,disabled=false){
 }
 function turnAttrs(id,n){return 'data-tree="'+esc(id)+'" data-node="'+esc(n.id)+'"'}
 function turnLocked(id){
- return treeMap.get(id)?.path.some(n=>['running','queued','waiting','waiting_resource','waiting_approval','cancelling','interrupted'].includes(n.state))||entry(id)?.sending
+ const t=treeMap.get(id)
+ return t?.path.some(n=>['running','queued','waiting','waiting_resource','waiting_approval','cancelling','interrupted'].includes(n.state))||reviewRequiredOf(id).length>0||entry(id)?.sending
+}
+function reviewStateLabel(state){
+ return ({interrupted:'强杀 / 中断',unknown:'状态未知',running:'异常中断',waiting_approval:'中断于待审批',cancelling:'中断于停止中',waiting_resource:'中断于等待资源'})[state]||state||'待核实'
+}
+function reviewSourceKind(source){
+ const s=String(source||'')
+ if(s.startsWith('harness_runs/'))return 'Agent 运行'
+ if(s.startsWith('jobs/'))return '模型任务'
+ return '执行来源'
+}
+function reviewRequiredBannerHTML(r){
+ const t=treeMap.get(r?.id),items=reviewRequiredOf(r?.id)
+ if(!items.length)return ''
+ const pathIds=new Set((t?.path||[]).map(n=>n.id))
+ const rows=items.map(it=>{
+  const src=String(it?.source||''),st=String(it?.state||''),nid=String(it?.node||'')
+  const key=r.id+'|'+src+'|'+st
+  const busy=ackBusy.has(key)
+  const offBranch=nid&&!pathIds.has(nid)
+  return `<div class="reviewRequiredRow">
+   <div class="reviewRequiredInfo">
+    <div class="row wrap"><b>${esc(reviewSourceKind(src))}</b><span class="chip warn">${esc(reviewStateLabel(st))}</span>${offBranch?'<span class="reviewBranchTag">非当前分支节点</span>':''}</div>
+    <small class="muted">来源：<code>${esc(src||'未知')}</code>${nid?` · 节点：<code>${esc(nid.slice(0,12))}</code>`:''}</small>
+   </div>
+   <button type="button" class="primary mini" data-ack-session="${esc(r.id)}" data-ack-source="${esc(src)}" data-ack-state="${esc(st)}" ${busy?'disabled':''}>${busy?'正在归档…':'已核实，归档并解锁'}</button>
+  </div>`
+ }).join('')
+ return `<section class="reviewRequiredBanner" role="alert" aria-label="待人工核实中断记录">
+  <div class="reviewRequiredHead">
+   <div class="row">${I('ShieldAlert')}<b>需要人工核实中断记录（${items.length} 项）</b></div>
+   <p>检测到未正常结束的运行记录，当前会话已暂时锁定输入、分支切换、分叉与删除。请先核查工作区磁盘文件、终端命令输出及外部副作用；确认无风险后逐项归档并解锁。</p>
+  </div>
+  <div class="reviewRequiredList">${rows}</div>
+ </section>`
+}
+async function acknowledgeReview(btn){
+ const session=btn.dataset.ackSession||'',source=btn.dataset.ackSource||'',state=btn.dataset.ackState||''
+ if(!session||!source)return
+ const key=session+'|'+source+'|'+state
+ if(ackBusy.has(key))return
+ ackBusy.add(key)
+ btn.disabled=true
+ btn.textContent='正在归档…'
+ try{
+  const expected=treeMap.get(session)?.tip??''
+  const out=await api('conversations',{action:'acknowledge',session,expected,source,state,confirmUnknown:true})
+  invalidateTrees()
+  const updated=out?.id?out:(out?.session?.id?out.session:null)
+  if(updated)applyTree(updated)
+  else await refreshTrees()
+  await Promise.all([
+   api('jobs').then(reconcile).catch(()=>{}),
+   typeof harnessPoll==='function'?Promise.resolve(harnessPoll(true)).catch(()=>{}):Promise.resolve(),
+  ])
+  render();save()
+  const left=reviewRequiredOf(session).length
+  say(left?`已归档该项记录，还有 ${left} 项待核实`:'已核实并归档全部中断记录，会话已解锁')
+ }catch(e){
+  if(e?.status===409&&e?.code==='CONVERSATION_CHANGED'){
+   say('对话状态已变化，已为你刷新最新记录，请核对后再操作')
+   await Promise.all([refreshTrees().catch(()=>false),api('jobs').then(reconcile).catch(()=>{})])
+   render()
+   return
+  }
+  reportError(e)
+ }finally{
+  ackBusy.delete(key)
+  if(btn.isConnected){btn.disabled=false;btn.textContent='已核实，归档并解锁'}
+ }
 }
 function turnControls(id,n){
  if(!n)return ''
@@ -235,4 +314,4 @@ async function turnAction(el){
  if(diskEffects)say('分支只切换对话记录，工作区文件保持原状')
 }
 document.addEventListener('input',e=>{const box=e.target.closest('.turnEdit');if(box&&e.target.matches('textarea')){branchEdits.get(box.dataset.tree).q=e.target.value;autoGrowEdit(e.target)}},true)
-document.addEventListener('click',e=>{const b=e.target.closest('[data-turn]');if(!b)return;e.preventDefault();e.stopPropagation();turnAction(b).catch(reportError)},true)
+document.addEventListener('click',e=>{const ack=e.target.closest('[data-ack-session]');if(ack){e.preventDefault();e.stopPropagation();acknowledgeReview(ack);return}const b=e.target.closest('[data-turn]');if(!b)return;e.preventDefault();e.stopPropagation();turnAction(b).catch(reportError)},true)

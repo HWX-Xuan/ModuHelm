@@ -136,6 +136,7 @@ function App() {
   const [second, chooseSecond] = usePref('secondModel', '')
   const [newEngine, setNewEngine] = useState('')
   const [error, fail] = useState('')
+  const [pendingJobWrites, setPendingJobWrites] = useState(0)
   const tick = useRef(0)
   const loadSeq = useRef(0)
   const load = async () => {
@@ -143,6 +144,7 @@ function App() {
     let d = await api('state')
     if (seq !== loadSeq.current) return
     setData(d)
+    setPendingJobWrites(Number(d.pendingJobWrites) || 0)
     fail('')
   }
   const reload = async () => setJobs(await api('jobs'))
@@ -155,7 +157,9 @@ function App() {
     const update = async () => {
       try {
         const status = await api('status')
-        if (rev !== status.revision) {
+        const nextPending = Number(status.pendingJobWrites) || 0
+        setPendingJobWrites(nextPending)
+        if (rev !== status.revision || nextPending > 0) {
           const j = await api('jobs')
           busy = j.some(active)
           setJobs(j)
@@ -177,11 +181,16 @@ function App() {
       clearTimeout(noticeTimer)
       noticeTimer = window.setTimeout(() => tell(''), 4400)
     }
+    const onRefreshJobs = () => {
+      reload().catch(() => {})
+    }
     addEventListener('notice', note)
+    addEventListener('mh:refresh-jobs', onRefreshJobs)
     return () => {
       stop = true
       clearTimeout(timer)
       removeEventListener('notice', note)
+      removeEventListener('mh:refresh-jobs', onRefreshJobs)
     }
   }, [])
   if (!data) return <div className="empty">{error || '正在连接本机核心…'}</div>
@@ -372,6 +381,11 @@ function App() {
           </div>
         </header>
         {error && <div className="error">{error}</div>}
+        {pendingJobWrites > 0 && (
+          <div className="error" role="alert">
+            有 {pendingJobWrites} 项已结束作业等待写入数据库，请检查数据目录与磁盘空间，待写期间禁止重复执行相关作业。
+          </div>
+        )}
         <div className={splitOpen ? 'panes' : 'panes single'}>
           <div className={'content ' + page} key={page}>
             {page === 'dock' && (

@@ -19,12 +19,14 @@ function routeSurface(id,title,html){
 function localDialog(id,title,body){
  const host=refs[focusId]
  if(!host)return dialog(id,title,body)
- const doc=host.ownerDocument
+ const doc=host.ownerDocument,safeTitle=String(title??'')
  host.querySelector('.localMask')?.remove()
  const mask=doc.createElement('div')
  mask.className='localMask'
  mask.dataset.local=id
- mask.innerHTML=`<section role="dialog" aria-label="${title}"><div class="between"><b>${title}</b>${ico('close','X','关闭')}</div>${body}</section>`
+ mask.innerHTML=`<section role="dialog"><div class="between"><b></b>${ico('close','X','关闭')}</div>${body}</section>`
+ mask.querySelector('section').setAttribute('aria-label',safeTitle)
+ mask.querySelector('b').textContent=safeTitle
  host.append(mask)
  const input=mask.querySelector('#newtitle')
  if(input){input.focus();input.select()}
@@ -123,9 +125,8 @@ function sixAct(a,raw,i,x,e){
   return true
  }
  if(a==='cmdPref'){S.ui.command=raw;save();close();chrome();return true}
- if(a==='settingTab'){if(settingsTab===i&&winMap.has("settings")){front7(winMap.get("settings"));return true;}settingsTab=i;settings(true);return true}
+ if(a==='settingTab'){settingsQuery='';if(settingsTab===i&&winMap.has("settings")){front7(winMap.get("settings"));settings(true);return true;}settingsTab=i;settings(true);return true}
  if(a==='clearLogs'){S.memo=[];save();settings(true);return true}
- if(a==='checkVersion'){x.textContent='尚未配置更新服务';return true}
  if(a==='settings'&&!winMap.has('settings')){settingsTab=x.closest('.perfSettings')?3:0}
  if(zen&&['lib','right','newpane','out','duplicate','utility','crossGo','compareTarget','go'].includes(a))exitZen()
  return false
@@ -165,9 +166,48 @@ function bindSix(doc){
  },true)
  doc.addEventListener('click',e=>{if(e.target.matches('.localMask:not(.sheet7)'))e.target.remove()})
 }
+let lastOverflowTrigger=null
+function positionDockOverflowPopover(){
+ const pop=document.querySelector('.dv-tabs-overflow-container')
+ if(!pop||!pop.parentElement)return
+ const wrapper=pop.parentElement
+ const trigger=(lastOverflowTrigger&&lastOverflowTrigger.isConnected&&lastOverflowTrigger.offsetParent)?lastOverflowTrigger:(document.querySelector('#dock .dv-active-group .dv-tabs-overflow-dropdown-default')||[...document.querySelectorAll('#dock .dv-tabs-overflow-dropdown-default')].find(el=>el.offsetParent)||document.querySelector('.dv-tabs-overflow-dropdown-default'))
+ const header=trigger?.closest('.dv-tabs-and-actions-container')||document.querySelector('#dock .dv-tabs-and-actions-container')
+ const host=wrapper.offsetParent||wrapper.parentElement
+ if(!header||!host)return
+ // Clear Dockview's own Se() translate transform so our right-edge alignment never double-shifts.
+ wrapper.style.transform='none'
+ const z=S.scale/100||1
+ const hRect=header.getBoundingClientRect(),hostRect=host.getBoundingClientRect()
+ const tRect=trigger?trigger.getBoundingClientRect():hRect
+ const top=Math.round((Math.max(hRect.bottom,tRect.bottom)-hostRect.top)/z)+4
+ wrapper.style.top=top+'px'
+ if(trigger){
+  const popRect=pop.getBoundingClientRect()
+  const popW=Math.round((popRect.width>0?popRect.width/z:pop.offsetWidth)||210)
+  const vw=innerWidth/z
+  const minLeft=Math.round((8-hostRect.left)/z)
+  const maxLeft=Math.round((vw*z-hostRect.left)/z)-popW-8
+  let left=Math.round((tRect.right-hostRect.left)/z)-popW
+  left=Math.max(minLeft,Math.min(maxLeft,left))
+  wrapper.style.left=left+'px'
+ }
+}
 function initSix(){
  applyLook()
- const watcher=new MutationObserver(decorateTabs)
+ if(nativeChild)return
+ document.addEventListener('pointerdown',e=>{
+  const trig=e.target?.closest?.('.dv-tabs-overflow-dropdown-default')
+  if(trig)lastOverflowTrigger=trig
+ },true)
+ const scheduleOverflowAlign=()=>{
+  if(!document.querySelector('.dv-tabs-overflow-container'))return
+  requestAnimationFrame(()=>{
+   positionDockOverflowPopover()
+   requestAnimationFrame(positionDockOverflowPopover)
+  })
+ }
+ const watcher=new MutationObserver(()=>{decorateTabs();scheduleOverflowAlign()})
  watcher.observe(node('dock'),{childList:true,subtree:true})
  decorateTabs()
 }

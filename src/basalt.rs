@@ -111,11 +111,13 @@ pub fn apply_context(eng: &Value, m: &Value, ctx: u64) -> Result<Option<Value>> 
         }
         backup_path = Some(backup.to_string_lossy().to_string());
         arr[idx]["max-context"] = json!(ctx);
-        let tmp = path.with_file_name(format!("{base}.moduhelm.tmp"));
-        fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&doc)?))
-            .with_context(|| format!("无法写 Basalt 临时配置：{}", tmp.display()))?;
-        fs::rename(&tmp, &path)
-            .with_context(|| format!("无法替换 Basalt 配置：{}", path.display()))?;
+        let tmp = path.with_file_name(format!("{base}.moduhelm-{}.tmp", uid()));
+        security::replace_bytes(
+            &tmp,
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&doc)?).as_bytes(),
+        )
+        .with_context(|| format!("无法替换 Basalt 配置：{}", path.display()))?;
     }
     Ok(Some(json!({
         "path": path.to_string_lossy(), "previous": previous, "maxContext": ctx,

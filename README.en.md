@@ -6,10 +6,10 @@
 
 <p align="center">
   Models, tools and agents, your Helm<br>
-  <strong>Windows x64 · v0.6.0 · MIT</strong>
+  <strong>Windows x64 · v0.6.1 · MIT</strong>
 </p>
 
-[简体中文](README.md) · [Download](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.6.0) · [Agent API](AGENT-API.en.md) · [Plugins](SDK/docs/PLUGIN-API.en.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Security](docs/SECURITY.en.md) · [Vision](docs/VISION.en.md)
+[简体中文](README.md) · [Download](https://github.com/HWX-Xuan/ModuHelm/releases) · [Agent API](AGENT-API.en.md) · [Plugins](SDK/docs/PLUGIN-API.en.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Security](docs/SECURITY.en.md) · [Vision](docs/VISION.en.md)
 
 Compare multiple multimodal models side by side, switch freely across local models and cloud services, and let agents work on files or orchestrate models across modalities. Whenever ModuHelm falls short of what you want, just describe it—let an external or built-in agent write a plugin, validate it, submit an installation preview, or publish it for everyone to discover.
 
@@ -19,18 +19,18 @@ ModuHelm was designed for both people and agents. External agents can inspect mo
 
 **Our long-term goal** is a personal AI ModuHelm—where everything from legacy models and specialized research models to future modalities has the right runtime and interface across computers, servers, phones, and tablets, each hosting capabilities and controlling paired devices. The current release runs locally on Windows; multi-host management and mobile remote control are planned.
 
-## What's new in v0.6.0
+## What's new in v0.6.1
 
-- Review download and package digests, Ed25519 publisher fingerprints and execution grants separately. Verify a new key through an independent channel before pinning it. See the [offline publishing guide](SDK/docs/PUBLISHING.en.md).
-- Use Settings or Ctrl+P → 打开宿主恢复 to inspect capability providers, Harness bindings, context engines, scheduling policy and the daily shell. Native providers run unsandboxed as the current user. If the shell fails, use the tray or start with `--safe-mode --recovery`.
-- Start with `--serve` and launch normally with the same home and port. Managed jobs survive viewer detachment. Enable folding and recall per session. The capability workbench shows scoped parameters, proofreading suggestions and artifacts.
+- **Exit safety, crash recovery & concurrency fixes.** Resolved the resident voice-model exit hang and re-entrant snapshot mutex deadlock; added a T0 exit confirmation modal with bounded cleanup and disk-persistence safety (`409 PERSISTENCE_PENDING`); unified forced-kill recovery (`reviewRequired` / `acknowledge`) and original-parent chat retry with `409 CONVERSATION_CHANGED`.
+- **Cryptographic official identity & security hardening.** Embedded the official Ed25519 public key for three-tier verified badges (`builtin`, `official-signed`, `third-party`) across the Extensions Center and `/recovery`, with homoglyph/NFKC spoofing protection, in-process `pendingActivation` timeout rollback, default POST management authorization, single-use model-deletion tickets, PNG decode preflight limits, outermost loopback `Host` validation, and Windows handle-pinned `read_file`. See the [offline publishing guide](SDK/docs/PUBLISHING.en.md) and [security boundaries](docs/SECURITY.en.md).
+- **Pagination speedups & multi-monitor UX polish.** Indexed job/conversation summary pagination cuts idle polling and memory footprint dramatically on large histories; sessions, Model Dock, Extensions, and Settings can pop out into independent windows while freeing main-screen Dockview space, with theme-matched anti-flash startup, Windows Explorer `Ctrl+V` file paste, promoted interject user bubbles, Win11-style load/unload progress indicators, and six-theme visual polish. See [v0.6.1 changes (Chinese)](CHANGELOG-0.6.1.md).
 
 ## Get started
 
-1. Download the Windows x64 ZIP and checksum list from the [v0.6.0 release](https://github.com/HWX-Xuan/ModuHelm/releases/tag/v0.6.0). Compare this result with the entry for the ZIP.
+1. Download the Windows x64 ZIP and checksum list from [available releases](https://github.com/HWX-Xuan/ModuHelm/releases). These instructions cover the v0.6.1 source tree. If its ZIP is unavailable, follow the source build below. Compare this result with the entry for the ZIP.
 
    ```powershell
-   Get-FileHash .\ModuHelm-0.6.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\ModuHelm-0.6.1-Windows-x64.zip -Algorithm SHA256
    ```
 
 2. Extract the full archive and open **ModuHelm.exe**. The desktop requires WebView2 Runtime. Node.js is optional for desktop use. The portable release is unsigned. Supply your own model weights, inference engines and FFmpeg where needed.
@@ -121,4 +121,4 @@ The default home is `%LOCALAPPDATA%\ModuHelm`. Closing the main window can leave
 
 The code uses the [MIT license](LICENSE). See `THIRD_PARTY.txt` in the portable package for bundled dependencies. External engines, models, plugins and media tools have their own licenses.
 
-[v0.6.0 changes (Chinese)](CHANGELOG-0.6.0.md) · [v0.5.1 Release notes (Chinese)](CHANGELOG-0.5.1.md) · [v0.5.0 Release notes](CHANGELOG-0.5.0.md) · [Project vision and decisions](docs/VISION.en.md)
+[v0.6.1 changes (Chinese)](CHANGELOG-0.6.1.md) · [v0.6.0 changes (Chinese)](CHANGELOG-0.6.0.md) · [v0.5.1 Release notes (Chinese)](CHANGELOG-0.5.1.md) · [v0.5.0 Release notes](CHANGELOG-0.5.0.md) · [Project vision and decisions](docs/VISION.en.md)

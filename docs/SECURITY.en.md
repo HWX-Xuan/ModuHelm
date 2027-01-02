@@ -1,4 +1,4 @@
-# ModuHelm v0.6.0 security boundaries
+# ModuHelm v0.6.1 security boundaries
 
 [简体中文](SECURITY.md) · [Architecture](ARCHITECTURE.en.md) · [Runtime flows](RUNTIME.en.md) · [Plugin permissions](../SDK/docs/PLUGIN-API.en.md) · [Future trust policy](VISION.en.md)
 
@@ -38,6 +38,12 @@ The host initializes trusted windows. After the initial `__mhAuthorize` function
 ## 4. Plugin supply chain and revocation
 
 Installation validates static files without npm installation scripts. A network download is limited to 16 MiB and decoded package files to 8 MiB in total. Downloaded bytes and the Core's package snapshot have distinct SHA-256 digests. A single-use network preview binds cached content, digest and expiry. The download field `verified` concerns the expected file hash. Check `publisher.status` and the complete fingerprint separately.
+
+## Security hardening and verified official identity in v0.6.1
+
+- **Three-tier cryptographic identity & anti-spoofing.** The host embeds the official publisher Ed25519 public key (SHA-256 fingerprint `8412fb73e40ef1a91397625e41f536351e6cb2b173bbc2adbd4088505ac8b3f0`) to report `builtin`, `official-signed`, and `third-party` identities consistently in the Extensions Center and standalone `/recovery`. Reserved ID and display-name checks fold Unicode combining marks, ligatures, Roman numerals, fullwidth forms, and Cyrillic/Greek homoglyphs.
+- **Default POST management boundary & client checks.** Standard API `POST` routes default to requiring `X-ModuHelm-Management` alongside the local Bearer token (with an explicit 8-route Bearer-compatible allowlist), returning `403 MANAGEMENT_REQUIRED` otherwise. Core and Viewer helper routers enforce loopback `Host` header validation (`403 INVALID_HOST`). `agent.cjs` verifies the local peer before sending Bearer tokens, and `SDK/moduhelm.mjs` enforces loopback `MODUHELM_BASE` validation for all calls.
+- **Concurrency, activation, and file-boundary hardening.** Per-plugin management mutations are serialized to prevent concurrent revoke/trust races; `pendingActivation` adds in-process timeout auto-rollback alongside restart recovery; model deletion enforces private-path rejection and random single-use 120s `confirmToken` tickets; PNG uploads validate IHDR dimensions, pixel count, and 64 MiB decode bounds before decoding; Windows `read_file` pins the opened file handle and re-verifies the final path to close resolve-then-reopen TOCTOU; effective permissions intersect expanded capabilities against ceilings; and desktop host templates sanitize titles and button attributes against XSS.
 
 ## New trust surfaces and security boundaries in v0.6.0
 

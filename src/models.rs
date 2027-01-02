@@ -1,6 +1,5 @@
 use super::*;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::process::Stdio;
 use std::time::UNIX_EPOCH;
@@ -128,16 +127,50 @@ fn manifest_core(m: &Value) -> Vec<(String, u64, u64)> {
         })
         .collect()
 }
-fn token_for(root: &Path, files: &[(String, u64, u64)]) -> String {
-    let mut h = DefaultHasher::new();
-    clean_path(root).hash(&mut h);
-    for (rel, size, mtime) in files {
-        rel.hash(&mut h);
-        size.hash(&mut h);
-        mtime.hash(&mut h);
-    }
-    format!("{:016x}", h.finish())
+pub fn check_private(a: &App, path: &Path) -> Result<()> {
+    let lower = |p: &Path| -> Result<PathBuf> {
+        let cp = p.canonicalize()?;
+        Ok(PathBuf::from(
+            cp.to_str().context("无效本地路径")?.to_lowercase(),
+        ))
+    };
+    let home = lower(&a.root)?;
+    let target = lower(path)?;
+    ensure!(
+        !target.starts_with(&home) && !home.starts_with(&target),
+        "模型路径与应用私有目录重叠，请另选独立目录"
+    );
+    Ok(())
 }
+
+const TICKET_TTL: Duration = Duration::from_secs(120);
+pub struct DeleteTicket {
+    issued: Instant,
+    model: String,
+    digest: [u8; 32],
+}
+
+pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
+    let (mut plan, digest) = inspect(a, id).await?;
+    if plan["deletable"] == true {
+        let mut tickets = a.delete_tickets.lock().unwrap();
+        tickets.retain(|_, t| t.issued.elapsed() < TICKET_TTL);
+        ensure!(tickets.len() < 256, "确认清单过多，请稍后重试");
+        let token = uid();
+        tickets.insert(
+            token.clone(),
+            DeleteTicket {
+                issued: Instant::now(),
+                model: id.into(),
+                digest,
+            },
+        );
+        plan["confirmToken"] = json!(token);
+        plan["confirmExpiresAt"] = json!(now() + TICKET_TTL.as_millis() as u64);
+    }
+    Ok(plan)
+}
+
 fn unsafe_member(rel: &str) -> Option<&'static str> {
     let lower = rel.to_ascii_lowercase();
     let comps: Vec<&str> = lower.split('/').collect();
@@ -168,7 +201,7 @@ fn linked_component(p: &Path) -> bool {
         .filter(|a| !a.as_os_str().is_empty())
         .any(|a| fs::symlink_metadata(a).is_ok_and(|m| is_reparse(&m)))
 }
-pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
+async fn inspect(a: &App, id: &str) -> Result<(Value, [u8; 32])> {
     let m = a.model(id)?;
     ensure!(m["cloud"] != true, "请在设置中管理云端模型");
     let source = s(&m, "source").to_string();
@@ -205,6 +238,7 @@ pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
             ),
             Ok(p) => {
                 let meta = fs::symlink_metadata(&p)?;
+                check_private(a, &p)?;
                 if is_reparse(&meta) {
                     skipped.push(json!({"path":clean_path(&p),"reason":"链接或重解析点不跟随"}));
                     add_block(
@@ -370,19 +404,18 @@ pub async fn delete_plan(a: &App, id: &str) -> Result<Value> {
     }
     let total_bytes: u64 = files.iter().map(|f| f["size"].as_u64().unwrap_or(0)).sum();
     let deletable = blocked.is_empty() && !files.is_empty() && root.is_some();
-    let confirm_token = if deletable {
-        json!(token_for(root.as_ref().unwrap(), &file_core))
-    } else {
-        Value::Null
-    };
-    Ok(json!({
-        "modelId": id, "modelName": s(&m, "name"), "source": source,
-        "path": root.as_ref().map(|p| clean_path(p)).unwrap_or_default(),
-        "files": files, "fileCount": files.len(), "totalBytes": total_bytes,
-        "sharedReferences": shared, "skipped": skipped, "blockedReasons": blocked,
-        "deletable": deletable, "confirmToken": confirm_token,
-        "hint": "删除会请求 Windows 回收站；若回收站不可用或文件过大，可能永久删除。请确认已有备份。"
-    }))
+    let digest = Sha256::digest(serde_json::to_vec(&(&m, &root, &file_core))?).into();
+    Ok((
+        json!({
+            "modelId": id, "modelName": s(&m, "name"), "source": source,
+            "path": root.as_ref().map(|p| clean_path(p)).unwrap_or_default(),
+            "files": files, "fileCount": files.len(), "totalBytes": total_bytes,
+            "sharedReferences": shared, "skipped": skipped, "blockedReasons": blocked,
+            "deletable": deletable, "confirmToken": null,
+            "hint": "删除会请求 Windows 回收站；若回收站不可用或文件过大，可能永久删除。请确认已有备份。"
+        }),
+        digest,
+    ))
 }
 async fn recycle_one(p: &Path) -> bool {
     #[cfg(windows)]
@@ -410,7 +443,13 @@ async fn recycle_one(p: &Path) -> bool {
 /// to the remaining files so a later retry can finish safely.
 pub async fn delete(a: &App, req: &Value) -> Result<Value> {
     let id = s(req, "id");
-    let plan = delete_plan(a, id).await?;
+    // Consume even if the follow-up inspection fails, before the first await.
+    let ticket = a
+        .delete_tickets
+        .lock()
+        .unwrap()
+        .remove(s(req, "confirmToken"));
+    let (plan, digest) = inspect(a, id).await?;
     if plan["deletable"] != true {
         let msg = plan["blockedReasons"]
             .as_array()
@@ -429,7 +468,9 @@ pub async fn delete(a: &App, req: &Value) -> Result<Value> {
         );
     }
     ensure!(
-        req["confirmToken"].as_str() == plan["confirmToken"].as_str(),
+        ticket.is_some_and(|t| t.model == id
+            && t.issued.elapsed() < TICKET_TTL
+            && t.digest == digest),
         "确认清单已变化或确认信息不匹配，请重新查看清单后确认"
     );
     if let Some(cp) = req["confirmPath"].as_str() {
@@ -451,6 +492,7 @@ pub async fn delete(a: &App, req: &Value) -> Result<Value> {
             Ok(meta) => {
                 meta.file_type().is_file()
                     && !is_reparse(&meta)
+                    && check_private(a, &p).is_ok()
                     && !linked_component(&p)
                     && p.canonicalize().ok().is_some_and(|c| c.starts_with(&root))
             }
@@ -469,6 +511,7 @@ pub async fn delete(a: &App, req: &Value) -> Result<Value> {
         }
     }
     if failed.is_empty() && root.is_dir() {
+        check_private(a, &root)?;
         let mut dirs: Vec<String> = manifest(&root)
             .map(|m| {
                 m["dirs"]

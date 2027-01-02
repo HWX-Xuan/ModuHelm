@@ -16,8 +16,9 @@
 .thinking .thinkChev svg{width:13px; height:13px}
 .thinking .thinkBody{
   white-space:normal!important; color:var(--p4,#a2b0c6); font-size:12px; line-height:1.68; min-width:0;
-  overflow-wrap:anywhere; padding:2px 0 2px 18px;
+  overflow-wrap:anywhere; padding:0 0 0 18px;
 }
+.thinking.open .thinkBody{padding:4px 0 4px 18px}
 .thinking .thinkBody :is(p,li,strong,em,span,td,th,code){font-size:inherit; line-height:inherit}
 .thinking .thinkBody :is(p,ul,ol,pre,table){margin-top:6px; margin-bottom:6px}
 .thinking .thinkBody :is(h1,h2,h3,h4){font-size:13px; margin:8px 0 4px; color:var(--p5,#e0e9f6)}
@@ -61,7 +62,9 @@
 .harnessIntermediate{padding:4px 0; color:var(--p5,#e0e9f6); min-width:0}
 .harnessFinal{padding:4px 0 2px; color:var(--p5,#e0e9f6); min-width:0}
 .harnessPartial{color:var(--p5,#e0e9f6); min-width:0}
-.harnessLiveLine{display:flex; flex-direction:column; gap:4px; color:var(--p4,#a2b0c6); font-size:12px; min-width:0}
+.harnessLive{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:2px;min-width:0}
+.harnessLive .thinking{margin:2px 0!important}
+.harnessLiveLine{display:flex; flex-direction:column; align-items:flex-start; gap:4px; color:var(--p4,#a2b0c6); font-size:12px; min-width:0; width:100%}
 
 
 
@@ -363,12 +366,15 @@
 .ctxBudgetActions button{padding:5px 10px;font-size:11px}
 
 /* v0.4.3: light-weight process folds and collapsible file change details. */
-.harnessRun>.harnessProcess.harnessProcessFold{display:block!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;margin:7px 0 3px!important;padding:0!important;overflow:visible!important}
-.harnessRun>.harnessProcess.harnessProcessFold>summary{display:flex!important;align-items:center;gap:5px;padding:3px 0!important;margin:0;border:0!important;background:transparent!important;color:var(--p4,#a2b0c6)!important;font-size:12.5px!important;line-height:1.65;cursor:pointer;user-select:none}
+.harnessRun>.harnessProcess.harnessProcessFold{display:block!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;margin:4px 0 2px!important;padding:0!important;overflow:visible!important}
+.harnessRun>.harnessProcess.harnessProcessFold>summary{display:flex!important;align-items:center;gap:5px;padding:2px 0!important;margin:0;border:0!important;background:transparent!important;color:var(--p4,#a2b0c6)!important;font-size:12.5px!important;line-height:1.6;cursor:pointer;user-select:none}
 .harnessRun>.harnessProcess.harnessProcessFold>summary:hover{color:var(--p5,#e0e9f6)!important}
 .harnessRun>.harnessProcess.harnessProcessFold>summary .grow{font-weight:500}
 .harnessRun>.harnessProcess.harnessProcessFold .harnessProcessHint{font-size:10px;opacity:.7;margin-left:auto}
-.harnessRun>.harnessSteps{gap:2px!important;padding:0 0 3px!important}
+.harnessRun>.harnessSteps{gap:2px!important;padding:0!important;margin:0!important}
+.harnessRun>.harnessSteps:empty,.harnessRun>.harnessProcess.harnessProcessFold:not([open])~.harnessSteps:not(:has(.harnessIntermediate,.harnessDeliveredUser)){display:none!important}
+.harnessSteps .harnessDeliveredUser{align-self:flex-end;margin:10px 0 4px}
+.harnessRun>.harnessSteps>.muted.pad{padding:2px 0!important;font-size:12px;line-height:1.5}
 .harnessRun>.harnessSteps .harnessModelStep:empty{display:none}
 .harnessRun>.harnessSteps :is(.agentTool>summary,.thinking .thinkHead){color:var(--muted)!important;font:400 13px/20px var(--ui)}
 .harnessRun>.harnessSteps :is(.thinkLabel,.thinkClock){font:inherit;color:inherit}
@@ -412,18 +418,18 @@
 .paneConfirm .verifyList{max-height:min(45vh,340px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .paneConfirm .actions{justify-content:flex-end}
 .harnessLiveLine .flowLabel,.thinking.active .thinkLabel{
- display:inline-block;width:max-content;max-width:100%;font-weight:500;color:var(--muted);
+ display:inline-block;width:max-content;max-width:100%;font-weight:500;color:var(--muted);text-align:left;
 }
-.harnessLiveLine .flowLabel{font-size:14px;line-height:1.7}
+.harnessLiveLine .flowLabel{font-size:13.5px;line-height:1.65}
 .harnessLiveText{color:var(--ink);font-size:var(--chat-size,15px)}
 @keyframes glyphSweep{from{background-position:120% 50%}to{background-position:-20% 50%}}
 @keyframes tailAppear{from{opacity:.22}to{opacity:1}}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none){
- @supports (background-clip:text){
+ @supports ((-webkit-background-clip:text) or (background-clip:text)){
   :is(.harnessLiveLine .flowLabel,.thinking.active .thinkLabel):not(.still *){
-   background-image:linear-gradient(104deg,#9398a0 38%,#bfc4cb 45%,#fafbff 50%,#bfc4cb 55%,#9398a0 62%);
-   background-size:245% 100%;background-clip:text;-webkit-text-fill-color:transparent;
-   animation:glyphSweep 2.35s ease-in-out infinite
+   background-image:linear-gradient(104deg,var(--shimmer-base,#8c97aa) 34%,var(--shimmer-mid,#c2cad6) 44%,var(--shimmer-peak,white) 50%,var(--shimmer-mid,#c2cad6) 56%,var(--shimmer-base,#8c97aa) 66%);
+   background-size:245% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent;
+   animation:glyphSweep 2.15s ease-in-out infinite
   }
  }
  .streamTail:not(.still *){animation:tailAppear .22s ease-out both}
@@ -436,3 +442,31 @@
 .harnessDenyNote input{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:7px;border:1px solid var(--p3,#323c4c);background:var(--p0,#12161c);color:var(--p5,#e0e9f6);font-size:12px}
 .harnessDenyNote input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .harnessMenuItem:focus-visible,.win7[data-win="harnessPerm"] :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+.reviewRequiredBanner{
+  display:flex;flex-direction:column;gap:8px;margin-bottom:8px;padding:11px 13px;border-radius:11px;
+  border:1px solid color-mix(in srgb,var(--amber) 48%,var(--line));
+  background:color-mix(in srgb,var(--amber) 10%,var(--panel));
+  color:var(--ink);max-height:240px;overflow:auto;box-sizing:border-box;
+}
+.reviewRequiredHead{display:flex;flex-direction:column;gap:4px}
+.reviewRequiredHead>.row{gap:6px;align-items:center}
+.reviewRequiredHead>.row svg{width:15px;height:15px;color:var(--amber);flex:none}
+.reviewRequiredHead b{font-size:12.5px;font-weight:600;color:var(--ink)}
+.reviewRequiredHead p{margin:0;font-size:11.5px;line-height:1.55;color:var(--muted)}
+.reviewRequiredList{display:flex;flex-direction:column;gap:6px}
+.reviewRequiredRow{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--lighter);
+}
+.reviewRequiredInfo{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.reviewRequiredInfo>.row{gap:6px;align-items:center}
+.reviewRequiredInfo b{font-size:12px;font-weight:600;color:var(--ink)}
+.reviewRequiredInfo small{font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.reviewRequiredInfo code{font-family:var(--mono);font-size:11px}
+.reviewBranchTag{
+  display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:500;
+  color:var(--amber);border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));
+  background:color-mix(in srgb,var(--amber) 12%,transparent);
+}
+.record.reviewLock .recDetail{color:var(--amber)}

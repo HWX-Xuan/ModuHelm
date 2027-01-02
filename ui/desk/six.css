@@ -7,7 +7,7 @@
 .quickBox:is(.styleMenu,.commandPrefs,.row) button{justify-content:start}
 .quickBox .sel:not(.card){background:#2d4161;color:#deebff}
 .quickBox.loaded{width:620px}.quickBox.loaded .runtime{padding:2px 5px}.quickBox.tasks,.quickBox.news{width:425px}
-.quickBox.hardware{width:min(1150px,87vw);padding:0;background:#14181e}
+.quickBox.hardware{width:min(1150px,87vw);padding:0;background:var(--panel);color:var(--ink)}
 .quickBox.hardware .monitor{height:auto;min-height:0;flex:1 1 auto}
 .quickBox .peekFormats{margin-bottom:10px}
 .quickBox .perfTools .controls{min-width:0}
@@ -30,10 +30,11 @@
 .layer.floatLayer{pointer-events:none;background:none;backdrop-filter:none}
 .layer .prefWindow{width:min(850px,96%);pointer-events:auto;box-shadow:0 20px 95px #000b;overflow:hidden}
 .prefWindow .inside{padding:0}
-.settingsBody{display:grid;grid-template-columns:176px minmax(0,1fr);height:min(510px,calc(var(--height,100dvh)*.86 - 75px))}
-.settingsBody .prefNav{display:flex;flex-direction:column;gap:5px;padding:12px;overflow:auto;background:#171b22;border-right:1px solid #323947}
-.settingsBody .prefNav button{justify-content:flex-start;padding:10px}
-.settingsBody .prefNav button.sel{color:#cde0ff;background:#2a3e5c}
+.settingsBody{display:grid;grid-template-columns:206px minmax(0,1fr);height:min(540px,calc(var(--height,100dvh)*.86 - 75px))}
+.settingsBody .prefNav{display:flex;flex-direction:column;gap:8px;padding:12px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}
+.settingsBody .prefNavList{display:flex;flex-direction:column;gap:4px;overflow:auto;flex:1;min-height:0}
+.settingsBody .prefNav button{justify-content:flex-start;padding:9px 10px}
+.settingsBody .prefNav button.sel{color:var(--accent);background:var(--active)}
 .prefPane{overflow:auto;display:flex;flex-direction:column;align-items:stretch;gap:14px;padding:22px}
 .prefPane>*{flex:none}.prefPane h2{font-size:16px;margin:0 0 5px}.prefPane small{display:block;margin-top:3px}
 .prefRow{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #303742;padding-bottom:14px}

@@ -64,7 +64,7 @@ function syncPreview(){
  }
  for(const id of previews.keys())if(!keep.has(id))releaseSound(id)
 }
-window.addEventListener('pagehide',stopPreview)
+window.addEventListener('pagehide',()=>{stopPreview();disposeAllAudioPlayers()})
 
 // P1-F compact, persistent audio result player. The audio object + object URL live per job
 // outside the message DOM, so polling / re-rendering never reloads or resets playback.
@@ -139,34 +139,63 @@ function audioPlayerHTML(j){
  const p=audioPlayers.get(j.id),dur=p?.duration||j.result?.duration_s||0
  return `<div class="audioOut outputs" data-player="${j.id}">${btn('apPlay:'+j.id,'','Play','icon apPlay','播放或暂停')}<div class="apMain"><div class="apTrack"><div class="apWave" aria-hidden="true"></div><input type="range" class="apSeek" min="0" max="${Math.max(0.05,dur)}" step="0.05" value="0" aria-label="播放进度" title="拖动定位" disabled></div><div class="apMeta"><span class="apTime">0:00 / ${dur?apFmt(dur):'--:--'}</span><span class="apHint"></span></div></div>${btn('insert:'+j.id,'','ListVideo','icon apIcon','送到时间线')}${btn('folder:'+j.id,'','FolderOpen','icon apIcon','打开文件夹')}</div>`
 }
+function disposeAudioPlayer(jobId){
+ const p=audioPlayers.get(jobId)
+ if(!p)return
+ audioPlayers.delete(jobId)
+ waveBlobs.delete(p)
+ p.disposed=true
+ p.state='idle'
+ p.playing=false
+ p.loading=false
+ try{p.ac?.abort()}catch{}
+ try{p.audio.pause()}catch{}
+ if(p.url){try{URL.revokeObjectURL(p.url)}catch{};p.url=null}
+ try{p.audio.removeAttribute('src');p.audio.load()}catch{}
+ for(const el of [...waveTargets])if(el.dataset?.player===jobId){waveObserver.unobserve(el);waveTargets.delete(el)}
+ for(const el of [...waveQueue])if(el.dataset?.player===jobId)waveQueue.delete(el)
+}
+function disposeAllAudioPlayers(){
+ for(const id of [...audioPlayers.keys()])disposeAudioPlayer(id)
+}
+function disposeSessionAudio(sessionId,onlyUnmounted=false){
+ if(!sessionId)return
+ const ids=new Set((jobs||[]).filter(j=>j?.input?.session===sessionId).map(j=>j.id))
+ for(const id of ids){
+  if(onlyUnmounted&&document.querySelector('.audioOut[data-player="'+CSS.escape(id)+'"]'))continue
+  disposeAudioPlayer(id)
+ }
+}
 function getAudioPlayer(jobId){
  let p=audioPlayers.get(jobId);if(p)return p
  const audio=new Audio();audio.preload='metadata'
- p={jobId,audio,url:null,state:'idle',duration:0,current:0,playing:false,loading:false,error:null}
- const refresh=()=>updateAudioPlayers()
- audio.addEventListener('loadedmetadata',()=>{p.duration=Number.isFinite(audio.duration)?audio.duration:(jobs.find(j=>j.id===jobId)?.result?.duration_s||0);if(p.state==='metadata'||p.state==='loading')p.state='ready';p.current=audio.currentTime||0;refresh()})
- audio.addEventListener('durationchange',()=>{if(Number.isFinite(audio.duration)&&audio.duration>0){p.duration=audio.duration;refresh()}})
- audio.addEventListener('timeupdate',()=>{p.current=audio.currentTime||0;refresh()})
- audio.addEventListener('play',()=>{p.playing=true;refresh()})
- audio.addEventListener('pause',()=>{p.playing=false;p.current=audio.currentTime||0;refresh()})
- audio.addEventListener('ended',()=>{p.playing=false;p.current=audio.currentTime||0;refresh()})
- audio.addEventListener('error',()=>{p.loading=false;p.playing=false;p.state='error';p.error='无法解码此音频';refresh()})
+ const ac=typeof AbortController!=='undefined'?new AbortController():null
+ const opt=ac?{signal:ac.signal}:undefined
+ p={jobId,audio,ac,url:null,state:'idle',duration:0,current:0,playing:false,loading:false,error:null,disposed:false}
+ const refresh=()=>{if(!p.disposed)updateAudioPlayers()}
+ audio.addEventListener('loadedmetadata',()=>{p.duration=Number.isFinite(audio.duration)?audio.duration:(jobs.find(j=>j.id===jobId)?.result?.duration_s||0);if(p.state==='metadata'||p.state==='loading')p.state='ready';p.current=audio.currentTime||0;refresh()},opt)
+ audio.addEventListener('durationchange',()=>{if(Number.isFinite(audio.duration)&&audio.duration>0){p.duration=audio.duration;refresh()}},opt)
+ audio.addEventListener('timeupdate',()=>{p.current=audio.currentTime||0;refresh()},opt)
+ audio.addEventListener('play',()=>{p.playing=true;refresh()},opt)
+ audio.addEventListener('pause',()=>{p.playing=false;p.current=audio.currentTime||0;refresh()},opt)
+ audio.addEventListener('ended',()=>{p.playing=false;p.current=audio.currentTime||0;refresh()},opt)
+ audio.addEventListener('error',()=>{p.loading=false;p.playing=false;p.state='error';p.error='无法解码此音频';refresh()},opt)
  audioPlayers.set(jobId,p);return p
 }
 async function loadAudioPlayer(p){
- if(p.state==='ready'||p.state==='loading'||p.state==='metadata')return
+ if(p.disposed||p.state==='ready'||p.state==='loading'||p.state==='metadata')return
  const j=jobs.find(x=>x.id===p.jobId),file=j?.result?.files?.find(f=>/\.(wav|mp3|flac)$/.test(f))
  if(!file){p.state='error';p.error='音频文件不存在';updateAudioPlayers();return}
  p.loading=true;p.state='loading';p.error=null;updateAudioPlayers()
  try{
   const b=await playerBlob(p,file)
-  if(p.state!=='loading')return
+  if(p.disposed||p.state!=='loading'||audioPlayers.get(p.jobId)!==p)return
   if(p.url)URL.revokeObjectURL(p.url)
   p.url=URL.createObjectURL(b);const resumeAt=p.current
   p.audio.src=p.url;p.state='metadata';p.loading=false;p.audio.load()
   if(resumeAt>0)p.audio.currentTime=resumeAt
   updateAudioPlayers()
- }catch(e){p.loading=false;p.state='error';p.error=e.message||String(e);updateAudioPlayers()}
+ }catch(e){if(p.disposed)return;p.loading=false;p.state='error';p.error=e.message||String(e);updateAudioPlayers()}
 }
 async function toggleAudioPlayer(id){
  const p=getAudioPlayer(id)

@@ -53,11 +53,31 @@ async function main() {
  assert.deepEqual([...caps.agent.actions,...caps.agent.capabilityActions.filter(a=>a.mcp)].map(a=>a.name).sort(),toolNames.sort())
  assert.equal(caps.appVersion,result.version)
     assert.deepEqual(JSON.parse(run(['show'])), { ok: true })
+    // CP1: generic `request` must not auto-elevate with management header
+    assert.throws(
+      () => run(['request', '/api/exit', '-'], '{}'),
+      (err) => /MANAGEMENT_REQUIRED/.test(String(err.stderr || err.message)),
+    )
+    // L-03: MODUHELM_BASE must reject non-loopback targets
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [path.resolve(process.env.AGENT || 'agent.cjs'), 'state'],
+          {
+            encoding: 'utf8',
+            windowsHide: true,
+            env: { ...env, MODUHELM_BASE: 'http://example.com:17846' },
+            timeout: 10000,
+          },
+        ),
+      (err) => /回环/.test(String(err.stderr || err.message)),
+    )
     console.log(
-      'Agent auto-start, CLI state, MCP initialize, tools/list and tools/call passed',
+      'Agent auto-start, CLI state, CP1 management boundary, L-03 loopback guard, MCP initialize, tools/list and tools/call passed',
     )
   } finally {
-    run(['request', '/api/exit', '-'], '{}')
+    run(['exit'])
   }
 }
 main()

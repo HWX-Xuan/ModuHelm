@@ -5,7 +5,7 @@ function mountCapabilities(w){
  host.innerHTML=`
   <div class="row wrap"><select aria-label="能力提供者" class="grow capTarget"></select>
    <button class="box capRefresh">刷新</button><select aria-label="作业历史" class="capHistory"></select></div>
-  <strong class="nativeRisk" hidden></strong><p class="muted capInfo"></p>
+  <strong class="nativeRisk" hidden></strong><div class="row wrap"><span class="capIdentity"></span><p class="muted capInfo"></p></div>
   <div class="capFields"></div>
   <textarea class="capText" aria-label="原文" placeholder="输入原文"></textarea>
   <div class="row wrap"><button class="primary capRun">运行</button><button class="box capStop" disabled>取消</button>
@@ -16,42 +16,55 @@ function mountCapabilities(w){
  const action=(op,r={})=>api('capability/'+op,r)
  const guard=fn=>async(...args)=>{try{await fn(...args)}catch(e){state.textContent=e.message}}
  const raw=(label,v)=>'<details><summary>'+esc(label)+'</summary><pre>'+esc(JSON.stringify(v,null,2))+'</pre></details>'
- let providers=[],selected,active,revision=makeId(),job,source='',rows=[],decisions=[],cut=0,format='diff'
+ let providers=[],selected,active,busy=false,selectSeq=0,refreshSeq=0,historySeq=0,openJobSeq=0,revision=makeId(),job,source='',rows=[],decisions=[],cut=0,format='diff'
  const session=cur()?.id||'workbench'
  function options(el,items){el.replaceChildren(...items.map(([v,t])=>new Option(t,v)))}
+ function setBusyUI(locked){
+  target.disabled=history.disabled=$('.capRefresh').disabled=locked
+  run.disabled=locked||!selected?.authorized||!selected?.runnable
+ }
  async function refreshHistory(){
+  const seq=++historySeq
   const jobs=(await action('job')).jobs.sort((a,b)=>b.created-a.created)
+  if(seq!==historySeq||!w.isConnected)return
   options(history,[['','作业历史'],...jobs.map(j=>[j.id,new Date(j.created).toLocaleTimeString()+' · '+j.binding.declaration.operation+' · '+j.state+' · '+j.id.slice(0,6)])])
  }
  async function select(){
+  const seq=++selectSeq
   const p=selected=providers.find(p=>p.id===target.value)
   fields.replaceChildren()
   run.disabled=true
   $('.nativeRisk').hidden=!p?.nativeWarning
   $('.nativeRisk').textContent=p?.nativeWarning||''
+  const idSlot=$('.capIdentity')
+  if(idSlot&&typeof trustBadgeHTML==='function')idSlot.innerHTML=p?.identity?trustBadgeHTML({identity:p.identity}):''
   $('.capInfo').textContent=!p?'暂无已登记能力。可从 SDK 登记本机适配器。':
    [p.declaration.contract+' @'+p.declaration.major,p.engineId+' · '+p.engineRevision,p.authorized?'已授权':'已停用或需重新授权',
     p.runnable?'可运行':p.changed?'运行文件已变化，需要重绑':'缺少依赖 '+p.missing.join(', '),p.verified?'已运行验证':'尚未验证'].join(' · ')
   if(!p?.authorized||!p.runnable)return
   const resolved=await action('resolve',{id:p.id,generation:p.generation})
-  if(p!==selected)return
+  if(seq!==selectSeq||p!==selected||!w.isConnected)return
   p.key=pcKey(session,resolved.target)
   const vals=S.scopedParams?.[p.key]||{}
   const current=await action('resolve',{id:p.id,generation:p.generation,sessionOverride:vals})
-  if(selected!==p)return
+  if(seq!==selectSeq||selected!==p||!w.isConnected)return
   fields.innerHTML=current.params.map(d=>pcRow(d,vals)).join('')
   for(const el of fields.querySelectorAll('[data-pc-key]')){
    el.oninput=()=>el.dataset.set='1'
    el.parentNode.querySelector('[data-reset]').onclick=()=>{el.value='';delete el.dataset.set;el.focus()}
   }
-  run.disabled=!!active
+  run.disabled=busy||!!active
  }
  async function refresh(){
+  const seq=++refreshSeq
   const old=target.value
-  providers=(await action('list')).capabilities.filter(p=>!p.legacy)
+  const list=(await action('list')).capabilities.filter(p=>!p.legacy)
+  if(seq!==refreshSeq||!w.isConnected)return
+  providers=list
   options(target,providers.map(p=>[p.id,(p.model?.name||p.declaration.provider)+' · '+p.declaration.operation+' · '+p.id.slice(0,8)]))
   if(providers.some(p=>p.id===old))target.value=old
   await select()
+  if(seq!==refreshSeq||!w.isConnected)return
   if(job)draw()
   await refreshHistory()
  }
@@ -112,7 +125,7 @@ function mountCapabilities(w){
   filter()
  }
  async function follow(j){
-  active=j.id;stop.disabled=false;run.disabled=target.disabled=history.disabled=$('.capRefresh').disabled=true
+  active=j.id;stop.disabled=false;setBusyUI(true)
   try{
    while(['queued','running','waiting'].includes(j.state)){
     state.textContent=(j.progress?.stage||'排队')+' · 进度未知'
@@ -128,36 +141,51 @@ function mountCapabilities(w){
     draw()
    }
   }finally{
-   active=null;stop.disabled=true;target.disabled=history.disabled=$('.capRefresh').disabled=false
-   run.disabled=!selected?.authorized||!selected?.runnable
+   active=null;stop.disabled=true;setBusyUI(busy)
    await refreshHistory()
   }
  }
  input.oninput=()=>{revision=makeId();if(job)draw()}
  run.onclick=guard(async()=>{
+  if(busy||active||!selected)return
   const p=selected,vals=pcRead(fields)
   const binding={id:p.id,generation:p.generation,sessionOverride:vals}
-  const resolved=await action('resolve',binding)
-  if(p!==selected||active)return
-  ;(S.scopedParams??={})[p.key]=vals;save()
-  fields.querySelectorAll('.pcInfo').forEach((info,i)=>{
-   const holder=document.createElement('div');holder.innerHTML=pcRow(resolved.params[i],vals)
-   info.replaceWith(holder.querySelector('.pcInfo'))
-  })
-  source=input.value;job=null;result.replaceChildren();review.hidden=true;compare.disabled=true
-  run.disabled=true
-  try{await follow(await action('invoke',{...binding,text:source,revision}))}
-  finally{run.disabled=!selected?.authorized||!selected?.runnable}
+  busy=true;setBusyUI(true)
+  try{
+   const resolved=await action('resolve',binding)
+   if(p!==selected||active||!w.isConnected)return
+   ;(S.scopedParams??={})[p.key]=vals;save()
+   fields.querySelectorAll('.pcInfo').forEach((info,i)=>{
+    const holder=document.createElement('div');holder.innerHTML=pcRow(resolved.params[i],vals)
+    info.replaceWith(holder.querySelector('.pcInfo'))
+   })
+   source=input.value;job=null;result.replaceChildren();review.hidden=true;compare.disabled=true
+   const invoked=await action('invoke',{...binding,text:source,revision})
+   busy=false
+   await follow(invoked)
+  }finally{
+   busy=false;if(!active)setBusyUI(false)
+  }
  })
  stop.onclick=guard(async()=>{await action('cancel',{id:active});state.textContent='已请求取消'})
  host.openJob=async id=>{
-  const j=await action('job',{id})
-  const snap=j.input.snapshot
-  const v=await action('read',{...snap,length:snap.bytes})
-  source=input.value=new TextDecoder().decode(Uint8Array.from(atob(v.base64),x=>x.charCodeAt(0)))
-  revision=snap.revision;result.replaceChildren();review.hidden=true;compare.disabled=true
-  if(['queued','waiting','running'].includes(j.state))guard(follow)(j)
-  else await follow(j)
+  if(busy||active)return
+  const seq=++openJobSeq
+  busy=true;setBusyUI(true)
+  try{
+   const j=await action('job',{id})
+   if(seq!==openJobSeq||!w.isConnected)return
+   const snap=j.input.snapshot
+   const v=await action('read',{...snap,length:snap.bytes})
+   if(seq!==openJobSeq||!w.isConnected)return
+   source=input.value=new TextDecoder().decode(Uint8Array.from(atob(v.base64),x=>x.charCodeAt(0)))
+   revision=snap.revision;result.replaceChildren();review.hidden=true;compare.disabled=true
+   busy=false
+   if(['queued','waiting','running'].includes(j.state))guard(follow)(j)
+   else await follow(j)
+  }finally{
+   busy=false;if(!active)setBusyUI(false)
+  }
  }
  history.onchange=guard(async()=>{if(history.value)await host.openJob(history.value)})
  compare.onclick=guard(async()=>{

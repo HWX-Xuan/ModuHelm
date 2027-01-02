@@ -252,6 +252,7 @@ pub fn panel(a: &App, p: &Value, r: &Value, map: &mut HashMap<String, Instance>)
     let frame = format!("/plugin-ui/{}/", i.asset);
     let origin = a.base.clone();
     let url = format!("{}{}", origin, top);
+    let bg_color = viewer::load_theme_color(&a.root);
     let w = tauri::WebviewWindowBuilder::new(
         handle,
         &i.label,
@@ -263,28 +264,49 @@ pub fn panel(a: &App, p: &Value, r: &Value, map: &mut HashMap<String, Instance>)
     })
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .title(format!("ModuHelm · {id}"))
+    .background_color(bg_color)
     .inner_size(820., 630.)
     .min_inner_size(300., 220.)
     .visible(false)
     .build()?;
     let geo = format!("{}:{}", s(p, "store"), i.slot);
     let saved = a.plugins.geometry.lock().unwrap().get(&geo).cloned();
-    if let Some((name, x, y, width, height)) = saved {
-        if let Some(m) = w
+    if let Some((name, x_px_rel, y_px_rel, width_dip, height_dip)) = saved {
+        let monitors: Vec<viewer::MonitorWorkArea> = w
             .available_monitors()
             .unwrap_or_default()
             .iter()
-            .find(|m| m.name() == Some(&name))
+            .map(|m| {
+                let area = m.work_area();
+                viewer::MonitorWorkArea {
+                    name: m.name().cloned().unwrap_or_else(|| "primary".to_owned()),
+                    x: area.position.x,
+                    y: area.position.y,
+                    width: area.size.width,
+                    height: area.size.height,
+                    scale: m.scale_factor(),
+                }
+            })
+            .collect();
+        let fallback = main
+            .current_monitor()
+            .ok()
+            .flatten()
+            .and_then(|m| m.name().cloned());
+        let saved_geo = viewer::WindowGeometry {
+            monitor: name,
+            x_dip: x_px_rel as f64,
+            y_dip: y_px_rel as f64,
+            width_dip,
+            height_dip,
+            maximized: false,
+            always_on_top: false,
+        };
+        if let Some(placed) =
+            viewer::resolve_dip_geometry(&saved_geo, &monitors, fallback.as_deref(), (300., 220.))
         {
-            let area = m.work_area();
-            let scale = m.scale_factor();
-            let width = (width * scale).min(area.size.width as f64) as u32;
-            let height = (height * scale).min(area.size.height as f64) as u32;
-            let _ = w.set_size(tauri::PhysicalSize::new(width, height));
-            let _ = w.set_position(tauri::PhysicalPosition::new(
-                area.position.x + x.clamp(0, (area.size.width - width) as i32),
-                area.position.y + y.clamp(0, (area.size.height - height) as i32),
-            ));
+            let _ = w.set_size(tauri::PhysicalSize::new(placed.width_px, placed.height_px));
+            let _ = w.set_position(tauri::PhysicalPosition::new(placed.x_px, placed.y_px));
         } else {
             let _ = w.center();
         }
@@ -308,7 +330,7 @@ pub fn panel(a: &App, p: &Value, r: &Value, map: &mut HashMap<String, Instance>)
                         win.outer_position(),
                         win.inner_size(),
                     ) {
-                        let scale = m.scale_factor();
+                        let scale = m.scale_factor().max(0.1);
                         let pt = m.work_area().position;
                         let mut cache = a.plugins.geometry.lock().unwrap();
                         if cache.len() >= 128 {
@@ -318,8 +340,8 @@ pub fn panel(a: &App, p: &Value, r: &Value, map: &mut HashMap<String, Instance>)
                             geo.clone(),
                             (
                                 m.name().cloned().unwrap_or_default(),
-                                pos.x - pt.x,
-                                pos.y - pt.y,
+                                ((pos.x - pt.x) as f64 / scale).round() as i32,
+                                ((pos.y - pt.y) as f64 / scale).round() as i32,
                                 size.width as f64 / scale,
                                 size.height as f64 / scale,
                             ),

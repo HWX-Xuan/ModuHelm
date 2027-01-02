@@ -34,7 +34,11 @@ fn check(ok: i32) -> Result<()> {
     Ok(())
 }
 fn user() -> Result<String> {
-    unsafe {
+    static SID: OnceLock<String> = OnceLock::new();
+    if let Some(cached) = SID.get() {
+        return Ok(cached.clone());
+    }
+    let resolved = unsafe {
         let mut token = null_mut();
         check(OpenProcessToken(
             GetCurrentProcess(),
@@ -63,8 +67,10 @@ fn user() -> Result<String> {
         while *p.add(len) != 0 {
             len += 1;
         }
-        Ok(String::from_utf16(std::slice::from_raw_parts(p, len))?)
-    }
+        String::from_utf16(std::slice::from_raw_parts(p, len))?
+    };
+    let _ = SID.set(resolved.clone());
+    Ok(resolved)
 }
 fn descriptor(low: bool, dir: bool, cap: Option<&str>) -> Result<Local> {
     let inherit = if dir { "OICI" } else { "" };
@@ -211,6 +217,48 @@ fn protect_existing(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+// Check before creating core.writer or replacing an inherited ACL. Recognize
+// legacy databases and pre-v2 token/workspace migrations as well as fresh homes.
+pub fn check_home(root: &Path) -> Result<()> {
+    ensure!(
+        root.parent().and_then(Path::parent).is_some() && !root.join(".git").try_exists()?,
+        "需要独立的应用数据目录"
+    );
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    let _pin = pin_directory(root)?;
+    let regular = |name: &str| {
+        fs::symlink_metadata(root.join(name))
+            .ok()
+            .filter(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    };
+    use std::os::windows::fs::MetadataExt;
+    if regular("credential-v2").is_some() || regular("console.sqlite").is_some() {
+        return Ok(());
+    }
+    let old_token = regular("token").is_some_and(|m| m.len() >= 32);
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        let name = item.file_name();
+        let ty = item.file_type()?;
+        let known = match name.to_str() {
+            Some("token") => old_token,
+            Some("startup.log" | "core.writer" | "cloud.json") => ty.is_file(),
+            Some("jobs" | "artifacts" | "direct-tmp" | "sandbox-tmp") => {
+                ty.is_dir() && (old_token || regular("core.writer").is_some())
+            }
+            Some("workspace" | "webview" | "plugins" | "voice") => ty.is_dir() && old_token,
+            _ => false,
+        };
+        ensure!(
+            known,
+            "数据目录已有无关文件，请指定空目录或原有 ModuHelm 数据目录"
+        );
+    }
+    Ok(())
+}
+
 pub fn setup(root: &Path) -> Result<()> {
     let parent = root.parent().context("无效应用数据目录")?;
     ensure!(
@@ -240,6 +288,25 @@ pub fn setup(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+// Only arm after successful CREATE_NEW. Declare before the file handle
+// so unwinding closes the handle before removing the private temporary.
+pub(crate) struct Temporary<'a>(pub &'a Path);
+impl Drop for Temporary<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
+}
+pub(crate) fn replace_bytes(temp: &Path, dest: &Path, data: &[u8]) -> Result<()> {
+    let cleanup;
+    let mut file = fs::File::create_new(temp)?;
+    cleanup = Temporary(temp);
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, dest)?;
+    std::mem::forget(cleanup);
+    Ok(())
+}
 pub fn token(root: &Path) -> Result<String> {
     let p = root.join("token");
     let marker = root.join("credential-v2");
@@ -248,6 +315,7 @@ pub fn token(root: &Path) -> Result<String> {
         let sd = descriptor(false, false, None)?;
         let sa = attributes(&sd);
         let path: Vec<_> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+        let cleanup;
         let mut file = unsafe {
             let h = CreateFileW(
                 path.as_ptr(),
@@ -263,11 +331,13 @@ pub fn token(root: &Path) -> Result<String> {
             }
             fs::File::from_raw_handle(h)
         };
+        cleanup = Temporary(&temp);
         file.write_all((uid() + &uid()).as_bytes())?;
         file.sync_all()?;
         drop(file);
         secure_file(&temp)?;
-        fs::rename(temp, &p)?;
+        fs::rename(&temp, &p)?;
+        std::mem::forget(cleanup);
         if !marker.exists() {
             fs::OpenOptions::new()
                 .create_new(true)
@@ -281,9 +351,12 @@ pub fn token(root: &Path) -> Result<String> {
 pub(crate) fn pipe(port: u16) -> String {
     format!(r"\\.\pipe\ModuHelm-admin-{port}")
 }
-fn server(port: u16, first: bool) -> Result<NamedPipeServer> {
-    let sd = descriptor(false, false, None)?;
-    let mut attr = attributes(&sd);
+struct SharedSd(Local);
+unsafe impl Send for SharedSd {}
+unsafe impl Sync for SharedSd {}
+
+fn server_with_sd(port: u16, first: bool, sd: &SharedSd) -> Result<NamedPipeServer> {
+    let mut attr = attributes(&sd.0);
     Ok(unsafe {
         ServerOptions::new()
             .reject_remote_clients(true)
@@ -292,15 +365,85 @@ fn server(port: u16, first: bool) -> Result<NamedPipeServer> {
     })
 }
 pub async fn listen(port: u16, key: String) -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncWriteExt;
-    let mut current = server(port, true)?;
-    tokio::spawn(async move {
-        while current.connect().await.is_ok() {
-            let Ok(next) = server(port, false) else { break };
-            let mut client = std::mem::replace(&mut current, next);
-            let _ = client.write_all(key.as_bytes()).await;
-        }
-    });
+    const INITIAL_POOL: usize = 4;
+    const MAX_POOL: usize = 24;
+    let sd = Arc::new(SharedSd(descriptor(false, false, None)?));
+    let mut initial = Vec::with_capacity(INITIAL_POOL);
+    initial.push(server_with_sd(port, true, &sd)?);
+    for _ in 1..INITIAL_POOL {
+        initial.push(server_with_sd(port, false, &sd)?);
+    }
+    let key = Arc::new(key);
+    let total_workers = Arc::new(AtomicUsize::new(INITIAL_POOL));
+    let idle_listeners = Arc::new(AtomicUsize::new(INITIAL_POOL));
+
+    fn spawn_worker(
+        mut current: NamedPipeServer,
+        port: u16,
+        key: Arc<String>,
+        sd: Arc<SharedSd>,
+        total_workers: Arc<AtomicUsize>,
+        idle_listeners: Arc<AtomicUsize>,
+    ) {
+        tokio::spawn(async move {
+            while current.connect().await.is_ok() {
+                let Ok(next) = server_with_sd(port, false, &sd) else {
+                    idle_listeners.fetch_sub(1, Ordering::AcqRel);
+                    total_workers.fetch_sub(1, Ordering::AcqRel);
+                    return;
+                };
+                let mut client = std::mem::replace(&mut current, next);
+                let remaining_idle = idle_listeners
+                    .fetch_sub(1, Ordering::AcqRel)
+                    .saturating_sub(1);
+                idle_listeners.fetch_add(1, Ordering::AcqRel);
+                let key_out = key.clone();
+                tokio::spawn(async move {
+                    let _ = client.write_all(key_out.as_bytes()).await;
+                });
+                // Lazily scale up listening pipe pool on demand up to MAX_POOL.
+                if remaining_idle < INITIAL_POOL && total_workers.load(Ordering::Acquire) < MAX_POOL
+                {
+                    while total_workers
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                            (n < MAX_POOL).then_some(n + 1)
+                        })
+                        .is_ok()
+                    {
+                        if let Ok(extra) = server_with_sd(port, false, &sd) {
+                            idle_listeners.fetch_add(1, Ordering::AcqRel);
+                            spawn_worker(
+                                extra,
+                                port,
+                                key.clone(),
+                                sd.clone(),
+                                total_workers.clone(),
+                                idle_listeners.clone(),
+                            );
+                        } else {
+                            total_workers.fetch_sub(1, Ordering::AcqRel);
+                            break;
+                        }
+                    }
+                }
+            }
+            idle_listeners.fetch_sub(1, Ordering::AcqRel);
+            total_workers.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
+    for current in initial {
+        spawn_worker(
+            current,
+            port,
+            key.clone(),
+            sd.clone(),
+            total_workers.clone(),
+            idle_listeners.clone(),
+        );
+    }
     Ok(())
 }
 
@@ -367,6 +510,53 @@ pub fn check_single_link(path: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Open a regular disk file with `FILE_FLAG_OPEN_REPARSE_POINT`, verify it is not a
+/// directory/reparse-point/hardlink, and return the pinned `File` handle together with
+/// its normalized final path from `GetFinalPathNameByHandleW` to eliminate resolve->reopen TOCTOU.
+pub fn open_pinned_file(path: &Path) -> Result<(fs::File, PathBuf)> {
+    use std::os::windows::ffi::OsStringExt;
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .with_context(|| format!("无法打开文件：{}", path.display()))?;
+    unsafe {
+        let h = file.as_raw_handle();
+        ensure!(GetFileType(h) == FILE_TYPE_DISK, "只允许读取普通磁盘文件");
+        let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
+        check(GetFileInformationByHandle(h, &mut info))?;
+        ensure!(
+            info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0,
+            "不是文件：{}",
+            path.display()
+        );
+        ensure!(
+            info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.nNumberOfLinks == 1,
+            "PRIVATE_PATH: 不支持符号链接、重解析点或多重硬链接文件"
+        );
+        let needed = GetFinalPathNameByHandleW(h, null_mut(), 0, FILE_NAME_NORMALIZED);
+        ensure!(needed > 0, "无法解析文件最终路径");
+        let mut buf = vec![0u16; needed as usize + 1];
+        let written =
+            GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED);
+        ensure!(
+            written > 0 && (written as usize) < buf.len(),
+            "无法读取文件最终路径"
+        );
+        let raw = std::ffi::OsString::from_wide(&buf[..written as usize]);
+        let text = raw.to_string_lossy();
+        let final_path = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(rest)
+        } else {
+            PathBuf::from(raw)
+        };
+        Ok((file, final_path))
+    }
 }
 
 // Serialize a read/merge/apply per host. The same root can be in use by several
@@ -469,12 +659,8 @@ impl WorkspaceGrant {
                     original: describe(sd)?,
                     added_deny: self.added_deny,
                 };
-                let tmp = self.journal.with_extension("tmp");
-                let mut f = fs::File::create_new(&tmp)?;
-                f.write_all(&serde_json::to_vec(&record)?)?;
-                f.sync_all()?;
-                drop(f);
-                fs::rename(tmp, &self.journal)?;
+                let tmp = self.journal.with_extension(format!("{}.tmp", uid()));
+                replace_bytes(&tmp, &self.journal, &serde_json::to_vec(&record)?)?;
                 if self.added_deny {
                     entries.insert(0, deny.clone())
                 }

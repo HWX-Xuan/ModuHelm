@@ -2,6 +2,15 @@
 // Declarative UI Slots & Takeover, Multi-Session Instance Binding, Isolated Detached Native Panels,
 // Redacted Per-Instance Host Env, UI Kit Appearance Sync, Workspace Privacy Grants,
 // Plugin Catalog / Mirror / Network Install, Declarative Settings, Safe README & Runtime Diagnostics.
+const CATALOG_SOURCE_PREF_KEY = 'ModuHelm-catalog-source'
+function readSavedCatalogSource() {
+ try { return localStorage.getItem(CATALOG_SOURCE_PREF_KEY) || '' } catch { return '' }
+}
+function writeSavedCatalogSource(id) {
+ try { if (id) localStorage.setItem(CATALOG_SOURCE_PREF_KEY, id) } catch {}
+}
+let catalogSourceUserChosen = false
+
 const pluginState = {
  list: [],
  adapters: [],
@@ -15,9 +24,10 @@ const pluginState = {
  selected: '',
  detailTab: 'settings',    // settings | slots | readme | perms | updates
  loading: false,
- catalogSources: { selected: 'official', sources: {} },
+ catalogSources: { selected: readSavedCatalogSource() || 'official', sources: {} },
  catalog: null,            // { sourceId, registryUrl, offline, code, message, plugins }
  catalogLoading: false,
+ previewingIds: new Set(),
  lastSeq: jobSnapshot.cursor||'',
  sseAbort: null,
  sseTimer: 0,
@@ -34,10 +44,24 @@ const pluginState = {
 
 // Private host-only maps: `instance` tokens NEVER leak to child frames, DOM attributes, URLs or logs.
 const pluginFrames = new Map()         // Window -> { instance, pluginId, instanceId, digest, pendingActivation, assetUrl, target, binding, sessionId, el, panelId, viewState }
-const appWidgets = new Map()           // pluginId -> { instance, instanceId, el, frame, dispose, drag }
-const dockPlugins = new Map()          // panelId -> { pluginId, instanceId, instance, binding, sessionId, title, source, frame, dispose }
-const detachedPluginPanels = new Map() // panelId -> { pluginId, instanceId, label, binding, sessionId, title, source, reattaching }
+const appWidgets = new Map()           // pluginId -> { pluginId, instance, instanceId, digest, epoch, el, frame, dispose, drag }
+const pendingAppWidgets = new Map()    // pluginId -> Promise (dedup concurrent opens)
+const dockPlugins = new Map()          // panelId -> { pluginId, instanceId, instance, digest, epoch, binding, sessionId, title, source, frame, dispose }
+const pendingDockPanels = new Map()    // panelId -> Promise (dedup concurrent opens)
+const detachedPluginPanels = new Map() // panelId -> { pluginId, instanceId, digest, epoch, label, binding, sessionId, title, source, reattaching }
 const pendingDetachResolvers = new Map() // Window -> (state) => void
+let pluginListSeq = 0, catalogSeq = 0, catalogSourcesSeq = 0
+const pluginStateByteEncoder = new TextEncoder()
+
+// S2-07: Active plugin security identity is strictly (id, digest, epoch).
+// Ordinary metadata `revision` bumps MUST NEVER invalidate active plugin panels.
+function pluginSecurityIdentityChanged(inst, row) {
+ if (!row || !row.available) return true
+ if (inst?.pluginId && row.id && inst.pluginId !== row.id) return true
+ if (inst?.digest && row.digest && inst.digest !== row.digest) return true
+ if (inst?.epoch != null && row.epoch != null && inst.epoch !== row.epoch) return true
+ return false
+}
 
 const mhSlots = {
  commands: new Map(),
@@ -263,13 +287,13 @@ window.addEventListener('message', async (e) => {
  const msg = e.data || {}
  if (!msg || typeof msg !== 'object') return
 
- // Detach view-state handshake (bounded <= 32 KiB JSON)
+ // Detach view-state handshake (bounded <= 32 KiB UTF-8 JSON)
  if (msg.type === 'mh:save-view-state') {
   const resolve = pendingDetachResolvers.get(e.source)
   let safeState = null
   try {
    const raw = JSON.stringify(msg.state ?? null)
-   if (raw && raw.length <= 32768) safeState = JSON.parse(raw)
+   if (raw && pluginStateByteEncoder.encode(raw).length <= 32768) safeState = JSON.parse(raw)
   } catch {}
   entry.viewState = safeState
   if (resolve) {
@@ -324,6 +348,12 @@ window.addEventListener('message', async (e) => {
  // Scoped Bridge RPC (strictly routed to /api/bridge — NEVER to management routes!)
  const { id, method, params = {} } = msg
  if (typeof id !== 'string' || typeof method !== 'string') return
+ if (!method.startsWith('mh.')) {
+  if (pluginFrames.get(e.source) === entry) {
+   e.source.postMessage({ id, error: { code: 'METHOD_NOT_ALLOWED', message: '桥接方法必须以 mh. 开头' } }, '*')
+  }
+  return
+ }
  try {
   const res = await fetch('/api/bridge', {
    method: 'POST',
@@ -465,7 +495,12 @@ function attachSandboxedFrame(container, activation, target, pluginRow = null, e
  frame.className = 'mhPluginFrame'
  frame.setAttribute('sandbox', 'allow-scripts')
  frame.setAttribute('referrerpolicy', 'no-referrer')
+ frame.setAttribute('allowtransparency', 'true')
  frame.setAttribute('title', activation.pluginId || 'Plugin')
+ frame.style.background = 'transparent'
+ if (target === 'app' && activation.pluginId === 'jiqimao-widget') {
+  frame.style.colorScheme = 'light'
+ }
  container.replaceChildren(frame)
  let boundWin = null
  const p = pluginRow || pluginState.list.find(x => x.id === activation.pluginId)
@@ -625,43 +660,57 @@ async function openPluginDockPanel(pluginId, opts = {}) {
  }
  const existing = dock.getPanel(panelId)
  if (existing) { existing.api.setActive(); return }
+ if (pendingDockPanels.has(panelId)) return pendingDockPanels.get(panelId)
 
- const req = {
-  action: 'activate',
-  id: pluginId,
-  binding,
-  ...(opts.digest?{digest:opts.digest}:{}),
-  ...(sessionId ? { sessionId } : {}),
-  ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
- }
- let actRes
- try {
-  actRes = await api('plugins', req)
- } catch (err) {
-  if (String(err?.message || '').includes('会话不存在')) {
-   binding = 'follow'
-   actRes = await api('plugins', {
-    action: 'activate',
-    id: pluginId,
-    binding: 'follow',
-    ...(opts.digest?{digest:opts.digest}:{}),
-    ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
-   })
-  } else {
-   throw err
+ const openTask = (async () => {
+  const req = {
+   action: 'activate',
+   id: pluginId,
+   binding,
+   ...(opts.digest?{digest:opts.digest}:{}),
+   ...(sessionId ? { sessionId } : {}),
+   ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
   }
- }
- const labelTitle = row.manifest?.contributions?.panel?.title || row.manifest?.name || pluginId
- const slotIcon = opts.icon || 'Puzzle'
- utilities[panelId] = [labelTitle, slotIcon]
- const anchor = (binding === 'session' && dock.getPanel(sessionId)) || dock.getPanel(focusId) || sessions()[0] || dock.panels[0]
- const panel = add(panelId, anchor, 'right', 380)
- const host = refs[panelId]
- if (!host) return
- host.classList.add('pluginDockHost')
- host.innerHTML = renderPluginDockHeadHTML(panelId, row, labelTitle, actRes.binding || binding, sessionId) + '<div class="pluginDockBody"></div>'
- mountActivatedPluginIntoDock(panelId, row, actRes, labelTitle, sessionId, null)
- panel?.api.setActive()
+  let actRes
+  try {
+   actRes = await api('plugins', req)
+  } catch (err) {
+   if (String(err?.message || '').includes('会话不存在')) {
+    binding = 'follow'
+    actRes = await api('plugins', {
+     action: 'activate',
+     id: pluginId,
+     binding: 'follow',
+     ...(opts.digest?{digest:opts.digest}:{}),
+     ...(opts.instanceId ? { instanceId: opts.instanceId } : {}),
+    })
+   } else {
+    throw err
+   }
+  }
+  if (dock.getPanel(panelId)) {
+   if (actRes?.instance) api('plugins', { action: 'widget.close', id: pluginId, target: 'app', instance: actRes.instance }).catch(() => {})
+   dock.getPanel(panelId)?.api.setActive()
+   return
+  }
+  const latestRow = pluginState.list.find(x => x.id === pluginId) || row
+  const labelTitle = latestRow.manifest?.contributions?.panel?.title || latestRow.manifest?.name || pluginId
+  const slotIcon = opts.icon || 'Puzzle'
+  utilities[panelId] = [labelTitle, slotIcon]
+  const anchor = (binding === 'session' && dock.getPanel(sessionId)) || dock.getPanel(focusId) || sessions()[0] || dock.panels[0]
+  const panel = add(panelId, anchor, 'right', 380)
+  const host = refs[panelId]
+  if (!host) {
+   if (actRes?.instance) api('plugins', { action: 'widget.close', id: pluginId, target: 'app', instance: actRes.instance }).catch(() => {})
+   return
+  }
+  host.classList.add('pluginDockHost')
+  host.innerHTML = renderPluginDockHeadHTML(panelId, latestRow, labelTitle, actRes.binding || binding, sessionId) + '<div class="pluginDockBody"></div>'
+  mountActivatedPluginIntoDock(panelId, latestRow, actRes, labelTitle, sessionId, null)
+  panel?.api.setActive()
+ })().finally(() => { if (pendingDockPanels.get(panelId) === openTask) pendingDockPanels.delete(panelId) })
+ pendingDockPanels.set(panelId, openTask)
+ return openTask
 }
 
 function mountActivatedPluginIntoDock(panelId, row, actRes, labelTitle, sessionId, restoreState = null) {
@@ -675,7 +724,7 @@ function mountActivatedPluginIntoDock(panelId, row, actRes, labelTitle, sessionI
    binding, sessionId, panelId, instanceId, restoreState,
   })
   dockPlugins.set(panelId, {
-   pluginId: row.id, instanceId, instance: actRes.instance, binding, sessionId,
+   pluginId: row.id, instanceId, instance: actRes.instance, digest: row.digest || '', epoch: row.epoch, binding, sessionId,
    title: labelTitle, source: row.source, frame, dispose,
   })
  } else if (actRes.panel) {
@@ -689,7 +738,7 @@ function mountActivatedPluginIntoDock(panelId, row, actRes, labelTitle, sessionI
   body.replaceChildren(box)
   if(row.pendingActivation)api('plugins',{action:'activation.result',id:row.id,digest:row.digest,ok:true}).then(()=>refreshPlugins(false)).catch(reportError)
   dockPlugins.set(panelId, {
-   pluginId: row.id, instanceId, instance: actRes.instance, binding, sessionId,
+   pluginId: row.id, instanceId, instance: actRes.instance, digest: row.digest || '', epoch: row.epoch, binding, sessionId,
    title: labelTitle, source: row.source, frame: null, dispose: () => { box.remove() },
   })
  }
@@ -725,6 +774,8 @@ async function detachPluginDockPanel(panelId) {
   const det = {
    pluginId: d.pluginId,
    instanceId: d.instanceId,
+   digest: d.digest || '',
+   epoch: d.epoch,
    label: res.label,
    binding: d.binding,
    sessionId: d.sessionId,
@@ -835,79 +886,89 @@ async function openPluginAppWidget(pluginId, instanceId = 'default') {
   appWidgets.get(pluginId).el.classList.remove('hidden')
   return
  }
- const rawSid = cur()?.id || ''
- const sessionId = (rawSid && typeof treeMap !== 'undefined' && treeMap.has(rawSid)) ? rawSid : ''
- const actRes = await api('plugins', { action: 'widget.open', id: pluginId, target: 'app', instanceId, ...(sessionId ? { sessionId } : {}) })
- const isMascot = pluginId === 'jiqimao-widget'
- const host = document.createElement('div')
- host.className = 'mhAppWidget' + (isMascot ? ' isMascot' : '')
- host.dataset.pluginWidget = pluginId
- const canDesktop = (p.grants || []).includes('widget.desktop') && pluginState.caps?.platform?.extensions?.desktopWidgets
- host.innerHTML = isMascot
-  ? `<div class="mhWidgetStage"></div>`
-  : `<div class="mhWidgetBar" title="按住拖动挂件位置"><span class="mhWidgetGrip">⋮⋮</span><span class="ellipsis">${esc(p.manifest?.name || pluginId)}</span>${canDesktop ? `<button class="mhWidgetAct" data-a="plugDesktopWidget:${esc(pluginId)}" title="弹出为独立原生桌面窗口">${I('ExternalLink')}</button>` : ''}<button class="mhWidgetAct" data-a="plugCloseAppWidget:${esc(pluginId)}" title="收起挂件">${I('X')}</button></div><div class="mhWidgetStage"></div>`
- document.body.append(host)
+ if (pendingAppWidgets.has(pluginId)) return pendingAppWidgets.get(pluginId)
+ const openTask = (async () => {
+  const rawSid = cur()?.id || ''
+  const sessionId = (rawSid && typeof treeMap !== 'undefined' && treeMap.has(rawSid)) ? rawSid : ''
+  const actRes = await api('plugins', { action: 'widget.open', id: pluginId, target: 'app', instanceId, ...(sessionId ? { sessionId } : {}) })
+  const latest = pluginState.list.find(x => x.id === pluginId)
+  if (appWidgets.has(pluginId) || !latest || !latest.available) {
+   if (actRes?.instance) api('plugins', { action: 'widget.close', id: pluginId, target: 'app', instance: actRes.instance }).catch(() => {})
+   return
+  }
+  const isMascot = pluginId === 'jiqimao-widget'
+  const host = document.createElement('div')
+  host.className = 'mhAppWidget' + (isMascot ? ' isMascot' : '')
+  host.dataset.pluginWidget = pluginId
+  const canDesktop = (latest.grants || []).includes('widget.desktop') && pluginState.caps?.platform?.extensions?.desktopWidgets
+  host.innerHTML = isMascot
+   ? `<div class="mhWidgetStage"></div>`
+   : `<div class="mhWidgetBar" title="按住拖动挂件位置"><span class="mhWidgetGrip">⋮⋮</span><span class="ellipsis">${esc(latest.manifest?.name || pluginId)}</span>${canDesktop ? `<button class="mhWidgetAct" data-a="plugDesktopWidget:${esc(pluginId)}" title="弹出为独立原生桌面窗口">${I('ExternalLink')}</button>` : ''}<button class="mhWidgetAct" data-a="plugCloseAppWidget:${esc(pluginId)}" title="收起挂件">${I('X')}</button></div><div class="mhWidgetStage"></div>`
+  document.body.append(host)
 
- const widget={el:host,drag:null}
- const rect=host.getBoundingClientRect()
- let saved
- try {saved=JSON.parse(localStorage.getItem('mh_widget_pos_'+pluginId))}catch{}
- if(saved && (['left','right','top','bottom'].includes(saved.anchor) || [saved.rx,saved.ry].every(Number.isFinite))){
-  widget.position=saved
-  layoutWidget(widget)
- }else{
-  const left=saved?.flipped?6:Number.isFinite(saved?.right)?innerWidth-rect.width-saved.right:rect.left
-  const top=Number.isFinite(saved?.bottom)?innerHeight-rect.height-saved.bottom:rect.top
-  parkWidget(widget,widgetPosition(host,left,top,isMascot && (!saved || saved.flipped || saved.right===6 || [32,innerHeight-rect.height-44].includes(saved.bottom))))
- }
+  const widget={el:host,drag:null}
+  const rect=host.getBoundingClientRect()
+  let saved
+  try {saved=JSON.parse(localStorage.getItem('mh_widget_pos_'+pluginId))}catch{}
+  if(saved && (['left','right','top','bottom'].includes(saved.anchor) || [saved.rx,saved.ry].every(Number.isFinite))){
+   widget.position=saved
+   layoutWidget(widget)
+  }else{
+   const left=saved?.flipped?6:Number.isFinite(saved?.right)?innerWidth-rect.width-saved.right:rect.left
+   const top=Number.isFinite(saved?.bottom)?innerHeight-rect.height-saved.bottom:rect.top
+   parkWidget(widget,widgetPosition(host,left,top,isMascot && (!saved || saved.flipped || saved.right===6 || [32,innerHeight-rect.height-44].includes(saved.bottom))))
+  }
 
- const bar = host.querySelector('.mhWidgetBar')
- if (bar) {
-  bar.addEventListener('pointerdown', (ev) => {
-   if (ev.button !== 0 || ev.target.closest('button')) return
-   ev.preventDefault()
-   const rect = host.getBoundingClientRect()
-   const startX = ev.clientX, startY = ev.clientY
-   const startRight = innerWidth - rect.right, startBottom = innerHeight - rect.bottom
-   bar.setPointerCapture?.(ev.pointerId)
-   host.classList.add('dragging')
-   const onMove = (m) => {
-    const nr = Math.max(8, Math.min(innerWidth - rect.width - 8, startRight - (m.clientX - startX)))
-    const nb = Math.max(44, Math.min(innerHeight - rect.height - 48, startBottom - (m.clientY - startY)))
-    host.style.right = nr + 'px'
-    host.style.bottom = nb + 'px'
-   }
-   const onUp = () => {
-    host.classList.remove('dragging')
-    bar.removeEventListener('pointermove', onMove)
-    bar.removeEventListener('pointerup', onUp)
-    bar.removeEventListener('pointercancel', onUp)
-    const r2 = host.getBoundingClientRect()
-    parkWidget(widget,widgetPosition(host,r2.left,r2.top,false))
-   }
-   bar.addEventListener('pointermove', onMove)
-   bar.addEventListener('pointerup', onUp)
-   bar.addEventListener('pointercancel', onUp)
+  const bar = host.querySelector('.mhWidgetBar')
+  if (bar) {
+   bar.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || ev.target.closest('button')) return
+    ev.preventDefault()
+    const rect = host.getBoundingClientRect()
+    const startX = ev.clientX, startY = ev.clientY
+    const startRight = innerWidth - rect.right, startBottom = innerHeight - rect.bottom
+    bar.setPointerCapture?.(ev.pointerId)
+    host.classList.add('dragging')
+    const onMove = (m) => {
+     const nr = Math.max(8, Math.min(innerWidth - rect.width - 8, startRight - (m.clientX - startX)))
+     const nb = Math.max(44, Math.min(innerHeight - rect.height - 48, startBottom - (m.clientY - startY)))
+     host.style.right = nr + 'px'
+     host.style.bottom = nb + 'px'
+    }
+    const onUp = () => {
+     host.classList.remove('dragging')
+     bar.removeEventListener('pointermove', onMove)
+     bar.removeEventListener('pointerup', onUp)
+     bar.removeEventListener('pointercancel', onUp)
+     const r2 = host.getBoundingClientRect()
+     parkWidget(widget,widgetPosition(host,r2.left,r2.top,false))
+    }
+    bar.addEventListener('pointermove', onMove)
+    bar.addEventListener('pointerup', onUp)
+    bar.addEventListener('pointercancel', onUp)
+   })
+  }
+
+  const stage = host.querySelector('.mhWidgetStage')
+  const { frame, dispose: disposeFrame } = attachSandboxedFrame(stage, actRes, 'app', latest, {
+   binding: 'follow', sessionId, instanceId: actRes.instanceId || instanceId,
   })
- }
-
- const stage = host.querySelector('.mhWidgetStage')
- const { frame, dispose: disposeFrame } = attachSandboxedFrame(stage, actRes, 'app', p, {
-  binding: 'follow', sessionId, instanceId: actRes.instanceId || instanceId,
- })
- if (isMascot && widget.position.anchor==='left') {
-  frame.addEventListener('load', () => {
-   try { frame.contentWindow?.postMessage({ type: 'mh:widget-flip', flipped: true }, '*') } catch {}
-  })
- }
- const dispose = () => {
-  widget.drag?.cleanup()
-  disposeFrame()
-  host.remove()
- }
-  Object.assign(widget,{instance:actRes.instance,instanceId:actRes.instanceId || instanceId,frame,dispose})
- appWidgets.set(pluginId,widget)
- say('已打开挂件 · ' + (p.manifest?.name || pluginId))
+  if (isMascot && widget.position.anchor==='left') {
+   frame.addEventListener('load', () => {
+    try { frame.contentWindow?.postMessage({ type: 'mh:widget-flip', flipped: true }, '*') } catch {}
+   })
+  }
+  const dispose = () => {
+   widget.drag?.cleanup()
+   disposeFrame()
+   host.remove()
+  }
+  Object.assign(widget,{pluginId:latest.id,instance:actRes.instance,instanceId:actRes.instanceId || instanceId,digest:latest.digest || '',epoch:latest.epoch,frame,dispose})
+  appWidgets.set(pluginId,widget)
+  say('已打开挂件 · ' + (latest.manifest?.name || pluginId))
+ })().finally(() => { if (pendingAppWidgets.get(pluginId) === openTask) pendingAppWidgets.delete(pluginId) })
+ pendingAppWidgets.set(pluginId, openTask)
+ return openTask
 }
 
 async function closePluginAppWidget(pluginId) {
@@ -1181,9 +1242,24 @@ function handleCoreEvent(evt) {
  if (!evt || typeof evt !== 'object') return
  if (evt.type === 'stream.gap') {
   schedulePoll(true)
-  refreshPlugins().catch(() => {})
-  reconcileDetachedPanelsAfterGap().catch(() => {})
+  if (!nativeChild || nativeChild.panel === 'dialog:plugins') refreshPlugins().catch(() => {})
+  if (!nativeChild) {
+   reconcileDetachedPanelsAfterGap().catch(() => {})
+   if (typeof checkNativeChildren === 'function') checkNativeChildren().catch(() => {})
+  }
   schedulePluginEnvPush(true)
+  return
+ }
+ if (evt.type === 'window.closed') {
+  if (!nativeChild && typeof handleNativeWindowClosed === 'function') {
+   handleNativeWindowClosed(evt.data?.panel || '', evt.data?.label || '', evt.data?.kind || '')
+  }
+  return
+ }
+ if (evt.type === 'exit.confirm') {
+  if (!nativeChild && evt.data && typeof openExitConfirmDialog === 'function') {
+   openExitConfirmDialog(evt.data)
+  }
   return
  }
  if (evt.type === 'plugin.install.requested') {
@@ -1222,7 +1298,7 @@ function handleCoreEvent(evt) {
   }
   const hadApp = appWidgets.has(pid)
   const hadDocks = [...dockPlugins.values()].filter(d => d.pluginId === pid).map(d => ({ binding: d.binding, sessionId: d.sessionId }))
-  if (pid && ['publisher.trust', 'disable', 'reload', 'uninstall', 'quarantine', 'revoke', 'update', 'updated', 'rollback', 'autoRollback', 'workspace.grant', 'workspace.revoke'].includes(act)) {
+  if (pid && ['publisher.trust', 'disable', 'reload', 'uninstall', 'quarantine', 'grant', 'revoke', 'trust', 'update', 'updated', 'rollback', 'autoRollback', 'workspace.grant', 'workspace.revoke'].includes(act)) {
    invalidatePluginInstances(pid)
    pluginState.detailCache.delete(pid)
    pluginState.settingsCache.delete(pid)
@@ -1231,7 +1307,7 @@ function handleCoreEvent(evt) {
   if(act==='reviewRequired')say('开发目录已变化，请在来源与更新页审查 · '+pid)
   if (act === 'autoRollback') say('插件更新后首次激活失败，已自动回滚到上一可用版本 · ' + pid)
   refreshPlugins().then(() => {
-   if ((act === 'reload' || act === 'update' || act === 'updated' || act === 'workspace.grant' || act === 'workspace.revoke') && pid) {
+   if ((act === 'reload' || act === 'update' || act === 'updated' || act === 'grant' || act === 'trust' || act === 'workspace.grant' || act === 'workspace.revoke') && pid) {
     const row = pluginState.list.find(x => x.id === pid)
     if (row?.available) {
      if (hadApp) openPluginAppWidget(pid).catch(() => {})
@@ -1259,59 +1335,90 @@ async function refreshSlots() {
 }
 
 async function refreshCatalogSources() {
+ const seq = ++catalogSourcesSeq
  try {
   const res = await api('plugins', { action: 'catalog.sources' })
-  if (res?.sources) pluginState.catalogSources = res
+  if (seq !== catalogSourcesSeq) return
+  if (res?.sources) {
+   const saved = readSavedCatalogSource()
+   let effective = res.selected || 'official'
+   if (!catalogSourceUserChosen && saved && saved !== effective && res.sources[saved]) {
+    effective = saved
+    api('plugins', { action: 'catalog.set', sourceId: saved }).catch(() => {})
+   } else if (effective) {
+    writeSavedCatalogSource(effective)
+   }
+   pluginState.catalogSources = { ...res, selected: effective }
+  }
  } catch {}
 }
 
 async function loadCatalog(sourceId = '') {
+ const seq = ++catalogSeq
+ if (sourceId) {
+  pluginState.catalogSources = {
+   ...(pluginState.catalogSources || { sources: {} }),
+   selected: sourceId,
+  }
+  writeSavedCatalogSource(sourceId)
+ }
  pluginState.catalogLoading = true
  renderExtensionsCenter()
  try {
-  await refreshCatalogSources()
-  const payload = { action: 'catalog.list' }
-  if (sourceId) payload.sourceId = sourceId
-  pluginState.catalog = await api('plugins', payload)
+  if (!sourceId || !Object.keys(pluginState.catalogSources?.sources || {}).length) {
+   await refreshCatalogSources()
+   if (seq !== catalogSeq) return
+  }
+  const targetSource = sourceId || pluginState.catalogSources?.selected || readSavedCatalogSource() || 'official'
+  const payload = { action: 'catalog.list', sourceId: targetSource }
+  const res = await api('plugins', payload)
+  if (seq !== catalogSeq) return
+  pluginState.catalog = res
  } catch (e) {
+  if (seq !== catalogSeq) return
   pluginState.catalog = { sourceId: sourceId || pluginState.catalogSources.selected || 'official', offline: true, code: 'CATALOG_OFFLINE', message: e.message || String(e), plugins: [] }
  } finally {
-  pluginState.catalogLoading = false
-  renderExtensionsCenter()
+  if (seq === catalogSeq) {
+   pluginState.catalogLoading = false
+   renderExtensionsCenter()
+  }
  }
 }
 
 async function refreshPlugins(silent = true) {
+ const seq = ++pluginListSeq
  pluginState.loading = true
  try {
   const [caps, data] = await Promise.all([
    pluginState.caps ? Promise.resolve(pluginState.caps) : api('capabilities').catch(() => null),
    api('plugins'),
   ])
+  if (seq !== pluginListSeq) return
   if (caps) pluginState.caps = caps
   pluginState.list = data.plugins || []
   pluginState.adapters = data.adapters || []
   pluginState.safeMode = !!data.safeMode
   await Promise.all([refreshSlots(), refreshCatalogSources()])
+  if (seq !== pluginListSeq) return
   if (!pluginState.selected && pluginState.list.length) pluginState.selected = pluginState.list[0].id
-  for (const id of [...appWidgets.keys()]) {
+  for (const [id, w] of [...appWidgets.entries()]) {
    const row = pluginState.list.find(x => x.id === id)
-   if (!row || !row.available) invalidatePluginInstances(id)
+   if (pluginSecurityIdentityChanged(w, row)) invalidatePluginInstances(id)
   }
   for (const d of [...dockPlugins.values()]) {
    const row = pluginState.list.find(x => x.id === d.pluginId)
-   if (!row || !row.available) invalidatePluginInstances(d.pluginId)
+   if (pluginSecurityIdentityChanged(d, row)) invalidatePluginInstances(d.pluginId)
   }
   for (const det of [...detachedPluginPanels.values()]) {
    const row = pluginState.list.find(x => x.id === det.pluginId)
-   if (!row || !row.available) invalidatePluginInstances(det.pluginId)
+   if (pluginSecurityIdentityChanged(det, row)) invalidatePluginInstances(det.pluginId)
   }
   refreshHostSlotChrome()
   renderExtensionsCenter()
  } catch (e) {
-  if (!silent) reportError(e)
+  if (seq === pluginListSeq && !silent) reportError(e)
  } finally {
-  pluginState.loading = false
+  if (seq === pluginListSeq) pluginState.loading = false
  }
 }
 
@@ -1464,6 +1571,10 @@ async function hydrateReadmeImages(container, pluginId, docPath) {
 // ===== Extensions Center UI =====
 function openExtensionsCenter() {
  close()
+ if (window.moduHelmNative && !nativeChild && nativeOut.has('dialog:plugins')) {
+  api('window', { action: 'focusChild', label: nativeOut.get('dialog:plugins').label }).catch(() => {})
+  return
+ }
  const old = winMap.get('plugins')
  if (old) {
   front7(old)
@@ -1487,15 +1598,80 @@ function filteredPlugins() {
  })
 }
 
+function resolveTrustTier(p, context = 'installed', selectedSrc = '') {
+ const idObj = p?.identity
+ if (idObj && typeof idObj === 'object') {
+  const origin = idObj.trustOrigin
+  const fp = String(idObj.publisherFingerprint || p?.publisher?.fingerprint || '')
+  const fpShort = fp ? fp.slice(0, 8) + '…' : ''
+  if (origin === 'builtin' && idObj.officialVerified !== false) {
+   return { cls: 'tier-builtin', icon: 'ShieldCheck', label: '官方内置', title: '宿主受保护内置核心组件（宿主加密认证）' }
+  }
+  if (origin === 'official-signed' && idObj.officialVerified === true) {
+   return { cls: 'tier-signed', icon: 'Lock', label: fpShort ? '官方签名 · ' + fpShort : '官方签名', title: '已通过内置官方 Ed25519 公钥验签' + (fp ? ' · 指纹 ' + fp : '') }
+  }
+  if (origin === 'official-catalog') {
+   return { cls: 'tier-catalog-official', icon: 'Globe', label: '官方目录', title: '来自官方插件索引目录，安装下载时执行校验' }
+  }
+  if (origin === 'development' || idObj.development === true) {
+   return { cls: 'tier-dev', icon: 'FolderCode', label: '第三方 · 本地开发', title: '本机开发目录绑定（非官方签名发布）' }
+  }
+  if (idObj.signatureStatus === 'invalid') {
+   return { cls: 'tier-thirdparty', icon: 'ShieldAlert', label: '第三方 · 验签失败', title: '签名校验未通过' }
+  }
+  return { cls: 'tier-thirdparty', icon: 'ShieldAlert', label: '第三方', title: '第三方扩展来源（未通过官方公钥验签）' }
+ }
+
+ if (context === 'market') {
+  const isOfficial = !!p?.official && (selectedSrc === 'official' || selectedSrc === 'mirror')
+  if (isOfficial) return { cls: 'tier-catalog-official', icon: 'Globe', label: '官方目录', title: '官方索引目录项，点击预览安装后下载并校验签名与摘要' }
+  return { cls: 'tier-thirdparty', icon: 'ShieldAlert', label: '第三方目录', title: '来自自定义第三方索引目录' }
+ }
+ if (p?.source === 'builtin') return { cls: 'tier-builtin', icon: 'ShieldCheck', label: '官方内置', title: '宿主受保护内置核心组件' }
+ if (p?.source === 'official') {
+  if (p?.publisher?.fingerprint && p?.publisher?.status !== 'invalid') {
+   const fpShort = String(p.publisher.fingerprint).slice(0, 8) + '…'
+   return { cls: 'tier-signed', icon: 'Lock', label: '官方签名 · ' + fpShort, title: '已通过发布者 Ed25519 公钥验签 · 指纹 ' + p.publisher.fingerprint }
+  }
+  return { cls: 'tier-catalog-official', icon: 'Globe', label: '官方来源', title: '来自官方目录源' }
+ }
+ if (p?.source === 'development') return { cls: 'tier-dev', icon: 'FolderCode', label: '本地开发', title: '本机开发目录绑定' }
+ if (p?.source === 'experimental') return { cls: 'tier-thirdparty', icon: 'FlaskConical', label: '实验性', title: '实验性扩展' }
+ return { cls: 'tier-thirdparty', icon: 'ShieldAlert', label: '第三方', title: '第三方扩展来源' }
+}
+
+function trustBadgeHTML(p, context = 'installed', selectedSrc = '') {
+ const t = resolveTrustTier(p, context, selectedSrc)
+ return `<span class="extBadge ${t.cls}" title="${esc(t.title)}">${I(t.icon)}<span>${esc(t.label)}</span></span>`
+}
+
+function shortSourceLabel(url, selectedSrc = '') {
+ if (selectedSrc === 'mirror') return 'jsDelivr 镜像 · CN'
+ if (selectedSrc === 'official') return 'GitHub Raw · 官方主源'
+ try {
+  const u = new URL(url)
+  return u.host
+ } catch {
+  return catalogSourceLabel(selectedSrc || 'official')
+ }
+}
+
 function pluginBadgesHTML(p) {
- const parts = [`<span class="chip">${esc(SOURCE_LABELS[p.source] || p.source)}</span>`]
- if (p.available) parts.push('<span class="chip ok">已启用</span>')
- else if (p.failures >= 3) parts.push('<span class="chip warn">故障已停用</span>')
- else parts.push('<span class="chip">已停用</span>')
- if (p.trusted) parts.push('<span class="chip accent">已信任</span>')
+ const parts = [trustBadgeHTML(p, 'installed')]
+ if (p.available) parts.push('<span class="extBadge status-on">已启用</span>')
+ else if (p.failures >= 3) parts.push('<span class="extBadge crypto-warn">故障已停用</span>')
+ else parts.push('<span class="extBadge status-off">已停用</span>')
+ if (p.trusted) parts.push('<span class="extBadge crypto-ok">已信任</span>')
  const upd = pluginState.updateCache.get(p.id)
  if (upd?.available) parts.push(`<span class="chip upd">可更新 v${esc(upd.manifest?.version || '')}</span>`)
  return parts.join('')
+}
+
+function normalizeHexColor(v, fallback = '#6ea8ff') {
+ const s = String(v || '').trim()
+ if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase()
+ if (/^#[0-9a-fA-F]{3}$/.test(s)) return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase()
+ return fallback
 }
 
 function renderSettingsTabHTML(p) {
@@ -1519,7 +1695,8 @@ function renderSettingsTabHTML(p) {
    } else if (f.type === 'number') {
     ctrl = `<input type="number" class="extSetInput" data-ext-set="${esc(p.id)}" data-key="${esc(f.key)}" data-ftype="number" ${f.min != null ? `min="${esc(f.min)}"` : ''} ${f.max != null ? `max="${esc(f.max)}"` : ''} value="${esc(v)}">`
    } else if (f.type === 'color') {
-    ctrl = `<input type="color" class="extSetInput" data-ext-set="${esc(p.id)}" data-key="${esc(f.key)}" data-ftype="color" value="${esc(typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : '#6ea8ff')}">`
+    const hex = normalizeHexColor(v, normalizeHexColor(f.default, '#6ea8ff'))
+    ctrl = `<div class="extColorWidget"><div class="extColorMain"><label class="extColorSwatch" style="background:${esc(hex)}" title="点击打开系统取色器"><input type="color" class="extSetInput extColorNative" data-ext-set="${esc(p.id)}" data-key="${esc(f.key)}" data-ftype="color" value="${esc(hex)}" aria-label="${esc(f.title || '颜色')}取色器"></label><input type="text" class="extColorHex" data-ext-color-hex="${esc(p.id)}" data-key="${esc(f.key)}" maxlength="7" spellcheck="false" value="${esc(hex.toUpperCase())}" aria-label="${esc(f.title || '颜色')} HEX 值"></div></div>`
    } else if (f.type === 'textarea') {
     ctrl = `<textarea class="extSetInput" rows="3" data-ext-set="${esc(p.id)}" data-key="${esc(f.key)}" data-ftype="string">${esc(v ?? '')}</textarea>`
    } else {
@@ -1702,52 +1879,78 @@ function renderUpdatesTabHTML(p) {
 
 function renderMarketViewHTML() {
  const srcs = pluginState.catalogSources?.sources || {}
- const selectedSrc = pluginState.catalog?.sourceId || pluginState.catalogSources?.selected || 'official'
+ const selectedSrc = pluginState.catalogSources?.selected || pluginState.catalog?.sourceId || 'official'
  const srcKeys = Object.keys(srcs).length ? Object.keys(srcs) : ['official', 'mirror']
  const installedIds = new Set(pluginState.list.map(p => p.id))
  const cat = pluginState.catalog
  const q = pluginState.query.trim().toLowerCase()
  const items = (cat?.plugins || []).filter(item => !q || [item.id, item.name, item.description, item.publisher].join(' ').toLowerCase().includes(q))
+ const isLoading = !!pluginState.catalogLoading
 
- const banner = pluginState.catalogLoading
-  ? '<div class="extCard"><p class="muted">正在从所选安装源获取插件目录…</p></div>'
-  : cat?.offline
-   ? `<div class="extSafeBanner"><b>插件源当前离线或不可达</b>：${esc(cat.message || '请切换镜像源、检查系统代理，或使用「+ 添加插件」从 GitHub / HTTPS / 本地目录安装。')}</div>`
-   : ''
+ const offlineBanner = !isLoading && cat?.offline
+  ? `<div class="extSafeBanner"><b>插件源当前离线或不可达</b>：${esc(cat.message || '请切换镜像源、检查系统代理，或使用「+ 添加插件」从 GitHub / HTTPS / 本地目录安装。')}</div>`
+  : ''
 
  const gridHTML = items.length
   ? `<div class="extMarketGrid">${items.map(item => {
      const installed = installedIds.has(item.id)
-     const isOfficial = !!item.official && (selectedSrc === 'official' || selectedSrc === 'mirror')
+     const previewBusy = pluginState.previewingIds.has(item.id)
      const hasSha = typeof item.sha256 === 'string' && item.sha256.length === 64
-     return `<div class="extMarketCard">
-      <div class="between">
-       <div class="row"><span class="extRowIcon">${I(item.id === 'jiqimao-widget' ? 'Sparkles' : item.id === 'context-insights' ? 'ChartNoAxesCombined' : 'Package')}</span><div><b>${esc(item.name || item.id)}</b><small class="muted"><code>${esc(item.id)}</code>${item.version ? ' · v' + esc(item.version) : ''}</small></div></div>
-       ${installed ? '<span class="chip ok">已安装</span>' : (item.offline ? '<span class="chip">离线目录项</span>' : btn('extMarketInstall:' + item.id, '预览安装', 'Download', 'mini primary'))}
+     const actionBtn = installed
+      ? '<span class="extBadge status-on">' + I('Check') + '<span>已安装</span></span>'
+      : item.offline
+       ? '<span class="extBadge status-off">离线目录项</span>'
+       : previewBusy
+        ? '<button type="button" class="mini primary is-busy" disabled><span class="extBtnSpinner"></span><span>下载校验中…</span></button>'
+        : btn('extMarketInstall:' + item.id, '预览安装', 'Download', 'mini primary')
+     const srcLabel = shortSourceLabel(item.bundleUrl || cat?.registryUrl || '', selectedSrc)
+     return `<article class="extMarketCard">
+      <div class="extMarketCardHead">
+       <div class="extMarketIdBlock">
+        <span class="extRowIcon">${I(item.id === 'jiqimao-widget' ? 'Sparkles' : item.id === 'context-insights' ? 'ChartNoAxesCombined' : 'Package')}</span>
+        <div class="extMarketTitles">
+         <b title="${esc(item.name || item.id)}">${esc(item.name || item.id)}</b>
+         <small><code>${esc(item.id)}</code>${item.version ? ' · v' + esc(item.version) : ''}</small>
+        </div>
+       </div>
+       ${actionBtn}
       </div>
-      <p class="muted extTiny">${esc(item.description || (item.offline ? '官方推荐扩展；联网接入官方源或镜像源后即可一键预览并安装。' : '暂无简介'))}</p>
-      ${item.bundleUrl?`<p class="muted extTiny">包下载源　<code>${esc(item.bundleUrl)}</code></p>`:""}
+      <p class="extMarketDesc">${esc(item.description || (item.offline ? '官方推荐扩展；联网接入官方源或镜像源后即可一键预览并安装。' : '暂无简介'))}</p>
       <div class="row wrap extMarketMeta">
-       ${isOfficial ? '<span class="chip accent">官方目录</span>' : '<span class="chip">自定义目录</span>'}
-       ${hasSha ? '<span class="chip ok">含 SHA-256 校验</span>' : (!item.offline ? '<span class="chip warn">未提供摘要</span>' : '')}
-       ${item.publisher ? `<small class="muted">作者：${esc(item.publisher)}</small>` : ''}
+       ${trustBadgeHTML(item, 'market', selectedSrc)}
+       ${hasSha ? `<span class="extBadge crypto-ok">${I('ShieldCheck')}<span>SHA-256 校验</span></span>` : (!item.offline ? '<span class="extBadge crypto-warn">未提供摘要</span>' : '')}
       </div>
-     </div>`
+      <div class="extMarketFoot">
+       <span class="extSourcePill" title="${esc(item.bundleUrl || cat?.registryUrl || srcLabel)}">${I('Globe')}<span>${esc(srcLabel)}</span></span>
+       ${item.publisher ? `<span class="extMarketPublisher">${esc(item.publisher)}</span>` : ''}
+      </div>
+     </article>`
     }).join('')}</div>`
-  : `<div class="extCard"><p class="muted">${pluginState.catalogLoading ? '正在加载目录…' : '当前安装源暂无匹配的插件条目。可点击右上角「+ 添加插件」输入插件 ID、GitHub 仓库、HTTPS 直链或本地目录。'}</p></div>`
+  : `<div class="extCard"><p class="muted">${isLoading ? '正在加载目录…' : '当前安装源暂无匹配的插件条目。可点击右上角「+ 添加插件」输入插件 ID、GitHub 仓库、HTTPS 直链或本地目录。'}</p></div>`
 
  return `
   <div class="extMarketBar between wrap">
    <div class="row wrap">
-    <label class="row extSourcePick"><span class="muted">索引源</span><select id="extCatalogSource">${srcKeys.map(k => `<option value="${esc(k)}" ${k === selectedSrc ? 'selected' : ''}>${esc(catalogSourceLabel(k))}</option>`).join('')}</select></label>
+    <label class="row extSourcePick"><span class="muted">索引源</span><select id="extCatalogSource" ${isLoading ? 'disabled' : ''}>${srcKeys.map(k => `<option value="${esc(k)}" ${k === selectedSrc ? 'selected' : ''}>${esc(catalogSourceLabel(k))}</option>`).join('')}</select></label>
     ${btn('extCatalogAddSource', '添加自定义源', 'Globe', 'mini box')}
-    ${btn('extCatalogRefresh', '刷新目录', 'RefreshCw', 'mini box')}
+    <button type="button" class="mini box${isLoading ? ' is-busy' : ''}" data-a="extCatalogRefresh" ${isLoading ? 'disabled' : ''}>${isLoading ? '<span class="extBtnSpinner"></span>' : I('RefreshCw')}<span>${isLoading ? '拉取中…' : '刷新目录'}</span></button>
    </div>
-   <small class="muted">${cat?.registryUrl ? `索引：<code>${esc(cat.registryUrl)}</code>` : '仅在手动点击时联网拉取 · 绝不执行安装期脚本'}</small>
+   <small class="muted extRegistryMeta" title="${esc(cat?.registryUrl || '')}">${cat?.registryUrl ? `索引：<code>${esc(shortSourceLabel(cat.registryUrl, selectedSrc))}</code>` : '仅在手动点击时联网拉取 · 绝不执行安装期脚本'}</small>
   </div>
-  ${selectedSrc==="mirror"?"<p class=muted>中国大陆镜像通过 jsDelivr 获取索引和官方仓库包。其他仓库、直链和独立更新地址仍使用原地址，下载失败不会自动换源。</p>":""}
-  ${banner}
-  <div class="extMarketBody">${gridHTML}</div>
+  ${selectedSrc === 'mirror' ? '<div class="extMirrorNote">' + I('Info') + '<span><strong>中国大陆镜像 (jsDelivr)</strong>：加速拉取官方目录与官方仓库插件包；第三方直链仍使用原地址，失败不自动切源。</span></div>' : ''}
+  ${offlineBanner}
+  <div class="extMarketStage${isLoading ? ' is-loading' : ''}">
+   <div class="extMarketScroll">${gridHTML}</div>
+   <div class="extMarketLoadingOverlay" aria-live="polite" aria-busy="${isLoading ? 'true' : 'false'}">
+    <div class="extLoadingPillCard">
+     <span class="extSpinner" aria-hidden="true"></span>
+     <div class="extLoadingCopy">
+      <b>正在获取插件目录…</b>
+      <small>${esc(catalogSourceLabel(selectedSrc))}</small>
+     </div>
+    </div>
+   </div>
+  </div>
  `
 }
 
@@ -1813,7 +2016,7 @@ function renderExtensionsCenter(win = winMap.get('plugins')) {
    detailHTML = `
     <div class="extHead between wrap">
      <div>
-      <h3>${esc(sel.manifest?.name || sel.id)}</h3>
+      <div class="row wrap" style="gap:8px"><h3>${esc(sel.manifest?.name || sel.id)}</h3>${trustBadgeHTML(sel, 'installed')}</div>
       <p class="muted extSub">ID: <code>${esc(sel.id)}</code> · 版本 <code>v${esc(sel.manifest?.version || '1.0.0')}</code> · Schema v${esc(sel.manifest?.schemaVersion || 1)} · ${esc(SOURCE_LABELS[sel.source] || sel.source)}</p>
      </div>
      <div class="row wrap">
@@ -1856,13 +2059,13 @@ function renderExtensionsCenter(win = winMap.get('plugins')) {
  root.innerHTML = `
   <div class="extTop between wrap">
    <div class="segments extViewSwitch">
-    <button type="button" class="${!isMarket ? 'sel' : ''}" data-a="extView:installed">已安装 (${pluginState.list.length})</button>
+    <button type="button" class="${!isMarket ? 'sel' : ''}" data-a="extView:installed">已安装 <span class="extSegCount">${pluginState.list.length}</span></button>
     <button type="button" class="${isMarket ? 'sel' : ''}" data-a="extView:market">插件市场</button>
    </div>
-   <div class="row wrap">
+   <div class="extTopActions">
     <div class="search extSearch">${I('Search')}<input id="extQuery" value="${esc(pluginState.query)}" placeholder="${isMarket ? '搜索目录插件名称或 ID' : '搜索已安装插件名称、ID 或能力'}"></div>
-    ${btn('extRefresh', '刷新', 'RefreshCw', 'mini box')}
-    ${btn('extAddUnified', '添加插件', 'Plus', 'mini primary')}
+    ${btn('extRefresh', '刷新', 'RefreshCw', 'box extTopBtn')}
+    ${btn('extAddUnified', '添加插件', 'Plus', 'primary extTopBtn')}
    </div>
   </div>
   ${pluginState.safeMode ? '<div class="extSafeBanner">安全模式已开启：所有第三方与本地开发插件均不会激活，你仍可在此管理、回滚或卸载它们。</div>' : ''}
@@ -1883,9 +2086,22 @@ function renderExtensionsCenter(win = winMap.get('plugins')) {
  if (srcSel) {
   srcSel.onchange = () => {
    const next = srcSel.value
+   catalogSourceUserChosen = true
+   catalogSourcesSeq++
+   pluginState.catalogSources = { ...(pluginState.catalogSources || { sources: {} }), selected: next }
+   writeSavedCatalogSource(next)
+   pluginState.catalogLoading = true
+   renderExtensionsCenter(win)
    api('plugins', { action: 'catalog.set', sourceId: next })
-    .then(cfg => { pluginState.catalogSources = cfg; return loadCatalog(next) })
-    .catch(reportError)
+    .then(cfg => {
+     if (cfg?.sources) pluginState.catalogSources = { ...cfg, selected: next }
+     return loadCatalog(next)
+    })
+    .catch(err => {
+     pluginState.catalogLoading = false
+     renderExtensionsCenter(win)
+     reportError(err)
+    })
   }
  }
  const readmeBody = root.querySelector('.extReadmeBody')
@@ -1954,9 +2170,13 @@ function openAddCustomSourceModal() {
  `)
 }
 
-async function openRemotePreview({ input, sourceId, sha256, title = '安装插件' }) {
+async function openRemotePreview({ input, sourceId, sha256, title = '安装插件', busyKey = '' }) {
+ if (busyKey && pluginState.previewingIds.has(busyKey)) return
+ if (busyKey) {
+  pluginState.previewingIds.add(busyKey)
+  renderExtensionsCenter()
+ }
  close()
- say('正在获取并校验插件包…')
  try {
   const payload = { action: 'remote.preview', input }
   if (sourceId) payload.sourceId = sourceId
@@ -1965,6 +2185,11 @@ async function openRemotePreview({ input, sourceId, sha256, title = '安装插�
   showInstallPreviewDialog({ prev, remote: true, title })
  } catch (e) {
   dialog('extPreviewErr', '插件获取或校验失败', `<div class="stack">${formatStructuredErrorsHTML(e)}<div class="row actions">${btn('close', '关闭', 'X', 'box')}</div></div>`)
+ } finally {
+  if (busyKey) {
+   pluginState.previewingIds.delete(busyKey)
+   renderExtensionsCenter()
+  }
  }
 }
 
@@ -2053,7 +2278,7 @@ function showInstallPreviewDialog({ bundle, directory, prev, remote, title }) {
   </div>
  </div>`
  prefSizes.extPreview = [600, 560]
- dialog('extPreview', '安装与权限确认 · ' + esc(m.name || m.id), html)
+ dialog('extPreview', '安装与权限确认 · ' + (m.name || m.id), html)
  const w = winMap.get('extPreview')
  if (w) w._installDraft = { bundle, directory, prev, remote }
 }
@@ -2068,7 +2293,18 @@ async function cancelInstallPreview(w) {
 
 async function commitInstallPreview(w) {
  const draft = w?._installDraft
- if (!draft) return
+ if (!draft || w._committing) return
+ w._committing = true
+ const commitBtn = w.querySelector('[data-a="extPreviewCommit"]')
+ const cancelBtn = w.querySelector('[data-a="extPreviewCancel"]')
+ const origCommitHTML = commitBtn?.innerHTML || ''
+ if (commitBtn) {
+  commitBtn.disabled = true
+  commitBtn.classList.add('is-busy')
+  commitBtn.innerHTML = `<span class="extBtnSpinner"></span><span>${draft.prev?.installed ? '正在更新…' : '正在安装…'}</span>`
+ }
+ if (cancelBtn) cancelBtn.disabled = true
+ w.querySelectorAll('input').forEach(el => { el.disabled = true })
  const { bundle, directory, prev, remote } = draft
  const id = prev.manifest.id
  const digest = prev.digest
@@ -2107,6 +2343,14 @@ async function commitInstallPreview(w) {
   await refreshPlugins(false)
   say(`已安装${enable ? '并启用' : ''}插件 · ${prev.manifest.name}`)
  } catch (e) {
+  w._committing = false
+  if (commitBtn && commitBtn.isConnected) {
+   commitBtn.disabled = false
+   commitBtn.classList.remove('is-busy')
+   commitBtn.innerHTML = origCommitHTML
+  }
+  if (cancelBtn && cancelBtn.isConnected) cancelBtn.disabled = false
+  w.querySelectorAll('input').forEach(el => { el.disabled = false })
   reportError(e)
  }
 }
@@ -2224,18 +2468,20 @@ function pluginAct(a, raw, i, x, e) {
   case 'extDetailTab': pluginState.detailTab = raw; renderExtensionsCenter(); return true
   case 'extRefresh':
    pluginState.detailCache.clear(); pluginState.settingsCache.clear(); pluginState.logsCache.clear(); pluginState.workspacePerms.clear()
-   if (pluginState.view === 'market') loadCatalog(pluginState.catalog?.sourceId || '')
+   if (pluginState.view === 'market') loadCatalog(pluginState.catalogSources?.selected || pluginState.catalog?.sourceId || '')
    else refreshPlugins(false).then(() => say('已刷新插件列表'))
    return true
-  case 'extCatalogRefresh': loadCatalog(pluginState.catalog?.sourceId || ''); return true
+  case 'extCatalogRefresh': loadCatalog(pluginState.catalogSources?.selected || pluginState.catalog?.sourceId || ''); return true
   case 'extCatalogAddSource': openAddCustomSourceModal(); return true
   case 'extSaveCustomSource': {
    const w = winMap.get('extCustomSource')
    const sid = w?.querySelector('#extSrcId')?.value.trim().toLowerCase()
    const url = w?.querySelector('#extSrcUrl')?.value.trim()
    if (!sid || !url) return say('请填写来源 ID 和 HTTPS 索引地址')
+   catalogSourceUserChosen = true
+   catalogSourcesSeq++
    api('plugins', { action: 'catalog.set', sourceId: sid, url })
-    .then(cfg => { end7(w); pluginState.catalogSources = cfg; return loadCatalog(sid) })
+    .then(cfg => { end7(w); pluginState.catalogSources = cfg; writeSavedCatalogSource(sid); return loadCatalog(sid) })
     .then(() => say('已添加并切换到自定义源 · ' + sid))
     .catch(reportError)
    return true
@@ -2245,9 +2491,10 @@ function pluginAct(a, raw, i, x, e) {
    if (!item) return true
    openRemotePreview({
     input: item.id,
-    sourceId: pluginState.catalog?.sourceId || pluginState.catalogSources?.selected || 'official',
+    sourceId: pluginState.catalogSources?.selected || pluginState.catalog?.sourceId || 'official',
     sha256: item.sha256 || undefined,
     title: '从插件市场安装',
+    busyKey: item.id,
    })
    return true
   }
@@ -2257,11 +2504,27 @@ function pluginAct(a, raw, i, x, e) {
    return true
   case 'extSubmitRemotePreview': {
    const w = winMap.get('extAddModal')
-   const input = w?.querySelector('#extAddInput')?.value.trim()
-   const sourceId = w?.querySelector('#extAddSource')?.value || pluginState.catalogSources?.selected || 'official'
+   if (!w || w._previewBusy) return true
+   const input = w.querySelector('#extAddInput')?.value.trim()
+   const sourceId = w.querySelector('#extAddSource')?.value || pluginState.catalogSources?.selected || 'official'
    if (!input) { say('请输入插件 ID、GitHub 仓库、HTTPS 地址或本地目录'); return true }
-   end7(w)
-   openRemotePreview({ input, sourceId, title: '添加插件' })
+   w._previewBusy = true
+   const submitBtn = w.querySelector('[data-a="extSubmitRemotePreview"]')
+   const origHTML = submitBtn?.innerHTML || ''
+   if (submitBtn) {
+    submitBtn.disabled = true
+    submitBtn.classList.add('is-busy')
+    submitBtn.innerHTML = '<span class="extBtnSpinner"></span><span>下载校验中…</span>'
+   }
+   openRemotePreview({ input, sourceId, title: '添加插件' }).finally(() => {
+    w._previewBusy = false
+    if (w.isConnected) end7(w)
+    if (submitBtn && submitBtn.isConnected) {
+     submitBtn.disabled = false
+     submitBtn.classList.remove('is-busy')
+     submitBtn.innerHTML = origHTML
+    }
+   })
    return true
   }
   case 'extAddJsonPkg': openJsonImportModal(); return true
@@ -2348,7 +2611,7 @@ function pluginAct(a, raw, i, x, e) {
    const p = pluginState.list.find(v => v.id === pid)
    if (!p) return true
    api('plugins', { action: a === 'extGrant' ? 'grant' : 'revoke', id: pid, digest: p.digest, permissions: [perm] })
-    .then(() => { if (a === 'extRevoke') invalidatePluginInstances(pid); return refreshPlugins(false) })
+    .then(() => { invalidatePluginInstances(pid); return refreshPlugins(false) })
     .then(() => say((a === 'extGrant' ? '已授予权限：' : '已撤销权限：') + perm))
     .catch(reportError)
    return true
@@ -2437,7 +2700,7 @@ document.addEventListener('change', (e) => {
   if (!p) return
   const trusted = !!e.target.checked
   api('plugins', { action: 'trust', id: trustId, digest: p.digest, trusted })
-   .then(() => refreshPlugins(false))
+   .then(() => { invalidatePluginInstances(trustId); return refreshPlugins(false) })
    .then(() => say(trusted ? '已信任当前版本摘要' : '已取消信任'))
    .catch(err => { e.target.checked = !trusted; reportError(err) })
   return
@@ -2475,6 +2738,31 @@ document.addEventListener('change', (e) => {
    .catch(err => { e.target.checked = !enabled; reportError(err) })
   return
  }
+ const colorHexId = e.target?.dataset?.extColorHex
+ if (colorHexId) {
+  const key = e.target.dataset.key
+  const raw = String(e.target.value || '').trim()
+  const match = raw.startsWith('#') ? raw : ('#' + raw)
+  if (!/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(match)) {
+   const native = e.target.closest('.extColorMain')?.querySelector('.extColorNative')
+   if (native) e.target.value = native.value.toUpperCase()
+   return
+  }
+  const hex = normalizeHexColor(match)
+  e.target.value = hex.toUpperCase()
+  const main = e.target.closest('.extColorMain')
+  const swatch = main?.querySelector('.extColorSwatch')
+  const native = main?.querySelector('.extColorNative')
+  if (swatch) swatch.style.background = hex
+  if (native) native.value = hex
+  api('plugins', { action: 'settings.set', id: colorHexId, values: { [key]: hex } })
+   .then(res => {
+    pluginState.settingsCache.set(colorHexId, { instanceId: res.instanceId || 'default', values: res.values || {} })
+    notifyPluginSettingsChanged(colorHexId)
+   })
+   .catch(reportError)
+  return
+ }
  const setId = e.target?.dataset?.extSet
  if (setId) {
   const key = e.target.dataset.key
@@ -2482,6 +2770,14 @@ document.addEventListener('change', (e) => {
   let val = e.target.value
   if (ftype === 'boolean') val = !!e.target.checked
   else if (ftype === 'number') val = Number(val)
+  else if (ftype === 'color') {
+   val = normalizeHexColor(val)
+   const main = e.target.closest('.extColorMain')
+   const swatch = main?.querySelector('.extColorSwatch')
+   const hexInput = main?.querySelector('.extColorHex')
+   if (swatch) swatch.style.background = val
+   if (hexInput) hexInput.value = val.toUpperCase()
+  }
   const valBadge = e.target.parentElement?.querySelector('.extSliderVal')
   if (valBadge) valBadge.textContent = String(val)
   api('plugins', { action: 'settings.set', id: setId, values: { [key]: val } })
@@ -2497,6 +2793,24 @@ document.addEventListener('input', (e) => {
  if (e.target?.dataset?.extSet && e.target.type === 'range') {
   const valBadge = e.target.parentElement?.querySelector('.extSliderVal')
   if (valBadge) valBadge.textContent = String(e.target.value)
+ } else if (e.target?.dataset?.extSet && e.target.type === 'color') {
+  const hex = normalizeHexColor(e.target.value)
+  const main = e.target.closest('.extColorMain')
+  const swatch = main?.querySelector('.extColorSwatch')
+  const hexInput = main?.querySelector('.extColorHex')
+  if (swatch) swatch.style.background = hex
+  if (hexInput) hexInput.value = hex.toUpperCase()
+ } else if (e.target?.dataset?.extColorHex) {
+  const raw = String(e.target.value || '').trim()
+  const match = raw.startsWith('#') ? raw : ('#' + raw)
+  if (/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(match)) {
+   const hex = normalizeHexColor(match)
+   const main = e.target.closest('.extColorMain')
+   const swatch = main?.querySelector('.extColorSwatch')
+   const native = main?.querySelector('.extColorNative')
+   if (swatch) swatch.style.background = hex
+   if (native) native.value = hex
+  }
  }
 })
 
@@ -2505,7 +2819,17 @@ document.addEventListener('visibilitychange', () => {
 })
 
 function initPluginsUI() {
- if (nativeChild) return
+ if (nativeChild) {
+  if (nativeChild.panel === 'dialog:plugins') {
+   syncPluginAppearance(true)
+   refreshPlugins(true).catch(() => {})
+   if (pluginState.view === 'market') loadCatalog()
+   startPluginEvents()
+  } else if (!isNativeDialogChild) {
+   startPluginEvents()
+  }
+  return
+ }
  syncPluginAppearance(true)
  refreshPlugins(true).catch(() => {})
  startPluginEvents()

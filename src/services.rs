@@ -83,6 +83,7 @@ pub(super) fn expand(
     stack: &mut Vec<String>,
     nodes: &mut Vec<Value>,
     ty: &mut String,
+    schema: &mut String,
 ) -> Result<()> {
     ensure!(stack.len() < 8 && nodes.len() < 32, "调用深度或步骤数超限");
     ensure!(!stack.iter().any(|x| x == key), "循环依赖 {key}");
@@ -92,7 +93,7 @@ pub(super) fn expand(
     ensure!(s(&d, "input") == ty, "输入不兼容 {key}");
     row["depth"] = json!(stack.len());
     row["caller"] = json!(stack.last().map(String::as_str).unwrap_or("root"));
-    nodes.push(row);
+    nodes.push(row.clone());
     stack.push(key.into());
     match s(&d, "operation") {
         "pipeline" => {
@@ -105,16 +106,40 @@ pub(super) fn expand(
                     stack,
                     nodes,
                     ty,
+                    schema,
                 )?;
             }
         }
         "pass" | "replace" => {
             ensure!(*ty == "text/plain", "需要文本");
+            schema.clear();
         }
-        "capability" => *ty = "application/json".into(),
+        "capability" => {
+            *ty = "application/json".into();
+            let declared = d["outputSchema"]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    a.get("cap_providers", s(&row["subject"], "id"))
+                        .ok()
+                        .and_then(|p| {
+                            p["declaration"]["output"]["schema"]
+                                .as_str()
+                                .map(str::to_owned)
+                        })
+                })
+                .unwrap_or_default();
+            *schema = declared;
+        }
         "summary" => {
             ensure!(*ty == "application/json", "需要 JSON");
+            ensure!(
+                *schema == "edits-v1.json",
+                "summary 服务要求上游结构化输出契约为 edits-v1.json"
+            );
             *ty = "text/plain".into();
+            schema.clear();
         }
         _ => bail!("禁止的服务操作"),
     }
@@ -156,6 +181,7 @@ fn plan(a: &App, caller: &Value) -> Result<Value> {
         &mut vec![],
         &mut nodes,
         &mut "text/plain".to_owned(),
+        &mut String::new(),
     )?;
     ensure!(nodes[0]["subject"] == *caller, "调用方身份已变化");
     let chain = json!({"traceId":uid(),"nodes":nodes});
@@ -271,7 +297,7 @@ pub async fn manage(a: &App, r: &Value) -> Result<Value> {
                     "仅允许显式授权的本机结构化能力"
                 );
                 json!({"id":contract(d),"generation":uid(),"subject":{"id":p["id"],"generation":p["generation"]},
-                    "definition":{"input":"text/plain","output":"application/json","operation":"capability","timeoutMs":30000}})
+                    "definition":{"input":"text/plain","output":"application/json","outputSchema":d["output"]["schema"],"operation":"capability","timeoutMs":30000}})
             };
             a.save("service_links", &row)?;
             Ok(row)
